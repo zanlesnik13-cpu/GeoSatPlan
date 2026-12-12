@@ -10597,73 +10597,6 @@ def _render_ws_gnss_multipoint_mode(
             rec_parts = [f"**{r['target_id']}** (ocena {r['target_score']}) ← tahimeter iz **{r['eccentric_id']}** (ocena {r['eccentric_score']})" for r in ecc_recs]
             st.info(("🎯 **Priporočena ekscentrična GNSS → tahimeter navezava:** " if lang == "sl" else "🎯 **Recommended eccentric GNSS → total station tie-in:** ") + " · ".join(rec_parts))
 
-        # Interactive Result Map with numbered color-coded stations & 3D LoS sightlines
-        m_res = folium.Map(
-            location=[float(mp_res["center_lat"]), float(mp_res["center_lon"])],
-            zoom_start=16,
-            tiles=None,
-            control_scale=True,
-            scrollWheelZoom=True,
-            max_zoom=20,
-        )
-        Fullscreen(position="topleft").add_to(m_res)
-        _add_standard_basemaps(m_res, active_key="satellite", lang=lang)
-
-        los_fg = folium.FeatureGroup(
-            name="🔭 Tahimetrična vidnost (Line-of-Sight)" if lang == "sl" else "🔭 Tachymetry Visibility (Line-of-Sight)",
-            show=True,
-        )
-        for pair in mp_res.get("los_pairs") or []:
-            is_clr = bool(pair.get("vidno"))
-            if is_clr:
-                tip = (
-                    f"{pair['pair_label']}: Vidno — razdalja {pair['dist_m']:.1f} m, odmik nad ovirami +{pair['min_clearance_m']:.2f} m"
-                    if lang == "sl"
-                    else f"{pair['pair_label']}: Clear — distance {pair['dist_m']:.1f} m, min clearance +{pair['min_clearance_m']:.2f} m"
-                )
-            else:
-                tip = (
-                    f"{pair['pair_label']}: Zakrito — ovira ({pair['block_type_sl']}) na {pair['block_dist_m']:.1f} m, presega vizuro za {pair['block_excess_m']:.2f} m"
-                    if lang == "sl"
-                    else f"{pair['pair_label']}: Blocked — {pair['block_type_en']} at {pair['block_dist_m']:.1f} m, exceeds sightline by {pair['block_excess_m']:.2f} m"
-                )
-            folium.PolyLine(
-                locations=[[pair["from_lat"], pair["from_lon"]], [pair["to_lat"], pair["to_lon"]]],
-                color="#16A34A" if is_clr else "#DC2626",
-                weight=3.2 if is_clr else 2.4,
-                opacity=0.90 if is_clr else 0.78,
-                dash_array=None if is_clr else "7 6",
-                tooltip=tip,
-            ).add_to(los_fg)
-        los_fg.add_to(m_res)
-
-        for s in mp_res.get("stations") or []:
-            sc = int(s["score"])
-            bg_c = "#16A34A" if sc >= 80 else ("#D97706" if sc >= 55 else "#DC2626")
-            pop_html = (
-                f"<div style='font-family:sans-serif;font-size:12px;min-width:190px;'>"
-                f"<b>#{s['rank']} {html.escape(str(s['id']))}</b> — Ocena <b>{sc}/100</b><br>"
-                f"SVF: <b>{s['svf_pct']:.1f}%</b> · PDOP (24h): <b>{s['mean_pdop_24h']:.2f}</b><br>"
-                f"H = {s['h_ground_m']:.1f} m (h<sub>inst</sub> = {s['h_inst_m']:.2f} m)<br>"
-                f"<i>{html.escape(str(s['method_sl' if lang == 'sl' else 'method_en']))}</i></div>"
-            )
-            folium.Marker(
-                location=[float(s["lat"]), float(s["lon"])],
-                popup=folium.Popup(pop_html, max_width=260),
-                tooltip=f"{s['id']} · Ocena {sc}/100 · SVF {s['svf_pct']:.0f}% · PDOP {s['mean_pdop_24h']:.2f}",
-                icon=folium.DivIcon(
-                    html=(
-                        f'<div style="background:{bg_c};color:#fff;font-weight:800;font-size:11px;'
-                        f'border:2.5px solid #fff;border-radius:50%;width:28px;height:28px;'
-                        f'display:flex;align-items:center;justify-content:center;box-shadow:0 2px 6px rgba(0,0,0,0.4);">'
-                        f'{html.escape(str(s["id"]))}</div>'
-                    )
-                ),
-            ).add_to(m_res)
-
-        folium.LayerControl(position="topright", collapsed=True).add_to(m_res)
-        st_folium(m_res, height=430, use_container_width=True, returned_objects=[], key="ws5_mp_result_map")
-
         # Ranked Station Table
         st.markdown("#### 🏆 Razvrstitev stojišč po GNSS kakovosti" if lang == "sl" else "#### 🏆 Station Ranking by GNSS Quality")
         st_rows = []
@@ -10722,6 +10655,241 @@ def _render_ws_gnss_multipoint_mode(
             st.session_state["ai_pending_chat_prompt"] = build_multipoint_ai_summary(mp_res, lang=lang)
             st.session_state["pending_workspace"] = "ws_ai"
             st.rerun()
+
+        # ------------------------------------------------------------------
+        # Full 4-Tab Detailed Analysis with Station Selector (T1, T2, T3...)
+        # ------------------------------------------------------------------
+        st.divider()
+        per_pt_map: dict[str, Any] = mp_res.get("per_point_results") or {}
+        ranked_sts = list(mp_res.get("stations") or [])
+        station_ids = [str(s["id"]) for s in ranked_sts]
+        score_by_id = {str(s["id"]): int(s.get("score", 0)) for s in ranked_sts}
+
+        sel_pid = station_ids[0] if station_ids else None
+        if station_ids:
+            st.markdown(
+                "#### 📍 Podrobna GNSS analiza po posameznih točkah"
+                if lang == "sl"
+                else "#### 📍 Detailed Per-Point GNSS Analysis"
+            )
+            sel_pid = st.radio(
+                "Izberite točko za podrobno analizo" if lang == "sl" else "Select station for detailed analysis",
+                options=station_ids,
+                format_func=lambda sid: f"{sid} ({score_by_id.get(sid, 0)}/100)",
+                horizontal=True,
+                key="ws5_mp_selected_station",
+            )
+        sel_pt_res = per_pt_map.get(sel_pid) if sel_pid else None
+
+        mp_tab_map, mp_tab_sky, mp_tab_dop, mp_tab_ephem = st.tabs(
+            [
+                "🛰️ Satelitska karta odprtega neba in vidnosti"
+                if lang == "sl"
+                else "🛰️ Satellite Open-Sky & Visibility Map",
+                "🧭 Animirani Skyplot in gibanje satelitov"
+                if lang == "sl"
+                else "🧭 Animated Skyplot & Satellite Motion",
+                "📈 DOP grafi, optimalna okna in izvoz"
+                if lang == "sl"
+                else "📈 DOP Charts, Optimal Windows & Export",
+                t("gnss_tab_ephem"),
+            ]
+        )
+
+        # --- TAB 1: Combined Multi-Point + LoS Map OR Individual Station Open-Sky Map ---
+        with mp_tab_map:
+            map_view_opts = ["combined", "single"] if isinstance(sel_pt_res, dict) else ["combined"]
+            map_view_lbls = {
+                "combined": "🗺️ Združena karta (vse točke + 3D LoS)" if lang == "sl" else "🗺️ Combined Map (all points + 3D LoS)",
+                "single": f"📍 Posamezna točka ({sel_pid})" if lang == "sl" else f"📍 Single Station ({sel_pid})",
+            }
+            mp_map_mode = st.radio(
+                "Prikaz karte" if lang == "sl" else "Map view",
+                options=map_view_opts,
+                format_func=lambda k: map_view_lbls[k],
+                horizontal=True,
+                label_visibility="collapsed",
+                key="ws5_mp_map_view_mode",
+            )
+
+            if mp_map_mode == "combined" or not isinstance(sel_pt_res, dict):
+                m_res = folium.Map(
+                    location=[float(mp_res["center_lat"]), float(mp_res["center_lon"])],
+                    zoom_start=16,
+                    tiles=None,
+                    control_scale=True,
+                    scrollWheelZoom=True,
+                    max_zoom=20,
+                )
+                Fullscreen(position="topleft").add_to(m_res)
+                _add_standard_basemaps(m_res, active_key="satellite", lang=lang)
+
+                os_uri_mp = mp_res.get("open_sky_overlay_uri")
+                os_bnds_mp = mp_res.get("open_sky_bounds_4326")
+                if os_uri_mp and os_bnds_mp:
+                    folium.raster_layers.ImageOverlay(
+                        image=os_uri_mp,
+                        bounds=os_bnds_mp,
+                        opacity=0.60,
+                        zindex=220,
+                        show=True,
+                        name="🛰️ Odprto nebo (SVF)" if lang == "sl" else "🛰️ Open-Sky Suitability (SVF)",
+                    ).add_to(m_res)
+
+                meta_uri_mp = mp_res.get("meta_canopy_overlay_uri")
+                meta_bnds_mp = mp_res.get("meta_canopy_bounds_4326") or os_bnds_mp
+                if meta_uri_mp and meta_bnds_mp:
+                    folium.raster_layers.ImageOverlay(
+                        image=meta_uri_mp,
+                        bounds=meta_bnds_mp,
+                        opacity=0.78,
+                        zindex=260,
+                        show=False,
+                        name="🌲 Višina krošenj (Meta/WRI 1 m)" if lang == "sl" else "🌲 Canopy Height (Meta/WRI 1 m)",
+                    ).add_to(m_res)
+
+                ch_uri_mp = mp_res.get("change_overlay_uri")
+                ch_bnds_mp = mp_res.get("change_overlay_bounds_4326") or os_bnds_mp
+                if ch_uri_mp and ch_bnds_mp:
+                    folium.raster_layers.ImageOverlay(
+                        image=ch_uri_mp,
+                        bounds=ch_bnds_mp,
+                        opacity=0.82,
+                        zindex=290,
+                        show=False,
+                        name="🟠 Zaznane spremembe (novogradnje / poseki)" if lang == "sl" else "🟠 Detected Changes (new buildings / felling)",
+                    ).add_to(m_res)
+
+                los_fg = folium.FeatureGroup(
+                    name="🔭 Tahimetrična vidnost (Line-of-Sight)" if lang == "sl" else "🔭 Tachymetry Visibility (Line-of-Sight)",
+                    show=True,
+                )
+                for pair in mp_res.get("los_pairs") or []:
+                    is_clr = bool(pair.get("vidno"))
+                    if is_clr:
+                        tip = (
+                            f"{pair['pair_label']}: Vidno — razdalja {pair['dist_m']:.1f} m, odmik nad ovirami +{pair['min_clearance_m']:.2f} m"
+                            if lang == "sl"
+                            else f"{pair['pair_label']}: Clear — distance {pair['dist_m']:.1f} m, min clearance +{pair['min_clearance_m']:.2f} m"
+                        )
+                    else:
+                        tip = (
+                            f"{pair['pair_label']}: Zakrito — ovira ({pair['block_type_sl']}) na {pair['block_dist_m']:.1f} m, presega vizuro za {pair['block_excess_m']:.2f} m"
+                            if lang == "sl"
+                            else f"{pair['pair_label']}: Blocked — {pair['block_type_en']} at {pair['block_dist_m']:.1f} m, exceeds sightline by {pair['block_excess_m']:.2f} m"
+                        )
+                    folium.PolyLine(
+                        locations=[[pair["from_lat"], pair["from_lon"]], [pair["to_lat"], pair["to_lon"]]],
+                        color="#16A34A" if is_clr else "#DC2626",
+                        weight=3.2 if is_clr else 2.4,
+                        opacity=0.90 if is_clr else 0.78,
+                        dash_array=None if is_clr else "7 6",
+                        tooltip=tip,
+                    ).add_to(los_fg)
+                los_fg.add_to(m_res)
+
+                for s in ranked_sts:
+                    sc = int(s["score"])
+                    bg_c = "#16A34A" if sc >= 80 else ("#D97706" if sc >= 55 else "#DC2626")
+                    is_sel_s = str(s["id"]) == str(sel_pid)
+                    ring_css = "border:3px solid #0EA5E9;transform:scale(1.12);" if is_sel_s else "border:2.5px solid #fff;"
+                    pop_html = (
+                        f"<div style='font-family:sans-serif;font-size:12px;min-width:190px;'>"
+                        f"<b>#{s['rank']} {html.escape(str(s['id']))}</b> — Ocena <b>{sc}/100</b><br>"
+                        f"SVF: <b>{s['svf_pct']:.1f}%</b> · PDOP (24h): <b>{s['mean_pdop_24h']:.2f}</b><br>"
+                        f"H = {s['h_ground_m']:.1f} m (h<sub>inst</sub> = {s['h_inst_m']:.2f} m)<br>"
+                        f"<i>{html.escape(str(s['method_sl' if lang == 'sl' else 'method_en']))}</i></div>"
+                    )
+                    folium.Marker(
+                        location=[float(s["lat"]), float(s["lon"])],
+                        popup=folium.Popup(pop_html, max_width=260),
+                        tooltip=f"{s['id']} · Ocena {sc}/100 · SVF {s['svf_pct']:.0f}% · PDOP {s['mean_pdop_24h']:.2f}",
+                        icon=folium.DivIcon(
+                            html=(
+                                f'<div style="background:{bg_c};color:#fff;font-weight:800;font-size:11px;'
+                                f'{ring_css}border-radius:50%;width:28px;height:28px;'
+                                f'display:flex;align-items:center;justify-content:center;box-shadow:0 2px 6px rgba(0,0,0,0.4);">'
+                                f'{html.escape(str(s["id"]))}</div>'
+                            )
+                        ),
+                    ).add_to(m_res)
+
+                folium.LayerControl(position="topright", collapsed=True).add_to(m_res)
+                st_folium(m_res, height=450, width=None, returned_objects=[], key="ws5_mp_result_map")
+            else:
+                try:
+                    _render_gnss_strategy_card(sel_pt_res, lang=lang)
+                    _render_gnss_open_sky_map_fragment(
+                        gnss_res=sel_pt_res,
+                        lang=lang,
+                        key_prefix=f"mp_{sel_pid}",
+                    )
+                except Exception as exc:
+                    st.error(
+                        f"Napaka pri prikazu karte za točko {sel_pid}: {exc}"
+                        if lang == "sl"
+                        else f"Failed to render map for station {sel_pid}: {exc}"
+                    )
+
+        # --- TAB 2: Per-Point Animated Skyplot & Satellite Motion ---
+        with mp_tab_sky:
+            if isinstance(sel_pt_res, dict):
+                try:
+                    _render_gnss_skyplot_fragment(
+                        gnss_res=sel_pt_res,
+                        lang=lang,
+                        key_prefix=f"mp_{sel_pid}",
+                    )
+                except Exception as exc:
+                    st.error(
+                        f"Napaka pri prikazu Skyplota za točko {sel_pid}: {exc}"
+                        if lang == "sl"
+                        else f"Failed to render Skyplot for station {sel_pid}: {exc}"
+                    )
+            else:
+                st.info("Izberite točko za prikaz animiranega Skyplota." if lang == "sl" else "Select a station to view its animated Skyplot.")
+
+        # --- TAB 3: Per-Point 24h DOP Charts, Optimal Windows & Export ---
+        with mp_tab_dop:
+            if isinstance(sel_pt_res, dict):
+                try:
+                    _render_gnss_dop_tab(
+                        sel_pt_res,
+                        kp_info=mp_res.get("kp_info"),
+                        lang=lang,
+                        key_prefix=f"mp_{sel_pid}",
+                    )
+                except Exception as exc:
+                    st.error(
+                        f"Napaka pri prikazu DOP grafov za točko {sel_pid}: {exc}"
+                        if lang == "sl"
+                        else f"Failed to render DOP charts for station {sel_pid}: {exc}"
+                    )
+            else:
+                st.info("Izberite točko za prikaz DOP grafov." if lang == "sl" else "Select a station to view DOP charts.")
+
+        # --- TAB 4: Official GNSS Products & Quasigeoid Downloader ---
+        with mp_tab_ephem:
+            if isinstance(sel_pt_res, dict):
+                st.caption(
+                    f"📍 **{'Aktivno stojišče' if lang == 'sl' else 'Active station'}:** `{sel_pid}` · "
+                    f"WGS84 `({sel_pt_res['lat']:.6f}°, {sel_pt_res['lon']:.6f}°)` · "
+                    f"D96/TM `E={sel_pt_res['e_3794']:.1f} m, N={sel_pt_res['n_3794']:.1f} m` · "
+                    f"H `{sel_pt_res['h_ground_m']:.1f} m`"
+                )
+            try:
+                _mp_d_str = str(mp_res.get("plan_date") or date.today().isoformat())
+                try:
+                    _mp_def_date = date.fromisoformat(_mp_d_str[:10])
+                except ValueError:
+                    _mp_def_date = date.today()
+                _render_gnss_ephemerides_tab_fragment(default_date=_mp_def_date, lang=lang)
+            except Exception as exc:
+                st.error(
+                    f"Napaka pri prikazu prenosa GNSS produktov: {exc}"
+                    if lang == "sl"
+                    else f"Failed to render GNSS product downloader: {exc}"
+                )
 
 
 def _render_gnss_strategy_card(gnss_res: dict[str, Any], *, lang: str = "sl") -> None:
@@ -11489,6 +11657,119 @@ def _render_gnss_skyplot_fragment(gnss_res: dict[str, Any], lang: str, key_prefi
             expanded=False,
         ):
             st.dataframe(pd.DataFrame(sat_rows), width="stretch", hide_index=True)
+
+
+def _render_gnss_dop_tab(
+    gnss_res: dict[str, Any],
+    *,
+    kp_info: dict[str, Any] | None = None,
+    lang: str = "sl",
+    key_prefix: str = "ws5",
+) -> None:
+    """Shared Tab 3 renderer: Top 3 optimal survey windows, 24h DOP & satellite charts, and TXT/CSV/JSON export."""
+    g_sum = gnss_res.get("summary") or {}
+    tl_df: pd.DataFrame = gnss_res["timeline_df"]
+    eff_kp = kp_info if isinstance(kp_info, dict) else (gnss_res.get("kp_info") or {})
+    sta_tag = str(gnss_res.get("station_id") or "").strip()
+    sta_sfx = f"_{sta_tag}" if sta_tag else ""
+
+    # Top 3 Optimal Survey Windows Cards
+    top_wins = g_sum.get("top_windows") or find_optimal_gnss_windows(
+        tl_df,
+        window_minutes=90,
+        step_minutes=15,
+        top_n=3,
+        start_hour=int(gnss_res.get("session_start_hour", 0)),
+        end_hour=int(gnss_res.get("session_end_hour", 24)),
+    )
+    if top_wins:
+        st.markdown(
+            f"#### 🎯 {'Top 3 optimalna časovna okna izmere' if lang == 'sl' else 'Top 3 Optimal Survey Windows'}"
+            + (f" — `{sta_tag}`" if sta_tag else "")
+        )
+        w_cols = st.columns(len(top_wins))
+        for w_c, w_item in zip(w_cols, top_wins):
+            q_txt = w_item["quality_en" if lang == "en" else "quality_sl"]
+            with w_c:
+                st.markdown(
+                    f'<div style="background:#F0FDF4;border:1px solid #BBF7D0;border-radius:10px;'
+                    f'padding:10px 12px;margin-bottom:8px;">'
+                    f'<div style="font-size:11.5px;font-weight:700;color:#15803D;">#{w_item["rank"]} · {html.escape(str(q_txt))}</div>'
+                    f'<div style="font-size:18px;font-weight:700;color:#0F172A;margin:2px 0;">{w_item["start_time"]} – {w_item["end_time"]}</div>'
+                    f'<div style="font-size:11.5px;color:#334155;">'
+                    f'PDOP: <b>{w_item["mean_pdop"]:.2f}</b> (max {w_item["max_pdop"]:.2f}) · '
+                    f'Sat.: <b>{w_item["mean_sats"]:.1f}</b> (min {w_item["min_sats"]})'
+                    f'</div></div>',
+                    unsafe_allow_html=True,
+                )
+
+    # Stacked Visible Satellites by Constellation + Multi-Line GDOP/PDOP/HDOP/VDOP
+    st.markdown(f"#### {t('gnss_dop_header')}")
+    fig_dop = build_gnss_dop_figure(gnss_res, lang=lang, height=540)
+    st.plotly_chart(
+        make_plotly_touch_safe(fig_dop, hovermode="x unified"),
+        width="stretch",
+        config=PLOTLY_TOUCH_SAFE_CONFIG,
+        key=f"{key_prefix}_dop_plotly",
+    )
+
+    # Field Plan Export (.txt + .csv + .json)
+    coords_exp = convert_from_wgs84_all(float(gnss_res["lat"]), float(gnss_res["lon"]))
+    txt_bytes = build_gnss_field_report_txt(
+        gnss_res,
+        kp_info=eff_kp,
+        coords_all=coords_exp,
+        lang=lang,
+    )
+    json_payload = {
+        "station_id": sta_tag or "GNSS",
+        "plan_date": gnss_res.get("plan_date"),
+        "lat": gnss_res.get("lat"),
+        "lon": gnss_res.get("lon"),
+        "e_3794": gnss_res.get("e_3794"),
+        "n_3794": gnss_res.get("n_3794"),
+        "ant_height_m": gnss_res.get("ant_height_m"),
+        "cutoff_deg": gnss_res.get("cutoff_deg"),
+        "constellations": gnss_res.get("constellations"),
+        "svf_pct": g_sum.get("svf_pct"),
+        "mean_pdop_real": g_sum.get("mean_pdop_real"),
+        "min_pdop_real": g_sum.get("min_pdop_real"),
+        "avg_vis_real": g_sum.get("avg_vis_real"),
+        "top_windows": top_wins,
+    }
+    json_bytes = json.dumps(json_payload, ensure_ascii=False, indent=2, default=str).encode("utf-8")
+
+    dl1, dl2, dl3 = st.columns(3)
+    with dl1:
+        st.download_button(
+            label="💾 Prenesi terenski GNSS načrt (.txt)"
+            if lang == "sl"
+            else "💾 Download GNSS Field Plan (.txt)",
+            data=txt_bytes,
+            file_name=f"GNSS_Terenski_Nacrt{sta_sfx}_{gnss_res['plan_date']}.txt",
+            mime="text/plain",
+            type="primary",
+            width="stretch",
+            key=f"{key_prefix}_gnss_dl_txt",
+        )
+    with dl2:
+        st.download_button(
+            label=t("gnss_btn_dl_csv"),
+            data=gnss_res["csv_bytes"],
+            file_name=gnss_res["csv_filename"],
+            mime="text/csv",
+            width="stretch",
+            key=f"{key_prefix}_gnss_dl_csv",
+        )
+    with dl3:
+        st.download_button(
+            label="📦 Prenesi povzetek (.json)" if lang == "sl" else "📦 Download Summary (.json)",
+            data=json_bytes,
+            file_name=f"GNSS_Plan{sta_sfx}_{gnss_res['plan_date']}.json",
+            mime="application/json",
+            width="stretch",
+            key=f"{key_prefix}_gnss_dl_json",
+        )
 
 
 @st.fragment
@@ -21683,70 +21964,7 @@ def main() -> None:
             # --- TAB 3: Stacked Constellation Visibility, Multi-Line DOP, Top 3 Windows & Export ---
             with gnss_tab_dop:
                 try:
-                    # Top 3 Optimal Survey Windows Cards
-                    top_wins = g_sum.get("top_windows") or find_optimal_gnss_windows(
-                        tl_df,
-                        window_minutes=90,
-                        step_minutes=15,
-                        top_n=3,
-                        start_hour=int(gnss_res.get("session_start_hour", 0)),
-                        end_hour=int(gnss_res.get("session_end_hour", 24)),
-                    )
-                    if top_wins:
-                        st.markdown(
-                            f"#### 🎯 {'Top 3 optimalna časovna okna izmere' if lang == 'sl' else 'Top 3 Optimal Survey Windows'}"
-                        )
-                        w_cols = st.columns(len(top_wins))
-                        for w_c, w_item in zip(w_cols, top_wins):
-                            q_txt = w_item["quality_en" if lang == "en" else "quality_sl"]
-                            with w_c:
-                                st.markdown(
-                                    f'<div style="background:#F0FDF4;border:1px solid #BBF7D0;border-radius:10px;'
-                                    f'padding:10px 12px;margin-bottom:8px;">'
-                                    f'<div style="font-size:11.5px;font-weight:700;color:#15803D;">#{w_item["rank"]} · {html.escape(str(q_txt))}</div>'
-                                    f'<div style="font-size:18px;font-weight:700;color:#0F172A;margin:2px 0;">{w_item["start_time"]} – {w_item["end_time"]}</div>'
-                                    f'<div style="font-size:11.5px;color:#334155;">'
-                                    f'PDOP: <b>{w_item["mean_pdop"]:.2f}</b> (max {w_item["max_pdop"]:.2f}) · '
-                                    f'Sat.: <b>{w_item["mean_sats"]:.1f}</b> (min {w_item["min_sats"]})'
-                                    f'</div></div>',
-                                    unsafe_allow_html=True,
-                                )
-
-                    # Stacked Visible Satellites by Constellation + Multi-Line GDOP/PDOP/HDOP/VDOP
-                    st.markdown(f"#### {t('gnss_dop_header')}")
-                    fig_dop = build_gnss_dop_figure(gnss_res, lang=lang, height=540)
-                    st.plotly_chart(make_plotly_touch_safe(fig_dop, hovermode="x unified"), width="stretch", config=PLOTLY_TOUCH_SAFE_CONFIG, key="tab7_dop_plotly")
-
-                    # Field Plan Export (.txt + .csv)
-                    coords_exp = convert_from_wgs84_all(float(gnss_res["lat"]), float(gnss_res["lon"]))
-                    txt_bytes = build_gnss_field_report_txt(
-                        gnss_res,
-                        kp_info=kp_info,
-                        coords_all=coords_exp,
-                        lang=lang,
-                    )
-                    dl1, dl2 = st.columns(2)
-                    with dl1:
-                        st.download_button(
-                            label="💾 Prenesi terenski GNSS načrt (.txt)"
-                            if lang == "sl"
-                            else "💾 Download GNSS Field Plan (.txt)",
-                            data=txt_bytes,
-                            file_name=f"GNSS_Terenski_Nacrt_{gnss_res['plan_date']}.txt",
-                            mime="text/plain",
-                            type="primary",
-                            width="stretch",
-                            key="ws5_gnss_dl_txt",
-                        )
-                    with dl2:
-                        st.download_button(
-                            label=t("gnss_btn_dl_csv"),
-                            data=gnss_res["csv_bytes"],
-                            file_name=gnss_res["csv_filename"],
-                            mime="text/csv",
-                            width="stretch",
-                            key="tab7_dl_csv",
-                        )
+                    _render_gnss_dop_tab(gnss_res, kp_info=kp_info, lang=lang, key_prefix="ws5")
                 except Exception as exc:
                     st.error(
                         f"Napaka pri prikazu DOP grafov in izvoza: {exc}"

@@ -26,6 +26,25 @@ Kronološki pregled razvoja geodetske spletne platforme **GeoSat Plan**, urejen 
 
 ---
 
+## [2026-12-12] — Polna 4-zavična analiza po posameznih točkah (`T1`, `T2`, `T3` ...) v večtočkovnem GNSS načinu
+
+### Dodano (`Added`)
+- **Popolni podatki po posameznih točkah (`per_point_results`):** [`analyze_multipoint_gnss_and_los`](file:///home/antigravity/zanlesnik13-cpu/Daljinsko-zaznavanje/gnss_plan.py) ob enkratni propagaciji 24-urnih SGP4 efemerid (15-min korak, 96 epoh) in deljeni 3D mreži ovir za vsako stojišče `T1..Tn` izračuna popoln paket: 360° profil horizonta (`horizon_deg`), 24-urne serije `PDOP/HDOP/VDOP/GDOP` in vidnih satelitov, optimalna opazovalna okna, tirnice za animirani Skyplot, geodetsko strategijo, izvoz `TXT/CSV/JSON` ter lokalne meje `±250 m`.
+- **Izbirnik točk in 4-zavični podrobni pregled v načinu `Več točk / Območje izmere`:** pod pregledno tabelo razvrstitve in matriko 3D tahimetrične vidnosti je dodan izbirnik analiziranih stojišč (`T1 (XX/100)`, `T2 (XX/100)`, ...) in enaki 4 zavihki kot v načinu `Ena točka`:
+  1. `🛰️ Satelitska karta odprtega neba in vidnosti` s preklopom med **Združeno karto (vse točke + 3D LoS)** in **Posamezno točko (`T1`, `T2`, ...)**,
+  2. `🧭 Animirani Skyplot in gibanje satelitov` za izbrano točko,
+  3. `📈 DOP grafi, optimalna okna in izvoz` (`TXT`, `CSV`, `JSON`) za izbrano točko,
+  4. `📥 Prenos GNSS produktov in kvazigeoida` (SP3/CLK/BRDC/EOM/SLO_VRP2016/GPT3) z izpisom koordinat aktivne točke in prednastavljenim datumom izmere.
+
+### Izboljšano (`Changed / Improved`)
+- **Enotna ponovna uporaba kode brez podvajanja (`_render_gnss_dop_tab`):** zavihek DOP grafov, optimalnih oken in izvoza (`TXT/CSV/JSON`) je izločen v skupno funkcijo, ki jo uporabljata oba načina (`Ena točka` in `Več točk`).
+- **Združena večtočkovna karta:** dopolnjena s sloji `Odprto nebo (SVF)`, `Višina krošenj (Meta/WRI 1 m)` (privzeto izklopljen) in `Zaznane spremembe (novogradnje / poseki)` (privzeto izklopljen) ter poudarjenim obročem trenutno izbrane točke.
+
+### Prizadeti moduli (`Modules`)
+- `gnss_plan.py`, `app.py`, `CHANGELOG.md`, `README.md`
+
+---
+
 ## [2026-12-12] — Ohranitev 10 m ločljivosti Sentinel-2 v drsniku Prej/Potem, izboljšave GNSS UI in SSL obvoz za `evode.gov.si`
 
 ### Dodano (`Added`)

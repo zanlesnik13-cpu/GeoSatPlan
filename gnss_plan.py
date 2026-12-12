@@ -5911,6 +5911,10 @@ def analyze_multipoint_gnss_and_los(
     model_source_sl = "OSM stavbe & drevesa (5 m) + ESA WorldCover 10 m + Copernicus DEM"
     open_sky_overlay_uri: str | None = None
     open_sky_bounds_4326: list[list[float]] | None = None
+    shared_s2_u: dict[str, Any] = {}
+    dem_ov_info: dict[str, Any] = {}
+    dem_ok = False
+    shared_open_sky_info: dict[str, Any] | None = None
 
     if isinstance(prebuilt_grid, dict):
         x_coords = np.asarray(prebuilt_grid["x_coords"], dtype=np.float64)
@@ -5924,6 +5928,9 @@ def analyze_multipoint_gnss_and_los(
         terrain_mask_cent = np.zeros(N_AZ_SECTORS, dtype=np.float64)
         model_source_sl = str(prebuilt_grid.get("source_label") or "Sintetični 3D model (test)")
         use_live_tle_eff = bool(prebuilt_grid.get("use_live_tle", False))
+        sw_lon_g, sw_lat_g = transform_coords(float(x_coords.min()), float(y_coords.min()), target_epsg, EPSG_WGS84)
+        ne_lon_g, ne_lat_g = transform_coords(float(x_coords.max()), float(y_coords.max()), target_epsg, EPSG_WGS84)
+        open_sky_bounds_4326 = [[float(sw_lat_g), float(sw_lon_g)], [float(ne_lat_g), float(ne_lon_g)]]
     else:
         use_live_tle_eff = True
         _prog(0.15, "Gradim skupno 3D mrežo terena in ovir za vse točke...")
@@ -5947,7 +5954,7 @@ def analyze_multipoint_gnss_and_los(
                 lidar_diagnostic = str(exc)
 
         # Copernicus DEM 30 m for distant terrain mask + ground elevation grid
-        terrain_mask_cent, dem_h_c, dem_ok, _ = fetch_copernicus_dem_mask_and_overlay(
+        terrain_mask_cent, dem_h_c, dem_ok, dem_ov_info = fetch_copernicus_dem_mask_and_overlay(
             c_lat, c_lon, ant_height_m=1.60, radius_m=5000.0, overlay_radius_m=1400.0
         )
 
@@ -5962,6 +5969,8 @@ def analyze_multipoint_gnss_and_los(
             lidar_data=eff_lidar if (isinstance(eff_lidar, dict) and eff_lidar.get("ok")) else None,
             lidar_dynamic_update=True,
         )
+        if isinstance(s2_u, dict):
+            shared_s2_u = s2_u
 
         if isinstance(s2_u, dict) and s2_u.get("ok") and s2_u.get("x_coords") is not None:
             x_coords = np.asarray(s2_u["x_coords"], dtype=np.float64)
@@ -6018,6 +6027,41 @@ def analyze_multipoint_gnss_and_los(
                             ground_h_grid = np.where(np.isfinite(arr_g), arr_g, med_g).astype(np.float32)
                 except Exception:
                     pass
+
+            # Build ONE shared Open-Sky SVF suitability overlay for both combined & individual maps
+            try:
+                shared_open_sky_info = compute_open_sky_suitability_grid(
+                    ndvi_arr=s2_u["ndvi_arr"],
+                    ndbi_arr=s2_u["ndbi_arr"],
+                    x_coords=x_coords,
+                    y_coords=y_coords,
+                    station_e=cent_e,
+                    station_n=cent_n,
+                    worldcover_arr=s2_u.get("worldcover_arr"),
+                    green_refl=s2_u.get("green_refl"),
+                    swir1_refl=s2_u.get("swir1_refl"),
+                    terrain_mask_deg=terrain_mask_cent,
+                    cutoff_deg=float(elev_mask_deg),
+                    ant_height_m=1.60,
+                    target_epsg=target_epsg,
+                    rgb_u8=s2_u.get("rgb_u8"),
+                    s2_rgb_overlay_uri=s2_u.get("s2_rgb_overlay_uri"),
+                    s2_rgb_bounds_4326=s2_u.get("s2_rgb_bounds_4326"),
+                    worldcover_overlay_uri=s2_u.get("worldcover_overlay_uri"),
+                    worldcover_bounds_4326=s2_u.get("worldcover_bounds_4326"),
+                    ndvi_overlay_uri=s2_u.get("ndvi_overlay_uri"),
+                    ndvi_bounds_4326=s2_u.get("ndvi_bounds_4326"),
+                    osm_bldg_h_arr=s2_u.get("osm_bldg_h_arr"),
+                    osm_available=bool(s2_u.get("osm_available", False)),
+                    osm_tree_h_arr=s2_u.get("osm_tree_h_arr"),
+                    meta_canopy_h_arr=s2_u.get("meta_canopy_h_arr"),
+                    cleared_canopy_mask=s2_u.get("cleared_canopy_mask"),
+                    prebuilt_obs_h=obs_h_grid,
+                    prebuilt_obs_cls=obs_cls_grid,
+                    prebuilt_lc_source=s2_u.get("landcover_source"),
+                )
+            except Exception:
+                shared_open_sky_info = None
         else:
             # Pure OSM + flat DEM fallback when Sentinel-2 STAC is unavailable
             res_fb = 5.0
@@ -6038,34 +6082,90 @@ def analyze_multipoint_gnss_and_los(
             ne_lon_g, ne_lat_g = transform_coords(float(x_coords.max()), float(y_coords.max()), target_epsg, EPSG_WGS84)
             open_sky_bounds_4326 = [[float(sw_lat_g), float(sw_lon_g)], [float(ne_lat_g), float(ne_lon_g)]]
 
-    # 2. Propagate 24h SGP4 orbits ONCE at network centroid (24 hourly epochs + current epoch)
-    _prog(0.62, "Računam 24-urne SGP4 tirnice satelitov za vse postaje...")
+    if shared_open_sky_info is None:
+        shared_open_sky_info = _build_fallback_open_sky_info(
+            station_e=cent_e,
+            station_n=cent_n,
+            target_epsg=target_epsg,
+            svf_pct=80.0,
+            dem_ok=dem_ok,
+            radius_m=grid_radius_m,
+        )
+    if isinstance(shared_open_sky_info, dict):
+        if dem_ov_info:
+            shared_open_sky_info.update(dem_ov_info)
+        open_sky_overlay_uri = shared_open_sky_info.get("open_sky_overlay_uri")
+        open_sky_bounds_4326 = shared_open_sky_info.get("open_sky_bounds_4326") or open_sky_bounds_4326
+
+    # 2. Propagate 24h SGP4 orbits ONCE at network centroid (15-min step = 96 epochs, identical to single-point mode!)
+    _prog(0.62, "Računam 24-urne SGP4 tirnice satelitov (15-min korak) za vse postaje...")
+    try:
+        tz_obj = timezone.utc if tz_name == "UTC" else ZoneInfo(tz_name)
+    except Exception:
+        tz_obj = timezone.utc
+
     tle_cat = fetch_gnss_tle_catalog(sel_const) if use_live_tle_eff else {
         "tles": {},
         "source_name": "Nominalna Walker konstelacija (offline)",
+        "source_name_en": "Nominal Walker constellation (offline fallback)",
+        "source_url": CELESTRAK_BASE_URL,
         "source_kind": "nominal_walker",
+        "ephemeris_epoch_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+        "satellite_counts": {c: int(_WALKER_SPECS[c]["n_planes"] * _WALKER_SPECS[c]["sats_per_plane"]) for c in CONSTELLATIONS},
+        "fetched_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
     }
-    day_start_utc = datetime(eff_dt_utc.year, eff_dt_utc.month, eff_dt_utc.day, 0, 0, tzinfo=timezone.utc)
-    epochs_24h = [day_start_utc + timedelta(hours=h) for h in range(24)]
-    epochs_all = [eff_dt_utc] + epochs_24h
+
+    step_minutes = 15
+    plan_dt_local = eff_dt_utc.astimezone(tz_obj)
+    plan_date_val = plan_dt_local.date()
+    start_local = datetime(plan_date_val.year, plan_date_val.month, plan_date_val.day, 0, 0, tzinfo=tz_obj)
+    n_steps_24h = 1440 // step_minutes
+    epochs_local = [start_local + timedelta(minutes=i * step_minutes) for i in range(n_steps_24h)]
+    epochs_utc_24h = [dt_l.astimezone(timezone.utc) for dt_l in epochs_local]
+    time_labels_24h = [dt_l.strftime("%H:%M") for dt_l in epochs_local]
+    cur_ep_idx = min(n_steps_24h - 1, max(0, int((plan_dt_local.hour * 60 + plan_dt_local.minute) // step_minutes)))
+
     mean_g_h = float(np.nanmedian(ground_h_grid)) if ground_h_grid.size else 300.0
-    sats_by_ep, orbit_src = propagate_gnss_constellations(
+    sats_by_ep_24h, orbit_src = propagate_gnss_constellations(
         sel_const,
         lat_deg=c_lat,
         lon_deg=c_lon,
         h_m=mean_g_h + 1.60,
-        epochs_utc=epochs_all,
+        epochs_utc=epochs_utc_24h,
         use_live_tle=use_live_tle_eff,
         tle_catalog=tle_cat,
     )
 
-    # 3. Per-station GNSS evaluation (SVF, PDOP/HDOP/VDOP, score 0-100, multipath, method)
-    _prog(0.78, "Ocenjujem SVF, DOP in večpotnost za posamezne točke...")
+    # Fetch NOAA Kp index ONCE (skip external network call for synthetic prebuilt_grid unit tests)
+    kp_info = (
+        {"kp": 2.0, "status_sl": "Mirno (offline)", "status_en": "Quiet (offline)"}
+        if isinstance(prebuilt_grid, dict)
+        else fetch_noaa_kp_index()
+    )
+    ephemeris_meta = {
+        "source_name": tle_cat.get("source_name", ""),
+        "source_name_en": tle_cat.get("source_name_en", tle_cat.get("source_name", "")),
+        "source_url": tle_cat.get("source_url", CELESTRAK_BASE_URL),
+        "source_kind": tle_cat.get("source_kind", orbit_src),
+        "ephemeris_epoch_utc": tle_cat.get("ephemeris_epoch_utc", ""),
+        "satellite_counts": dict(tle_cat.get("satellite_counts") or {}),
+        "fetched_at_utc": tle_cat.get("fetched_at_utc", ""),
+    }
+
+    # 3. Per-station full GNSS evaluation (360° horizon, 24h DOP, Skyplot tracks, optimal windows, strategy, CSV)
+    _prog(0.75, "Ocenjujem SVF, 24-urni DOP, Skyplot in večpotnost za vsako točko...")
     zeros_f = np.zeros(obs_h_grid.shape, dtype=np.float32)
     stations_out: list[dict[str, Any]] = []
+    per_point_results: dict[str, dict[str, Any]] = {}
     in_slo = is_in_slovenia(c_lat, c_lon)
+    xx_g, yy_g = np.meshgrid(x_coords, y_coords) if (x_coords.size and y_coords.size) else (None, None)
+    bldg_mask_g = obs_cls_grid == 2
+    for_mask_g = obs_cls_grid == 1
+    az_360 = np.arange(360, dtype=np.float64)
+    sec_for_360 = (az_360 // SECTOR_WIDTH_DEG).astype(int) % N_AZ_SECTORS
 
     for p in norm_pts:
+        pid = p["id"]
         pe, pn, h_inst = float(p["e_m"]), float(p["n_m"]), float(p["h_inst_m"])
         ix0 = int(np.argmin(np.abs(x_coords - pe))) if x_coords.size else 0
         iy0 = int(np.argmin(np.abs(y_coords - pn))) if y_coords.size else 0
@@ -6087,46 +6187,108 @@ def analyze_multipoint_gnss_and_los(
         )
         phys_mask_p = np.maximum(terrain_mask_cent, obs_mask_p)
         total_mask_p = np.maximum(float(elev_mask_deg), phys_mask_p)
+        horizon_deg_360 = np.round(phys_mask_p[sec_for_360], 2).tolist()
 
-        # Hemispherical Sky View Factor (SVF = mean(cos^2(theta_mask)))
-        svf_p = round(100.0 * float(np.mean(np.cos(np.deg2rad(np.clip(phys_mask_p, 0.0, 90.0))) ** 2)), 1)
+        svf_p, obst_pct_p = compute_svf_and_obstruction(phys_mask_p)
+        max_hor_p = round(float(np.max(phys_mask_p)), 1) if phys_mask_p.size else 0.0
+        pct_az30_p = round(100.0 * float(np.mean(phys_mask_p >= 30.0)), 1) if phys_mask_p.size else 0.0
 
-        # Current epoch & 24h DOP metrics
-        ep_pdops: list[float] = []
-        ep_hdops: list[float] = []
-        ep_vdops: list[float] = []
-        ep_nvis: list[int] = []
-        cur_pdop, cur_hdop, cur_vdop, cur_nvis = float("nan"), float("nan"), float("nan"), 0
+        dist_bldg_p: float | None = None
+        dist_for_p: float | None = None
+        if xx_g is not None and yy_g is not None:
+            dist_grid_p = np.hypot(xx_g - pe, yy_g - pn)
+            dist_bldg_p = round(float(np.min(dist_grid_p[bldg_mask_g])), 1) if np.any(bldg_mask_g) else 999.0
+            dist_for_p = round(float(np.min(dist_grid_p[for_mask_g])), 1) if np.any(for_mask_g) else 999.0
 
-        for ep_idx, sat_list in enumerate(sats_by_ep):
-            vis_az: list[float] = []
-            vis_el: list[float] = []
+        # Evaluate all 96 epochs (24h @ 15 min) for full DOP timeline + Skyplot satellite states
+        rows_p: list[dict[str, Any]] = []
+        ep_sat_states_p: list[list[dict[str, Any]]] = []
+        for ep_idx, sat_list in enumerate(sats_by_ep_24h):
+            open_az: list[float] = []
+            open_el: list[float] = []
+            real_az: list[float] = []
+            real_el: list[float] = []
+            per_c = {c: 0 for c in CONSTELLATIONS}
+            sat_states_ep: list[dict[str, Any]] = []
+
             for sat in sat_list:
-                el = float(sat["el_deg"])
-                az = float(sat["az_deg"])
-                sec = int((az % 360.0) // (360.0 / float(N_AZ_SECTORS))) % N_AZ_SECTORS
-                if el >= float(total_mask_p[sec]):
-                    vis_az.append(az)
-                    vis_el.append(el)
-            pdop_v, hdop_v, vdop_v, _gdop_v = compute_dop_from_az_el(vis_az, vis_el)
-            if ep_idx == 0:
-                cur_nvis = len(vis_az)
-                cur_pdop = float(pdop_v)
-                cur_hdop = float(hdop_v)
-                cur_vdop = float(vdop_v)
-            else:
-                ep_nvis.append(len(vis_az))
-                if math.isfinite(float(pdop_v)):
-                    ep_pdops.append(float(pdop_v))
-                if math.isfinite(float(hdop_v)):
-                    ep_hdops.append(float(hdop_v))
-                if math.isfinite(float(vdop_v)):
-                    ep_vdops.append(float(vdop_v))
+                az_v = float(sat["az_deg"])
+                el_v = float(sat["el_deg"])
+                sec = int((az_v % 360.0) // SECTOR_WIDTH_DEG) % N_AZ_SECTORS
+                mask_el = float(total_mask_p[sec])
+                is_above_cut = el_v >= float(elev_mask_deg)
+                is_vis_real = el_v >= mask_el
 
-        mean_pdop_24 = round(float(np.mean(ep_pdops)), 2) if ep_pdops else (round(cur_pdop, 2) if math.isfinite(cur_pdop) else 9.99)
-        mean_hdop_24 = round(float(np.mean(ep_hdops)), 2) if ep_hdops else (round(cur_hdop, 2) if math.isfinite(cur_hdop) else 9.99)
-        mean_vdop_24 = round(float(np.mean(ep_vdops)), 2) if ep_vdops else (round(cur_vdop, 2) if math.isfinite(cur_vdop) else 9.99)
-        mean_nvis_24 = round(float(np.mean(ep_nvis)), 1) if ep_nvis else float(cur_nvis)
+                if is_above_cut:
+                    open_az.append(az_v)
+                    open_el.append(el_v)
+                if is_vis_real:
+                    real_az.append(az_v)
+                    real_el.append(el_v)
+                    c_name = str(sat["constellation"])
+                    if c_name in per_c:
+                        per_c[c_name] += 1
+
+                sat_states_ep.append(
+                    {
+                        "prn": sat["prn"],
+                        "sat_name": sat.get("sat_name", sat["prn"]),
+                        "constellation": sat["constellation"],
+                        "az_deg": az_v,
+                        "el_deg": el_v,
+                        "slant_range_km": sat.get("slant_range_km"),
+                        "visible_real": is_vis_real,
+                        "blocked_by_obstacle": is_above_cut and (not is_vis_real),
+                    }
+                )
+
+            dop_o = compute_dop_full(open_az, open_el)
+            dop_r = compute_dop_full(real_az, real_el)
+            rows_p.append(
+                {
+                    "time_str": time_labels_24h[ep_idx],
+                    "utc_str": epochs_utc_24h[ep_idx].strftime("%H:%M"),
+                    "visible_open": len(open_az),
+                    "visible_real": len(real_az),
+                    "blocked_count": max(0, len(open_az) - len(real_az)),
+                    "vis_GPS": per_c["GPS"],
+                    "vis_GLONASS": per_c["GLONASS"],
+                    "vis_Galileo": per_c["Galileo"],
+                    "vis_BeiDou": per_c["BeiDou"],
+                    "hdop_open": dop_o["HDOP"],
+                    "vdop_open": dop_o["VDOP"],
+                    "pdop_open": dop_o["PDOP"],
+                    "gdop_open": dop_o["GDOP"],
+                    "tdop_open": dop_o["TDOP"],
+                    "hdop_real": dop_r["HDOP"],
+                    "vdop_real": dop_r["VDOP"],
+                    "pdop_real": dop_r["PDOP"],
+                    "gdop_real": dop_r["GDOP"],
+                    "tdop_real": dop_r["TDOP"],
+                }
+            )
+            ep_sat_states_p.append(sat_states_ep)
+
+        tl_df_p = pd.DataFrame(rows_p)
+        opt_wins_p = find_optimal_windows(tl_df_p, max_pdop=2.5, min_sats=6, step_minutes=step_minutes)
+        top_wins_p = find_optimal_gnss_windows(
+            tl_df_p, window_minutes=90, step_minutes=step_minutes, top_n=3, start_hour=0, end_hour=24
+        )
+
+        valid_pdop_p = tl_df_p["pdop_real"].dropna()
+        valid_hdop_p = tl_df_p["hdop_real"].dropna()
+        valid_vdop_p = tl_df_p["vdop_real"].dropna()
+        mean_pdop_24 = round(float(valid_pdop_p.mean()), 2) if not valid_pdop_p.empty else 9.99
+        min_pdop_24 = round(float(valid_pdop_p.min()), 2) if not valid_pdop_p.empty else float("nan")
+        mean_hdop_24 = round(float(valid_hdop_p.mean()), 2) if not valid_hdop_p.empty else 9.99
+        mean_vdop_24 = round(float(valid_vdop_p.mean()), 2) if not valid_vdop_p.empty else 9.99
+        mean_nvis_24 = round(float(tl_df_p["visible_real"].mean()), 1)
+
+        cur_row_p = rows_p[cur_ep_idx]
+        cur_pdop = float(cur_row_p["pdop_real"])
+        cur_hdop = float(cur_row_p["hdop_real"])
+        cur_vdop = float(cur_row_p["vdop_real"])
+        cur_nvis = int(cur_row_p["visible_real"])
 
         # Station GNSS score (0–100): SVF (55%) + PDOP quality (35%) + satellite redundancy (10%)
         svf_term = np.clip((svf_p - 20.0) / 75.0, 0.0, 1.0) * 55.0
@@ -6148,20 +6310,135 @@ def analyze_multipoint_gnss_and_los(
             method_sl = "Ekscentrično GNSS + tahimeter (ali dolga statična)"
             method_en = "Eccentric GNSS + total station (or long static)"
 
+        strat_p = recommend_gnss_survey_strategy(
+            svf_pct=float(svf_p),
+            mean_pdop=float(mean_pdop_24),
+            kp_index=float(kp_info.get("kp", 2.0)),
+            multipath_risk="auto",
+            in_slovenia=in_slo,
+            avg_vis_sats=mean_nvis_24,
+            dist_to_building_m=dist_bldg_p,
+            dist_to_forest_m=dist_for_p,
+            max_horizon_deg=max_hor_p,
+            pct_azimuth_above_30deg=pct_az30_p,
+        )
+
+        # Station-specific ±250 m local crop bounds in WGS84
+        sw_lon_l, sw_lat_l = transform_coords(pe - 250.0, pn - 250.0, target_epsg, EPSG_WGS84)
+        ne_lon_l, ne_lat_l = transform_coords(pe + 250.0, pn + 250.0, target_epsg, EPSG_WGS84)
+        local_bounds_p = [[float(sw_lat_l), float(sw_lon_l)], [float(ne_lat_l), float(ne_lon_l)]]
+
+        os_info_p = dict(shared_open_sky_info) if isinstance(shared_open_sky_info, dict) else {}
+        os_info_p["station_svf_pct"] = float(svf_p)
+
+        # Convert station coordinates to D96/TM when in Slovenia (else target_epsg metric coords)
+        if in_slo:
+            e_3794_p, n_3794_p = transform_coords(p["lon"], p["lat"], EPSG_WGS84, EPSG_D96TM)
+        else:
+            e_3794_p, n_3794_p = pe, pn
+
+        summary_p = {
+            "avg_vis_real": mean_nvis_24,
+            "avg_vis_open": round(float(tl_df_p["visible_open"].mean()), 1),
+            "min_pdop_real": min_pdop_24,
+            "mean_pdop_real": mean_pdop_24,
+            "sky_blocked_pct": round(float(obst_pct_p), 1),
+            "obstacle_blocked_pct": round(float(obst_pct_p), 1),
+            "svf_pct": float(svf_p),
+            "dist_to_building_m": dist_bldg_p,
+            "dist_to_forest_m": dist_for_p,
+            "max_horizon_deg": max_hor_p,
+            "pct_azimuth_above_30deg": pct_az30_p,
+            "optimal_windows": opt_wins_p,
+            "top_windows": top_wins_p,
+            "station_elev_m": round(h_ground_p, 1),
+            "photo_conservative_summary": None,
+            "strategy": strat_p,
+        }
+
+        per_point_results[pid] = {
+            "station_id": pid,
+            "lat": round(p["lat"], 6),
+            "lon": round(p["lon"], 6),
+            "e_3794": round(float(e_3794_p), 1),
+            "n_3794": round(float(n_3794_p), 1),
+            "e_m": round(pe, 2),
+            "n_m": round(pn, 2),
+            "h_ground_m": round(h_ground_p, 1),
+            "plan_date": plan_date_val.isoformat(),
+            "tz_name": tz_name,
+            "session_start_hour": 0,
+            "session_end_hour": 24,
+            "constellations": sel_const,
+            "cutoff_deg": float(elev_mask_deg),
+            "ant_height_m": round(h_inst, 2),
+            "orbit_source": orbit_src,
+            "ephemeris_meta": ephemeris_meta,
+            "dem_ok": dem_ok,
+            "dem_relief_overlay_uri": dem_ov_info.get("dem_relief_overlay_uri"),
+            "dem_bounds_4326": dem_ov_info.get("dem_bounds_4326"),
+            "dem_min_m": dem_ov_info.get("dem_min_m"),
+            "dem_max_m": dem_ov_info.get("dem_max_m"),
+            "s2_rgb_overlay_uri": shared_s2_u.get("s2_rgb_overlay_uri"),
+            "s2_rgb_bounds_4326": shared_s2_u.get("s2_rgb_bounds_4326"),
+            "worldcover_overlay_uri": shared_s2_u.get("worldcover_overlay_uri"),
+            "worldcover_bounds_4326": shared_s2_u.get("worldcover_bounds_4326"),
+            "ndvi_overlay_uri": shared_s2_u.get("ndvi_overlay_uri"),
+            "ndvi_bounds_4326": shared_s2_u.get("ndvi_bounds_4326"),
+            "context_bounds_4326": shared_s2_u.get("context_bounds_4326") or open_sky_bounds_4326,
+            "open_sky_bounds_4326": open_sky_bounds_4326,
+            "local_bounds_4326": local_bounds_p,
+            "suggested_open_point": None,
+            "lidar_active": bool(shared_s2_u.get("lidar_active", False)),
+            "lidar_status": lidar_status,
+            "lidar_diagnostic": lidar_diagnostic,
+            "lidar_diagnostic_en": lidar_diagnostic,
+            "lidar_tiles_loaded": lidar_tiles_loaded,
+            "change_overlay_uri": shared_s2_u.get("change_overlay_uri"),
+            "change_overlay_bounds_4326": shared_s2_u.get("change_overlay_bounds_4326"),
+            "meta_canopy_status": shared_s2_u.get("meta_canopy_status"),
+            "meta_canopy_overlay_uri": shared_s2_u.get("meta_canopy_overlay_uri"),
+            "meta_canopy_bounds_4326": shared_s2_u.get("meta_canopy_bounds_4326"),
+            "change_detection": shared_s2_u.get("change_detection"),
+            "s2_info": shared_s2_u,
+            "open_sky_info": os_info_p,
+            "az_centers_deg": AZ_SECTOR_CENTERS_DEG,
+            "horizon_deg": horizon_deg_360,
+            "terrain_mask_deg": terrain_mask_cent,
+            "obstacle_mask_deg": obs_mask_p,
+            "photo_mask_deg": np.zeros(N_AZ_SECTORS, dtype=np.float64),
+            "total_mask_deg": total_mask_p,
+            "photo_obstruction": None,
+            "kp_info": kp_info,
+            "strategy": strat_p,
+            "score": score,
+            "multipath_sl": mp_risk_sl,
+            "multipath_en": mp_risk_en,
+            "method_sl": method_sl,
+            "method_en": method_en,
+            "timeline_df": tl_df_p,
+            "epoch_sat_states": ep_sat_states_p,
+            "summary": summary_p,
+            "csv_bytes": tl_df_p.to_csv(index=False).encode("utf-8"),
+            "csv_filename": f"GNSS_Plan_{pid}_{plan_date_val.isoformat()}.csv",
+        }
+
         stations_out.append(
             {
-                "id": p["id"],
+                "id": pid,
                 "lat": round(p["lat"], 6),
                 "lon": round(p["lon"], 6),
                 "e_m": round(pe, 2),
                 "n_m": round(pn, 2),
+                "e_3794": round(float(e_3794_p), 1),
+                "n_3794": round(float(n_3794_p), 1),
                 "h_ground_m": round(h_ground_p, 1),
                 "h_inst_m": round(h_inst, 2),
-                "svf_pct": svf_p,
+                "svf_pct": float(svf_p),
                 "pdop_now": round(cur_pdop, 2) if math.isfinite(cur_pdop) else None,
                 "hdop_now": round(cur_hdop, 2) if math.isfinite(cur_hdop) else None,
                 "vdop_now": round(cur_vdop, 2) if math.isfinite(cur_vdop) else None,
-                "n_sats_now": int(cur_nvis),
+                "n_sats_now": cur_nvis,
                 "mean_pdop_24h": mean_pdop_24,
                 "mean_hdop_24h": mean_hdop_24,
                 "mean_vdop_24h": mean_vdop_24,
@@ -6180,7 +6457,7 @@ def analyze_multipoint_gnss_and_los(
         st_d["rank"] = rank_i
 
     # 4. 3D Tachymetry Optical Line-of-Sight between ALL pairs (Ti, Tj), i < j
-    _prog(0.90, "Računam 3D tahimetrično optično vidnost (Line-of-Sight) med pari točk...")
+    _prog(0.92, "Računam 3D tahimetrično optično vidnost (Line-of-Sight) med pari točk...")
     los_pairs: list[dict[str, Any]] = []
     los_matrix: dict[str, dict[str, bool]] = {p["id"]: {} for p in norm_pts}
     for i in range(len(norm_pts)):
@@ -6220,6 +6497,7 @@ def analyze_multipoint_gnss_and_los(
         "center_lat": c_lat,
         "center_lon": c_lon,
         "target_epsg": target_epsg,
+        "plan_date": plan_date_val.isoformat(),
         "dt_utc": eff_dt_utc.isoformat(),
         "elev_mask_deg": float(elev_mask_deg),
         "constellations": sel_const,
@@ -6230,7 +6508,13 @@ def analyze_multipoint_gnss_and_los(
         "lidar_tiles_loaded": lidar_tiles_loaded,
         "open_sky_overlay_uri": open_sky_overlay_uri,
         "open_sky_bounds_4326": open_sky_bounds_4326,
+        "change_overlay_uri": shared_s2_u.get("change_overlay_uri"),
+        "change_overlay_bounds_4326": shared_s2_u.get("change_overlay_bounds_4326"),
+        "meta_canopy_overlay_uri": shared_s2_u.get("meta_canopy_overlay_uri"),
+        "meta_canopy_bounds_4326": shared_s2_u.get("meta_canopy_bounds_4326"),
+        "kp_info": kp_info,
         "stations": stations_ranked,
+        "per_point_results": per_point_results,
         "los_pairs": los_pairs,
         "los_matrix": los_matrix,
         "connectivity": connectivity,
