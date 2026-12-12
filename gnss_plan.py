@@ -5343,6 +5343,7 @@ def build_gnss_dop_figure(
             )
 
     all_plotted_dop_vals: list[float] = []
+    dop_plot_cap = 25.0
 
     def _prepare_dop_series(col_name: str | None) -> tuple[list[float | None], list[str]]:
         if col_name is None or col_name not in tl_df.columns:
@@ -5357,15 +5358,15 @@ def build_gnss_dop_figure(
                 labels.append("N/A (< 4 sat.)" if lang == "sl" else "N/A (< 4 sats)")
             else:
                 fv = float(v)
-                if fv > 1000.0:
-                    y_vals.append(1000.0)
-                    all_plotted_dop_vals.append(1000.0)
-                    labels.append("> 1000")
+                pv = min(fv, dop_plot_cap)
+                y_vals.append(pv)
+                all_plotted_dop_vals.append(pv)
+                if fv > 50.0:
+                    labels.append(
+                        f"{fv:.1f} (> 50 · neuporabno)" if lang == "sl" else f"{fv:.1f} (> 50 · unusable)"
+                    )
                 else:
-                    pv = max(0.7, fv) if use_log_scale else fv
-                    y_vals.append(pv)
-                    all_plotted_dop_vals.append(pv)
-                    labels.append(f"{fv:.1f}" if fv >= 100.0 else f"{fv:.2f}")
+                    labels.append(f"{fv:.2f}")
         return y_vals, labels
 
     for col_real, col_alt, lbl_name, line_cfg in dop_col_specs:
@@ -5439,31 +5440,16 @@ def build_gnss_dop_figure(
     fig_dop.add_hline(y=2.0, line_dash="dash", line_color="#16A34A", line_width=1.2, row=2, col=1)
     fig_dop.add_hline(y=4.0, line_dash="dot", line_color="#D97706", line_width=1.2, row=2, col=1)
     fig_dop.update_yaxes(title_text="Sat.", row=1, col=1, gridcolor="#E2E8F0")
-    if use_log_scale:
-        max_plotted = float(np.nanmax(all_plotted_dop_vals)) if all_plotted_dop_vals else 35.0
-        y_max_plot = min(1600.0, max(35.0, max_plotted * 1.65))
-        log_ticks = [tv for tv in (1, 2, 4, 8, 15, 30, 60, 100, 200, 500, 1000) if tv <= y_max_plot]
-        fig_dop.update_yaxes(
-            title_text="DOP (log)",
-            type="log",
-            tickmode="array",
-            tickvals=log_ticks,
-            ticktext=[str(tv) for tv in log_ticks],
-            range=[math.log10(0.7), math.log10(y_max_plot)],
-            row=2,
-            col=1,
-            gridcolor="#E2E8F0",
-        )
-    else:
-        y_upper = compute_dop_yaxis_upper(tl_df)
-        fig_dop.update_yaxes(
-            title_text="DOP",
-            type="linear",
-            range=[0, y_upper],
-            row=2,
-            col=1,
-            gridcolor="#E2E8F0",
-        )
+    max_plotted = float(np.nanmax(all_plotted_dop_vals)) if all_plotted_dop_vals else 6.0
+    y_upper = min(25.5, max(6.0, max_plotted * 1.15))
+    fig_dop.update_yaxes(
+        title_text="DOP (omejeno ≤ 25)" if (lang == "sl" and max_plotted >= dop_plot_cap) else ("DOP (capped ≤ 25)" if max_plotted >= dop_plot_cap else "DOP"),
+        type="linear",
+        range=[0, y_upper],
+        row=2,
+        col=1,
+        gridcolor="#E2E8F0",
+    )
     fig_dop.update_xaxes(nticks=12, gridcolor="#E2E8F0")
     fig_dop.update_layout(
         barmode="stack",
@@ -5842,6 +5828,216 @@ def _compute_network_connectivity(
         "all_have_backsight": (len(isolated) == 0 and len(ids) >= 2),
         "eccentric_recommendations": eccentric_recs,
     }
+
+
+def format_dop_display(val: Any, *, lang: str = "sl") -> str:
+    """Format DOP cleanly for tables/popups, clamping degenerate geometry (> 50) to '> 50 (neuporabno)'."""
+    try:
+        fv = float(val)
+    except (TypeError, ValueError):
+        return "—"
+    if not math.isfinite(fv) or fv <= 0.0:
+        return "—"
+    if fv > 50.0:
+        return "> 50 (neuporabno)" if lang == "sl" else "> 50 (unusable)"
+    return f"{fv:.2f}"
+
+
+def _proxy_svf_grid_from_obstacles(
+    obs_h_grid: np.ndarray,
+    x_coords: np.ndarray,
+) -> np.ndarray:
+    """Fast pure-NumPy proximity SVF proxy from ``obs_h_grid`` (used when full SVF grid is unavailable)."""
+    arr = np.asarray(obs_h_grid, dtype=np.float32)
+    dx_m = float(abs(x_coords[1] - x_coords[0])) if x_coords.size >= 2 else 5.0
+    rad = max(1, min(10, int(round(16.0 / max(dx_m, 1.0)))))
+    # Separable 1D->2D max filter via NumPy padding + sliding_window_view (zero scipy dependency)
+    pad_x = np.pad(arr, ((0, 0), (rad, rad)), mode="edge")
+    max_x = np.lib.stride_tricks.sliding_window_view(pad_x, 2 * rad + 1, axis=1).max(axis=-1)
+    pad_y = np.pad(max_x, ((rad, rad), (0, 0)), mode="edge")
+    near_h = np.lib.stride_tricks.sliding_window_view(pad_y, 2 * rad + 1, axis=0).max(axis=-1)
+    el_proxy = np.degrees(np.arctan2(np.maximum(0.0, near_h - 1.6), 12.0))
+    eff_svf = (100.0 * (np.cos(np.deg2rad(np.clip(el_proxy, 0.0, 88.0))) ** 2)).astype(np.float32)
+    return np.where(arr >= 2.2, np.minimum(eff_svf, 25.0), eff_svf).astype(np.float32)
+
+
+def _find_best_open_sky_for_station(
+    svf_grid: np.ndarray | None,
+    obs_h_grid: np.ndarray,
+    x_coords: np.ndarray,
+    y_coords: np.ndarray,
+    sta_e: float,
+    sta_n: float,
+    sta_svf: float,
+    target_epsg: str,
+    *,
+    in_slo: bool = True,
+    max_radius_m: float = 150.0,
+) -> dict[str, Any]:
+    """Find the nearest high-SVF (>= 75%) or highest-SVF open-sky offset point within ``max_radius_m``."""
+    already_open = float(sta_svf) >= 75.0
+    if not (x_coords.size and y_coords.size):
+        return {"already_open": already_open, "found": False}
+
+    # Build/align a usable SVF grid matching (y_coords, x_coords)
+    if isinstance(svf_grid, np.ndarray) and svf_grid.shape == obs_h_grid.shape and np.any(np.isfinite(svf_grid)):
+        eff_svf = np.asarray(svf_grid, dtype=np.float32)
+    else:
+        eff_svf = _proxy_svf_grid_from_obstacles(obs_h_grid, x_coords)
+
+    xx, yy = np.meshgrid(x_coords, y_coords)
+    de = xx - float(sta_e)
+    dn = yy - float(sta_n)
+    dist = np.hypot(de, dn)
+    in_ring = (dist >= 4.0) & (dist <= float(max_radius_m)) & np.isfinite(eff_svf) & (obs_h_grid < 2.0)
+
+    if not np.any(in_ring):
+        return {"already_open": already_open, "found": False}
+
+    # 1. Prefer closest cell with SVF >= 75%
+    high_mask = in_ring & (eff_svf >= 75.0)
+    if np.any(high_mask):
+        cand_idx = np.argwhere(high_mask)
+        cand_dists = dist[high_mask]
+        best_k = int(np.argmin(cand_dists))
+        by, bx = int(cand_idx[best_k, 0]), int(cand_idx[best_k, 1])
+    else:
+        # 2. Otherwise pick highest-SVF cell within max_radius_m (tie-break by shortest distance)
+        cand_idx = np.argwhere(in_ring)
+        cand_svfs = eff_svf[in_ring]
+        max_s = float(np.max(cand_svfs))
+        near_top = cand_svfs >= (max_s - 2.0)
+        sub_idx = cand_idx[near_top]
+        sub_dists = dist[in_ring][near_top]
+        best_k = int(np.argmin(sub_dists))
+        by, bx = int(sub_idx[best_k, 0]), int(sub_idx[best_k, 1])
+
+    cand_e = float(x_coords[bx])
+    cand_n = float(y_coords[by])
+    cand_dist = float(dist[by, bx])
+    cand_az = float((math.degrees(math.atan2(cand_e - float(sta_e), cand_n - float(sta_n))) + 360.0) % 360.0)
+    cand_svf = round(float(eff_svf[by, bx]), 1)
+    imp_pct = round(cand_svf - float(sta_svf), 1)
+    cand_lon, cand_lat = transform_coords(cand_e, cand_n, target_epsg, EPSG_WGS84)
+    if in_slo:
+        ce_3794, cn_3794 = transform_coords(cand_lon, cand_lat, EPSG_WGS84, EPSG_D96TM)
+    else:
+        ce_3794, cn_3794 = cand_e, cand_n
+
+    return {
+        "already_open": already_open,
+        "found": True,
+        "lat": round(float(cand_lat), 6),
+        "lon": round(float(cand_lon), 6),
+        "e_m": round(cand_e, 2),
+        "n_m": round(cand_n, 2),
+        "e_3794": round(float(ce_3794), 1),
+        "n_3794": round(float(cn_3794), 1),
+        "dist_m": round(cand_dist, 1),
+        "az_deg": round(cand_az, 0),
+        "svf_pct": cand_svf,
+        "improvement_pct": imp_pct,
+        "svf_gain_pct": imp_pct,
+    }
+
+
+def _find_network_best_open_sky(
+    svf_grid: np.ndarray | None,
+    ground_h_grid: np.ndarray,
+    obs_h_grid: np.ndarray,
+    obs_cls_grid: np.ndarray,
+    x_coords: np.ndarray,
+    y_coords: np.ndarray,
+    norm_pts: list[dict[str, Any]],
+    cent_e: float,
+    cent_n: float,
+    target_epsg: str,
+    *,
+    in_slo: bool = True,
+) -> dict[str, Any] | None:
+    """Find the best overall open-sky GNSS base/eccentric location maximizing clear 3D LoS to stations."""
+    if not (x_coords.size and y_coords.size and norm_pts):
+        return None
+    if isinstance(svf_grid, np.ndarray) and svf_grid.shape == obs_h_grid.shape and np.any(np.isfinite(svf_grid)):
+        eff_svf = np.asarray(svf_grid, dtype=np.float32)
+    else:
+        eff_svf = _proxy_svf_grid_from_obstacles(obs_h_grid, x_coords)
+
+    es = np.array([float(p["e_m"]) for p in norm_pts], dtype=np.float64)
+    ns = np.array([float(p["n_m"]) for p in norm_pts], dtype=np.float64)
+    xx, yy = np.meshgrid(x_coords, y_coords)
+    in_box = (
+        (xx >= es.min() - 120.0)
+        & (xx <= es.max() + 120.0)
+        & (yy >= ns.min() - 120.0)
+        & (yy <= ns.max() + 120.0)
+        & (obs_h_grid < 2.0)
+        & np.isfinite(eff_svf)
+    )
+    if not np.any(in_box):
+        return None
+
+    # Sample up to 16 top-SVF candidate cells on a coarse stride for fast 3D LoS evaluation
+    stride = max(1, int(round(min(obs_h_grid.shape) / 28.0)))
+    sub_mask = np.zeros_like(in_box, dtype=bool)
+    sub_mask[::stride, ::stride] = True
+    cand_mask = in_box & sub_mask
+    if not np.any(cand_mask):
+        cand_mask = in_box
+
+    cand_coords = np.argwhere(cand_mask)
+    cand_svfs = eff_svf[cand_mask]
+    cand_dist_c = np.hypot(xx[cand_mask] - cent_e, yy[cand_mask] - cent_n)
+    # Prioritize high SVF (>= 75%) and proximity to centroid
+    order = np.argsort(-(cand_svfs - 0.03 * cand_dist_c))[:14]
+
+    best_entry: dict[str, Any] | None = None
+    best_key = (-1, -1.0, -1e9)
+    for k in order:
+        cy, cx = int(cand_coords[k, 0]), int(cand_coords[k, 1])
+        ce_k, cn_k = float(x_coords[cx]), float(y_coords[cy])
+        svf_k = float(eff_svf[cy, cx])
+        dist_c_k = float(cand_dist_c[k])
+        clear_ids: list[str] = []
+        for p in norm_pts:
+            los_k = compute_3d_tachymetry_los(
+                ce_k,
+                cn_k,
+                1.60,
+                float(p["e_m"]),
+                float(p["n_m"]),
+                float(p["h_inst_m"]),
+                ground_h_grid,
+                obs_h_grid,
+                obs_cls_grid,
+                x_coords,
+                y_coords,
+                step_m=3.0,
+                clearance_threshold_m=0.35,
+            )
+            if los_k.get("vidno"):
+                clear_ids.append(str(p["id"]))
+        rank_key = (len(clear_ids), round(svf_k, 1), -dist_c_k)
+        if rank_key > best_key:
+            best_key = rank_key
+            clon, clat = transform_coords(ce_k, cn_k, target_epsg, EPSG_WGS84)
+            if in_slo:
+                ce_3794, cn_3794 = transform_coords(clon, clat, EPSG_WGS84, EPSG_D96TM)
+            else:
+                ce_3794, cn_3794 = ce_k, cn_k
+            best_entry = {
+                "lat": round(float(clat), 6),
+                "lon": round(float(clon), 6),
+                "e_m": round(ce_k, 2),
+                "n_m": round(cn_k, 2),
+                "e_3794": round(float(ce_3794), 1),
+                "n_3794": round(float(cn_3794), 1),
+                "svf_pct": round(svf_k, 1),
+                "clear_los_count": len(clear_ids),
+                "total_stations": len(norm_pts),
+                "clear_to_ids": clear_ids,
+            }
+    return best_entry
 
 
 def analyze_multipoint_gnss_and_los(
@@ -6356,6 +6552,24 @@ def analyze_multipoint_gnss_and_los(
             "strategy": strat_p,
         }
 
+        shared_svf_grid = shared_open_sky_info.get("svf_pct_grid") if isinstance(shared_open_sky_info, dict) else None
+        best_open_p = _find_best_open_sky_for_station(
+            shared_svf_grid,
+            obs_h_grid,
+            x_coords,
+            y_coords,
+            pe,
+            pn,
+            float(svf_p),
+            target_epsg,
+            in_slo=in_slo,
+            max_radius_m=150.0,
+        )
+        if best_open_p.get("found") and not best_open_p.get("already_open"):
+            os_info_p["nearest_open_point"] = best_open_p
+        else:
+            os_info_p["nearest_open_point"] = None
+
         per_point_results[pid] = {
             "station_id": pid,
             "lat": round(p["lat"], 6),
@@ -6388,7 +6602,8 @@ def analyze_multipoint_gnss_and_los(
             "context_bounds_4326": shared_s2_u.get("context_bounds_4326") or open_sky_bounds_4326,
             "open_sky_bounds_4326": open_sky_bounds_4326,
             "local_bounds_4326": local_bounds_p,
-            "suggested_open_point": None,
+            "suggested_open_point": best_open_p if (best_open_p.get("found") and not best_open_p.get("already_open")) else None,
+            "best_open_sky": best_open_p,
             "lidar_active": bool(shared_s2_u.get("lidar_active", False)),
             "lidar_status": lidar_status,
             "lidar_diagnostic": lidar_diagnostic,
@@ -6448,6 +6663,7 @@ def analyze_multipoint_gnss_and_los(
                 "multipath_en": mp_risk_en,
                 "method_sl": method_sl,
                 "method_en": method_en,
+                "best_open_sky": best_open_p,
             }
         )
 
@@ -6490,6 +6706,19 @@ def analyze_multipoint_gnss_and_los(
             los_matrix[pj["id"]][pi["id"]] = bool(los_d["vidno"])
 
     connectivity = _compute_network_connectivity(stations_ranked, los_pairs)
+    network_best_open_sky = _find_network_best_open_sky(
+        shared_open_sky_info.get("svf_pct_grid") if isinstance(shared_open_sky_info, dict) else None,
+        ground_h_grid,
+        obs_h_grid,
+        obs_cls_grid,
+        x_coords,
+        y_coords,
+        norm_pts,
+        cent_e,
+        cent_n,
+        target_epsg,
+        in_slo=in_slo,
+    )
     _prog(1.0, "Večtočkovna GNSS in tahimetrična analiza zaključena.")
 
     return {
@@ -6498,6 +6727,7 @@ def analyze_multipoint_gnss_and_los(
         "center_lon": c_lon,
         "target_epsg": target_epsg,
         "plan_date": plan_date_val.isoformat(),
+        "tz_name": tz_name,
         "dt_utc": eff_dt_utc.isoformat(),
         "elev_mask_deg": float(elev_mask_deg),
         "constellations": sel_const,
@@ -6515,6 +6745,7 @@ def analyze_multipoint_gnss_and_los(
         "kp_info": kp_info,
         "stations": stations_ranked,
         "per_point_results": per_point_results,
+        "network_best_open_sky": network_best_open_sky,
         "los_pairs": los_pairs,
         "los_matrix": los_matrix,
         "connectivity": connectivity,

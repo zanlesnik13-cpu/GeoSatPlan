@@ -26,6 +26,23 @@ Kronološki pregled razvoja geodetske spletne platforme **GeoSat Plan**, urejen 
 
 ---
 
+## [2026-12-12] — Odprava zakasnitve in konflikta klik/poligon v `Več točk`, sočasna animacija satelitov in priporočila odprtega neba na združeni karti
+
+### Dodano (`Added`)
+- **Ločen preklopnik načina dela na zemljevidu (`📍 Dodajaj točke s klikom` vs. `📐 Nariši območje izmere (poligon)`):** odpravi konflikt med orodjem za poligon in dodajanjem točk s klikom (v načinu klika `Draw` ni pritrjen, v načinu poligona pa so kliki povsem prezrti; v obeh načinih sta `"center"` in `"zoom"` odstranjena iz `returned_objects`, kar odpravi zakasnitve in zamrzovanje gumbov).
+- **Sočasna 24-urna animacija satelitov na združeni karti (`_build_mp_combined_animated_map`):** združena karta v zavihku 1 zdaj vključuje nadzorno vrstico **`▶ Predvajaj / ⏸ Pavza`**, drsnik časa, izbiro hitrosti (`1×/2×/4×`) in sprotno HUD vrstico s številom vidnih satelitov po posameznih točkah (`T1: ... · T2: ...`), pri čemer se sateliti obarvajo glede na lokalni 360° horizont vsake točke.
+- **Priporočila odprtega neba za vsako stojišče in optimalna skupna baza (`_find_best_open_sky_for_station`, `_find_network_best_open_sky`):** izračun najbližje odprte lokacije (`SVF ≥ 75 %` ali max SVF v radiju `150 m`) za vsako točko `T1..Tn` ter skupne optimalne GNSS baze/ekscentra z največ jasnimi 3D LoS vizurami, prikazano z markerji (`★ T1`, `⭐ Baza`) na karti in v povzetku pod karto.
+- **Drsnik `Prosojnost slojev [%]` (privzeto `45 %`)** nad združeno karto ter **opozorilna pasica ob spremenjenem seznamu točk** (`_mp_analyzed_sig`).
+
+### Izboljšano (`Changed / Improved`)
+- **Omejitev degeneriranih vrednosti DOP (`format_dop_display`, `build_gnss_dop_figure`):** skrajne vrednosti (`PDOP > 50`, npr. pri `SVF < 10 %`) se v tabelah in oblačkih izpišejo kot `> 50 (neuporabno)`, os Y v Plotly grafu DOP pa je omejena na `≤ 25` (natančna vrednost ostane v `hover` oblačku), da posamezna špica ne splošči 24-urne krivulje.
+- **Zaščita pred dvojnimi kliki (`< 0,8 m`):** v načinu dodajanja s klikom se prezrejo podvojeni kliki bližje kot `0,8 m` od obstoječe točke.
+
+### Prizadeti moduli (`Modules`)
+- `gnss_plan.py`, `app.py`, `CHANGELOG.md`
+
+---
+
 ## [2026-12-12] — Polna 4-zavična analiza po posameznih točkah (`T1`, `T2`, `T3` ...) v večtočkovnem GNSS načinu
 
 ### Dodano (`Added`)
