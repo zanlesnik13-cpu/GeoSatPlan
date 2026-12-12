@@ -465,6 +465,48 @@ def _grids_match(da_ref: xr.DataArray, da_other: xr.DataArray) -> bool:
     return True
 
 
+def _grid_pixel_spacing_m(da: xr.DataArray) -> float:
+    """Estimate positive pixel spacing along x for a 2D DataArray (smaller = finer resolution)."""
+    try:
+        xs = np.asarray(da.coords["x"].values, dtype=np.float64)
+        if xs.size >= 2:
+            dx = float(abs(xs[1] - xs[0]))
+            if np.isfinite(dx) and dx > 0.0:
+                return dx
+    except Exception:
+        pass
+    return float("inf")
+
+
+def _align_to_finer_grid(
+    da_t1: xr.DataArray,
+    da_t2: xr.DataArray,
+    *,
+    resampling: Resampling = Resampling.bilinear,
+) -> tuple[xr.DataArray, xr.DataArray, xr.DataArray]:
+    """Align ``da_t1`` and ``da_t2`` onto whichever grid has the FINER spatial resolution.
+
+    Never downsamples a 10 m Sentinel-2 grid down to a 30 m Landsat grid when computing
+    pixel-aligned ``Δ = t2 - t1``; instead upsamples the coarser grid up to the finer grid.
+    Returns ``(da_t1_aligned, da_t2_aligned, ref_grid_da)``.
+    """
+    if _grids_match(da_t1, da_t2):
+        return da_t1, da_t2, da_t1
+
+    res_1 = _grid_pixel_spacing_m(da_t1)
+    res_2 = _grid_pixel_spacing_m(da_t2)
+    # Prefer da_t2 as reference if it is strictly finer (smaller pixel size)
+    if res_2 < res_1 * 0.99:
+        t1_al = da_t1.rio.reproject_match(da_t2, resampling=resampling, nodata=np.nan)
+        t1_al = t1_al.astype(np.float32, copy=False).rio.write_nodata(np.nan, inplace=False)
+        return t1_al, da_t2, da_t2
+
+    t2_al = da_t2.rio.reproject_match(da_t1, resampling=resampling, nodata=np.nan)
+    t2_al = t2_al.astype(np.float32, copy=False).rio.write_nodata(np.nan, inplace=False)
+    return da_t1, t2_al, da_t1
+
+
+
 def compute_change_detection(
     item_t1: StacItemOrGroup,
     item_t2: StacItemOrGroup,
@@ -516,10 +558,7 @@ def compute_change_detection(
     del ds_t2, masked_t2
     gc.collect()
 
-    if not _grids_match(da_t1, da_t2):
-        da_t2 = da_t2.rio.reproject_match(da_t1, resampling=Resampling.bilinear, nodata=np.nan)
-        da_t2 = da_t2.astype(np.float32, copy=False)
-        da_t2 = da_t2.rio.write_nodata(np.nan, inplace=False)
+    da_t1, da_t2, da_ref = _align_to_finer_grid(da_t1, da_t2, resampling=Resampling.bilinear)
 
     arr_t1 = da_t1.values
     arr_t2 = da_t2.values
@@ -542,8 +581,8 @@ def compute_change_detection(
 
     da_diff = xr.DataArray(
         diff_vals,
-        dims=da_t1.dims,
-        coords=da_t1.coords,
+        dims=da_ref.dims,
+        coords=da_ref.coords,
         name=f"delta_{idx_key}",
         attrs={
             "sensor": sensor,
@@ -557,8 +596,8 @@ def compute_change_detection(
             "units": units,
         },
     )
-    if da_t1.rio.crs is not None:
-        da_diff = da_diff.rio.write_crs(da_t1.rio.crs, inplace=False)
+    if da_ref.rio.crs is not None:
+        da_diff = da_diff.rio.write_crs(da_ref.rio.crs, inplace=False)
     da_diff = da_diff.rio.write_nodata(np.nan, inplace=False)
 
     gc.collect()
@@ -675,26 +714,23 @@ def align_and_compute_delta(
     if other_da.rio.crs is None:
         other_da = other_da.rio.write_crs(target_epsg, inplace=False)
 
-    if not _grids_match(ref_da, other_da):
-        other_aligned = other_da.rio.reproject_match(ref_da, resampling=Resampling.bilinear)
-    else:
-        other_aligned = other_da
+    t1_aligned, t2_aligned, grid_ref = _align_to_finer_grid(ref_da, other_da, resampling=Resampling.bilinear)
 
     diff_vals = (
-        np.asarray(other_aligned.values, dtype=np.float32)
-        - np.asarray(ref_da.values, dtype=np.float32)
+        np.asarray(t2_aligned.values, dtype=np.float32)
+        - np.asarray(t1_aligned.values, dtype=np.float32)
     )
     diff_da = xr.DataArray(
         diff_vals,
-        dims=ref_da.dims,
-        coords=ref_da.coords,
+        dims=grid_ref.dims,
+        coords=grid_ref.coords,
         name=f"Delta_{str(index_name or 'IDX').upper()}",
     )
-    diff_da = diff_da.rio.write_crs(ref_da.rio.crs, inplace=False)
+    diff_da = diff_da.rio.write_crs(grid_ref.rio.crs, inplace=False)
     diff_da = diff_da.rio.write_nodata(np.nan, inplace=False)
 
-    # Infer exact metric pixel resolution from reference x coordinates
-    x_vals = np.asarray(ref_da.coords["x"].values, dtype=np.float64)
+    # Infer exact metric pixel resolution from finer reference x coordinates
+    x_vals = np.asarray(grid_ref.coords["x"].values, dtype=np.float64)
     if x_vals.size >= 2:
         aligned_res_m = float(abs(x_vals[1] - x_vals[0]))
     else:
@@ -777,14 +813,11 @@ def compute_dynamic_frame_delta(
         return None
 
     idx_u = str(index_name or "NDVI").strip().upper()
-    da1 = _small_grid_to_da(g1, fallback_crs=target_epsg)
-    da2 = _small_grid_to_da(g2, fallback_crs=target_epsg)
-    if not _grids_match(da1, da2):
-        da2_al = da2.rio.reproject_match(da1, resampling=Resampling.bilinear)
-    else:
-        da2_al = da2
+    da1_raw = _small_grid_to_da(g1, fallback_crs=target_epsg)
+    da2_raw = _small_grid_to_da(g2, fallback_crs=target_epsg)
+    da1, da2_al, grid_ref = _align_to_finer_grid(da1_raw, da2_raw, resampling=Resampling.bilinear)
 
-    x_vals = np.asarray(da1.coords["x"].values, dtype=np.float64)
+    x_vals = np.asarray(grid_ref.coords["x"].values, dtype=np.float64)
     aligned_res_m = float(abs(x_vals[1] - x_vals[0])) if x_vals.size >= 2 else 30.0
     eff_thr = float(threshold if threshold is not None else (2.0 if idx_u in ("LST", "VV", "VH") else 0.12))
 
@@ -799,14 +832,14 @@ def compute_dynamic_frame_delta(
         r1_da = _small_grid_to_da(frame_t1["nir_grid_small"], fallback_crs=target_epsg) if isinstance(frame_t1.get("nir_grid_small"), dict) else None
         r2_da = _small_grid_to_da(frame_t2["nir_grid_small"], fallback_crs=target_epsg) if isinstance(frame_t2.get("nir_grid_small"), dict) else None
 
-        if w1_da is not None and not _grids_match(da1, w1_da):
-            w1_da = w1_da.rio.reproject_match(da1, resampling=Resampling.bilinear)
-        if w2_da is not None and not _grids_match(da1, w2_da):
-            w2_da = w2_da.rio.reproject_match(da1, resampling=Resampling.bilinear)
-        if r1_da is not None and not _grids_match(da1, r1_da):
-            r1_da = r1_da.rio.reproject_match(da1, resampling=Resampling.bilinear)
-        if r2_da is not None and not _grids_match(da1, r2_da):
-            r2_da = r2_da.rio.reproject_match(da1, resampling=Resampling.bilinear)
+        if w1_da is not None and not _grids_match(grid_ref, w1_da):
+            w1_da = w1_da.rio.reproject_match(grid_ref, resampling=Resampling.bilinear)
+        if w2_da is not None and not _grids_match(grid_ref, w2_da):
+            w2_da = w2_da.rio.reproject_match(grid_ref, resampling=Resampling.bilinear)
+        if r1_da is not None and not _grids_match(grid_ref, r1_da):
+            r1_da = r1_da.rio.reproject_match(grid_ref, resampling=Resampling.bilinear)
+        if r2_da is not None and not _grids_match(grid_ref, r2_da):
+            r2_da = r2_da.rio.reproject_match(grid_ref, resampling=Resampling.bilinear)
 
         clean_1 = compute_water_cleaned_ndsi(da1, ndwi=w1_da, nir=r1_da)
         clean_2 = compute_water_cleaned_ndsi(da2_al, ndwi=w2_da, nir=r2_da)
@@ -826,8 +859,8 @@ def compute_dynamic_frame_delta(
             nir_t2=r2_da,
             resolution_m=aligned_res_m,
         )
-        cls_da = xr.DataArray(cls_u8, dims=da1.dims, coords=da1.coords, name="Glacier_Change_Class")
-        cls_da = cls_da.rio.write_crs(da1.rio.crs, inplace=False).rio.write_nodata(0, inplace=False)
+        cls_da = xr.DataArray(cls_u8, dims=grid_ref.dims, coords=grid_ref.coords, name="Glacier_Change_Class")
+        cls_da = cls_da.rio.write_crs(grid_ref.rio.crs, inplace=False).rio.write_nodata(0, inplace=False)
         glacier_class_uri, glacier_class_bnds = raster_to_map_overlay_png(
             cls_da,
             src_epsg=target_epsg,
@@ -1913,17 +1946,16 @@ def render_multi_date_comparison(
 
     diff_da: xr.DataArray | None = None
     if da_first is not None and da_last is not None:
-        if not _grids_match(da_first, da_last):
-            da_last = da_last.rio.reproject_match(da_first, resampling=Resampling.bilinear)
-        diff_vals = (da_last.values - da_first.values).astype(np.float32)
+        da_f_al, da_l_al, grid_ref = _align_to_finer_grid(da_first, da_last, resampling=Resampling.bilinear)
+        diff_vals = (da_l_al.values - da_f_al.values).astype(np.float32)
         diff_da = xr.DataArray(
             diff_vals,
-            dims=da_first.dims,
-            coords=da_first.coords,
+            dims=grid_ref.dims,
+            coords=grid_ref.coords,
             name=f"Delta_{mode}",
         )
-        if da_first.rio.crs is not None:
-            diff_da = diff_da.rio.write_crs(da_first.rio.crs, inplace=False)
+        if grid_ref.rio.crs is not None:
+            diff_da = diff_da.rio.write_crs(grid_ref.rio.crs, inplace=False)
         diff_da = diff_da.rio.write_nodata(np.nan, inplace=False)
 
     return {
@@ -2361,18 +2393,16 @@ def build_multidate_visual_frames(
 
     if diff_da is None and da_first is not None and da_last is not None and len(frames) >= 2:
         try:
-            da_l_aligned = da_last
-            if not _grids_match(da_first, da_l_aligned):
-                da_l_aligned = da_l_aligned.rio.reproject_match(da_first, resampling=Resampling.bilinear)
-            diff_vals = (da_l_aligned.values - da_first.values).astype(np.float32)
+            da_f_al, da_l_aligned, grid_ref = _align_to_finer_grid(da_first, da_last, resampling=Resampling.bilinear)
+            diff_vals = (da_l_aligned.values - da_f_al.values).astype(np.float32)
             diff_da = xr.DataArray(
                 diff_vals,
-                dims=da_first.dims,
-                coords=da_first.coords,
+                dims=grid_ref.dims,
+                coords=grid_ref.coords,
                 name=f"Delta_{idx_key}",
             )
-            if da_first.rio.crs is not None:
-                diff_da = diff_da.rio.write_crs(da_first.rio.crs, inplace=False)
+            if grid_ref.rio.crs is not None:
+                diff_da = diff_da.rio.write_crs(grid_ref.rio.crs, inplace=False)
             diff_da = diff_da.rio.write_nodata(np.nan, inplace=False)
             delta_uri, delta_bnds, delta_vmin, delta_vmax, delta_cmap = render_diverging_change_overlay(
                 diff_da,

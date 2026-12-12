@@ -26,6 +26,30 @@ Kronološki pregled razvoja geodetske spletne platforme **GeoSat Plan**, urejen 
 
 ---
 
+## [2026-12-12] — Ohranitev 10 m ločljivosti Sentinel-2 v drsniku Prej/Potem, izboljšave GNSS UI in SSL obvoz za `evode.gov.si`
+
+### Dodano (`Added`)
+- **Poravnava mešanih ločljivosti na finje rastrsko omrežje (`_align_to_finer_grid`):** pri primerjavi rastrov različnih ločljivosti (npr. `Landsat 30 m` ↔ `Sentinel-2 10 m`) se grobejši raster vedno prevzorči navzgor na finje `10 m` omrežje, s čimer se ohrani polna prostorska podrobnost posnetkov Sentinel-2.
+- **Čiščenje osiromašenih oštevilčenih naslovov (`_clean_ai_report_markdown`):** samodejna sanacija Markdown poročil AI pomočnika odstrani osamljene vrstice z oštevilčenjem (npr. samostojna vrstica `2.` pred odstavkom) in jih pretvori v čiste podnaslove (`### 2. ...`).
+- **SSL nadomestni poskus za `evode.gov.si` (`allow_ssl_fallback`):** ob napaki `requests.exceptions.SSLError` (manjkajoči vmesni certifikat SI-TRUST v Linux/oblačnih vsebnikih) prenos `.laz` listov z `evode.gov.si` varno ponovi zahtevo z `verify=False` ob lokalno utišanem opozorilu `InsecureRequestWarning`.
+
+### Izboljšano (`Changed / Improved`)
+- **Drsnik Prej/Potem (`execute_temporal_fusion`):** vizualni sloji Sentinel-2 za majhna in srednja območja (≤ 80 km²) se zdaj izrisujejo v izvirni ločljivosti `10 m` in višji širini slike (do `1800 px`) namesto zniževanja na `30 m`.
+- **Večtočkovni GNSS zemljevid (`Več točk / Območje izmere`):**
+  - Višina in okvir zemljevida sta usklajena z načinom `Ena točka` (`450 px`, `st.container(border=True)`).
+  - Privzeti koordinatni sistem pri vnosu točk je nastavljen na **`D96/TM`**.
+  - Uvedena je statična osnovna karta (`_build_mp_station_base_map`) z dinamičnim `FeatureGroup`, stalnim ključem `gnss_mp_picker_map`, ohranjanjem `mp_map_center` / `mp_map_zoom` ter deduplikacijo klikov in poligonov, kar odpravi utripanje, zakasnitve in ponastavljanje pogleda ob kliku.
+- **Povezave do slovenskih LiDAR portalov:** nedelujoča povezava na `ARSO LiDAR portal` v razdelku `GURS LiDAR` je nadomeščena z delujočima povezavama na `eProstor (JGP)` (`https://ipi.eprostor.gov.si/jgp/data`) in `CLSS 3D` (`https://clss.si/`).
+
+### Popravljeno (`Fixed`)
+- **Privzet izklop sloja `Zaznane spremembe (novogradnje / poseki)`:** sloj sprememb v GNSS karti odprtega neba je zdaj privzeto izklopljen (`show=False`), da karta SVF ostane pregledna (uporabnik ga lahko kadarkoli vklopi v `LayerControl`).
+- **Odstranitev podvojenih elementov v GNSS rezultatih:** odstranjen je podvojen gumb `Vprašaj AI Pomočnika o tej GNSS točki` in podvojen napis o nadomestnem modelu ovir pod karto (ostane enoten gumb nad zavihki in enoten opis modela pod karto).
+
+### Prizadeti moduli (`Modules`)
+- `casovne_vrste.py`, `ai_pomocnik.py`, `app.py`, `lidar_gurs.py`, `CHANGELOG.md`
+
+---
+
 ## [2026-12-11] — Faza 4: Večtočkovno GNSS načrtovanje in 3D tahimetrična optična vidnost (Line-of-Sight)
 
 ### Dodano (`Added`)

@@ -3019,13 +3019,19 @@ def execute_temporal_fusion(
     if s2_items:
         _prog(0.76, "Pripravljam sodobne satelitske posnetke (Sentinel-2)..." if lang == "sl" else "Rendering modern Sentinel-2 frames...")
         s2_dates = [str(d) for d in s2_df_search["date_str"].tolist()]
+        # Preserve native 10 m Sentinel-2 sharpness on visual Before/After overlays (never downsample S2 to 30 m Landsat!)
+        s2_visual_res = (
+            10
+            if area_est_km2 <= 80.0
+            else (20 if area_est_km2 <= 250.0 else vis_res_s2)
+        )
         s2_bundle = build_multidate_visual_frames(
             item_groups=s2_items,
             date_labels=s2_dates,
             bbox_4326=bbox_4326,
             index_name=layer_m,
             target_epsg=target_epsg,
-            resolution=vis_res_s2,
+            resolution=s2_visual_res,
             sensor=SENSOR_S2,
             extra_indices=extra_idx_list,
             max_frames=max_s2_frames,
@@ -3033,7 +3039,7 @@ def execute_temporal_fusion(
             auto_cloud_fallback=True,
             min_clear_pct=75.0,
             max_thumb_width=560 if low_ram else 680,
-            overlay_max_width=1000 if low_ram else 1300,
+            overlay_max_width=1400 if low_ram else 1800,
             default_fps=1.5,
             build_gifs=wants_gif,
             max_workers=4,
@@ -7669,11 +7675,42 @@ def _build_offline_ground_truthing_report(
     )
 
 
+def _clean_ai_report_markdown(text: str) -> str:
+    """Fix stray orphan numbered heading lines (e.g. standalone ``2.`` followed by a newline) in AI reports."""
+    if not text:
+        return ""
+    out = str(text).replace("\r\n", "\n").strip()
+
+    def _merge_orphan_num(match: re.Match[str]) -> str:
+        num = match.group(2)
+        next_line = match.group(3).strip()
+        # Strip redundant leading markdown hashes from the next line
+        clean_next = re.sub(r"^#{1,4}\s+", "", next_line).strip()
+        # If the next line looks like a section heading (short, not a bullet/table/quote row), format cleanly as ### N. Title
+        is_bullet_or_table = clean_next.startswith(("- ", "* ", "|", ">"))
+        if len(clean_next) <= 120 and not is_bullet_or_table:
+            # Unwrap whole-line bold (**Title**) so ### heading renders cleanly
+            m_bold = re.fullmatch(r"\*\*(.+?)\*\*", clean_next)
+            if m_bold:
+                clean_next = m_bold.group(1).strip()
+            return f"### {num}. {clean_next}"
+        return f"{num}. {next_line}"
+
+    # Match standalone "2." or "### 2." on its own line followed by 1+ newlines and non-empty text
+    out = re.sub(
+        r"(?m)^([ \t]*#{0,4}[ \t]*)(\d+)\.[ \t]*\n+[ \t]*(?=\S)([^\n]+)",
+        _merge_orphan_num,
+        out,
+    )
+    out = re.sub(r"\n{3,}", "\n\n", out)
+    return out.strip()
+
+
 def _sanitize_ground_truthing_markdown(text: str, *, lang: str = "sl") -> str:
     """Clean raw HTML <br> tags and stray None aspect values from Ground-Truthing Markdown."""
     if not text:
         return ""
-    out = str(text).strip()
+    out = _clean_ai_report_markdown(str(text))
     # Replace raw <br> tags with clean Markdown separator
     out = re.sub(r"\s*<br\s*/?>\s*", " · ", out, flags=re.IGNORECASE)
     flat_lbl = "ravnina" if lang == "sl" else "flat"
@@ -9091,6 +9128,7 @@ def generate_conversational_reply(
                 except Exception as cont_exc:
                     logger.warning("Gemini truncation continuation skipped: %s", cont_exc)
             if reply_text:
+                reply_text = _clean_ai_report_markdown(reply_text)
                 return {
                     "text": reply_text,
                     "engine": "gemini",

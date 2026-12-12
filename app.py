@@ -4540,6 +4540,35 @@ def _build_gnss_station_overlay_fg(lat: float, lon: float) -> folium.FeatureGrou
     return fg
 
 
+def _build_mp_station_base_map(lang: str = "sl") -> folium.Map:
+    """Static Folium base map for multi-point GNSS/tachymetry station picker (constant JS hash)."""
+    fmap = folium.Map(
+        location=[SLOVENIA_CENTER_LAT, SLOVENIA_CENTER_LON],
+        zoom_start=16,
+        tiles=None,
+        control_scale=True,
+        scrollWheelZoom=True,
+        max_zoom=20,
+    )
+    Fullscreen(position="topleft").add_to(fmap)
+    _add_standard_basemaps(fmap, active_key="satellite", lang=lang)
+    Draw(
+        export=False,
+        position="topleft",
+        draw_options={
+            "polyline": False,
+            "circle": False,
+            "circlemarker": False,
+            "marker": False,
+            "polygon": {"allowIntersection": False, "shapeOptions": {"color": "#0F766E", "weight": 2.2, "fillOpacity": 0.14}},
+            "rectangle": {"shapeOptions": {"color": "#0F766E", "weight": 2.2, "fillOpacity": 0.14}},
+        },
+        edit_options={"edit": False, "remove": True},
+    ).add_to(fmap)
+    folium.LayerControl(position="topright", collapsed=True).add_to(fmap)
+    return fmap
+
+
 def _parse_geojson_aoi(
     uploaded_file: Any,
     fallback_radius_m: float = 2000.0,
@@ -10275,47 +10304,30 @@ def _render_ws_gnss_multipoint_mode(
     with b_col4:
         mp_crs_mode = st.selectbox(
             "CRS",
-            options=["WGS84", "D96/TM"],
+            options=["D96/TM", "WGS84"],
             index=0,
             label_visibility="collapsed",
             key="ws5_mp_crs_mode",
         )
 
-    # Interactive Station Picker + Polygon Draw Map
-    c_lat_m = float(np.mean([p["lat"] for p in pts])) if pts else float(g_lat_cur)
-    c_lon_m = float(np.mean([p["lon"] for p in pts])) if pts else float(g_lon_cur)
-
-    m_mp_pick = folium.Map(
-        location=[c_lat_m, c_lon_m],
-        zoom_start=16,
-        tiles=None,
-        control_scale=True,
-        scrollWheelZoom=True,
-        max_zoom=20,
-    )
-    Fullscreen(position="topleft").add_to(m_mp_pick)
-    _add_standard_basemaps(m_mp_pick, active_key="satellite", lang=lang)
-    Draw(
-        export=False,
-        position="topleft",
-        draw_options={
-            "polyline": False,
-            "circle": False,
-            "circlemarker": False,
-            "marker": False,
-            "polygon": {"allowIntersection": False, "shapeOptions": {"color": "#0F766E", "weight": 2.2, "fillOpacity": 0.14}},
-            "rectangle": {"shapeOptions": {"color": "#0F766E", "weight": 2.2, "fillOpacity": 0.14}},
-        },
-        edit_options={"edit": False, "remove": True},
-    ).add_to(m_mp_pick)
+    # Interactive Station Picker + Polygon Draw Map (matches Ena točka height=450 & smooth no-reset updates)
+    if "mp_map_center" not in st.session_state or not isinstance(st.session_state["mp_map_center"], (list, tuple)):
+        c_lat_init = float(np.mean([p["lat"] for p in pts])) if pts else float(g_lat_cur)
+        c_lon_init = float(np.mean([p["lon"] for p in pts])) if pts else float(g_lon_cur)
+        st.session_state["mp_map_center"] = [c_lat_init, c_lon_init]
+    if "mp_map_zoom" not in st.session_state:
+        st.session_state["mp_map_zoom"] = 16
 
     drawn_poly_saved = st.session_state.get("ws5_mp_drawn_poly")
+    m_mp_base = _build_mp_station_base_map(lang=lang)
+
+    mp_fg = folium.FeatureGroup(name="Kandidatke" if lang == "sl" else "Candidate Stations")
     if isinstance(drawn_poly_saved, dict):
         folium.GeoJson(
             data={"type": "Feature", "geometry": drawn_poly_saved, "properties": {}},
             name="Območje izmere" if lang == "sl" else "Survey Area",
             style_function=lambda _f: {"color": "#0F766E", "weight": 2.2, "dashArray": "6 4", "fillOpacity": 0.12},
-        ).add_to(m_mp_pick)
+        ).add_to(mp_fg)
 
     for p in pts:
         folium.Marker(
@@ -10329,32 +10341,50 @@ def _render_ws_gnss_multipoint_mode(
                     f'{html.escape(str(p["id"]))}</div>'
                 )
             ),
-        ).add_to(m_mp_pick)
+        ).add_to(mp_fg)
 
-    folium.LayerControl(position="topright", collapsed=True).add_to(m_mp_pick)
-    mp_pick_ret = st_folium(
-        m_mp_pick,
-        height=340,
-        use_container_width=True,
-        returned_objects=["last_clicked", "last_active_drawing"],
-        key=f"ws5_mp_picker_map_{len(pts)}_{1 if drawn_poly_saved else 0}",
-    )
+    with st.container(border=True):
+        mp_pick_ret = st_folium(
+            m_mp_base,
+            feature_group_to_add=mp_fg,
+            center=st.session_state["mp_map_center"],
+            zoom=int(st.session_state["mp_map_zoom"]),
+            height=450,
+            width=None,
+            returned_objects=["last_clicked", "all_drawings", "last_active_drawing", "center", "zoom"],
+            key="gnss_mp_picker_map",
+        )
 
-    # Handle polygon drawn on map
+    # Persist user's live pan/zoom so clicking or drawing NEVER resets the camera
+    if isinstance(mp_pick_ret, dict):
+        ret_ctr = mp_pick_ret.get("center")
+        if isinstance(ret_ctr, dict) and ret_ctr.get("lat") is not None and ret_ctr.get("lng") is not None:
+            st.session_state["mp_map_center"] = [float(ret_ctr["lat"]), float(ret_ctr["lng"])]
+        ret_zm = mp_pick_ret.get("zoom")
+        if ret_zm is not None:
+            try:
+                st.session_state["mp_map_zoom"] = int(ret_zm)
+            except (TypeError, ValueError):
+                pass
+
+    # Handle polygon drawn on map (deduplicated)
     if isinstance(mp_pick_ret, dict) and isinstance(mp_pick_ret.get("last_active_drawing"), dict):
         geom_d = mp_pick_ret["last_active_drawing"].get("geometry")
         if isinstance(geom_d, dict) and geom_d.get("type") in ("Polygon", "MultiPolygon"):
-            st.session_state["ws5_mp_drawn_poly"] = geom_d
-            drawn_poly_saved = geom_d
+            draw_sig = json.dumps(geom_d, sort_keys=True)
+            if draw_sig != st.session_state.get("_mp_last_draw_sig"):
+                st.session_state["_mp_last_draw_sig"] = draw_sig
+                st.session_state["ws5_mp_drawn_poly"] = geom_d
+                drawn_poly_saved = geom_d
 
-    # Handle map click -> add candidate station
+    # Handle map click -> add candidate station (deduplicated)
     if isinstance(mp_pick_ret, dict) and isinstance(mp_pick_ret.get("last_clicked"), dict):
         clk_lat = mp_pick_ret["last_clicked"].get("lat")
         clk_lon = mp_pick_ret["last_clicked"].get("lng")
         if clk_lat is not None and clk_lon is not None:
             clk_sig = (round(float(clk_lat), 6), round(float(clk_lon), 6))
-            if clk_sig != st.session_state.get("ws5_mp_last_click"):
-                st.session_state["ws5_mp_last_click"] = clk_sig
+            if clk_sig != st.session_state.get("_mp_last_click_sig"):
+                st.session_state["_mp_last_click_sig"] = clk_sig
                 pts.append({"id": f"T{len(pts) + 1}", "lat": clk_sig[0], "lon": clk_sig[1], "h_inst_m": 1.60})
                 st.session_state["ws5_mp_points"] = pts
                 st.rerun()
@@ -10931,7 +10961,7 @@ def _build_gnss_open_sky_folium_map(
             bounds=ch_ov_bnds,
             opacity=0.82,
             zindex=320,
-            show=True,
+            show=False,
             name="🟠 Zaznane spremembe (novogradnje / poseki)" if lang == "sl" else "🟠 Detected Changes (new buildings / felling)",
         ).add_to(m_sky)
 
@@ -11346,37 +11376,12 @@ def _render_gnss_open_sky_map_fragment(gnss_res: dict[str, Any], lang: str, key_
             ch_msg = str(ch_det.get("warning_sl" if lang == "sl" else "warning_en") or "").strip()
             if ch_msg:
                 st.info(f"🔄 {ch_msg}")
-        _fb_lidar_note = str(gnss_res.get("lidar_fallback_note_sl" if lang == "sl" else "lidar_fallback_note_en") or "").strip()
-        if _fb_lidar_note and not gnss_res.get("lidar_active"):
-            st.caption(f"ℹ️ {_fb_lidar_note}")
         if isinstance(near_pt, dict):
             st.info(
                 f"🎯 **{'Predlagana najbližja odprta točka' if lang == 'sl' else 'Nearest Optimal Open-Sky Point'}:** "
                 f"**{near_pt['dist_m']:.0f} m** (Az **{near_pt['az_deg']:.0f}°**) · "
                 f"SVF **{near_pt['svf_pct']:.0f} %** · WGS84: `{near_pt['lat']:.6f}°, {near_pt['lon']:.6f}°`"
             )
-        if key_prefix == "ws5":
-            if st.button(t("gnss_ask_ai_btn", lang=lang), key=f"{key_prefix}_ask_ai_gnss_btn", width="stretch"):
-                _g_lat_q = float(gnss_res.get("lat", 46.051))
-                _g_lon_q = float(gnss_res.get("lon", 14.506))
-                _g_dt_q = str(gnss_res.get("plan_date", ""))
-                _lidar_note = ""
-                if isinstance(ch_det, dict) and ch_det.get("lidar_active"):
-                    _nb_m2 = float(ch_det.get("new_builtup_candidate_m2") or 0.0)
-                    _cl_m2 = float(ch_det.get("cleared_canopy_m2") or 0.0)
-                    _lidar_note = (
-                        f" (GURS LiDAR 2 m nDSM aktiven; novogradnje: {_nb_m2:.0f} m², poseki: {_cl_m2:.0f} m²)"
-                        if lang == "sl"
-                        else f" (GURS LiDAR 2 m nDSM active; new buildings: {_nb_m2:.0f} m², cleared trees: {_cl_m2:.0f} m²)"
-                    )
-                st.session_state["_ai_prefill_prompt"] = (
-                    f"Oceni GNSS pogoje na točki {_g_lat_q:.6f}, {_g_lon_q:.6f} za datum {_g_dt_q}{_lidar_note}."
-                    if lang == "sl"
-                    else f"Assess GNSS conditions at {_g_lat_q:.6f}, {_g_lon_q:.6f} for {_g_dt_q}{_lidar_note}."
-                )
-                st.session_state["_ai_gnss_lidar_context"] = ch_det if isinstance(ch_det, dict) else None
-                st.session_state["_pending_workspace_jump"] = "ws_ai"
-                st.rerun()
     else:
         st.caption("🔵 GPS · 🔴 GLONASS · 🟡 Galileo · 🟢 BeiDou (polni krogi = vidni, sivi = ovirani)")
 
@@ -21356,7 +21361,7 @@ def main() -> None:
                     st.markdown(
                         f"**{'List GURS (D96/TM 1×1 km)' if lang == 'sl' else 'GURS Tile (D96/TM 1×1 km)'}:** "
                         f"`{_tile_inf['tile_code']}`{_blok_str}{_adj_str}  \n"
-                        f"[ARSO LiDAR portal]({_tile_inf['arso_url']}) · [eProstor]({_tile_inf['eprostor_url']})"
+                        f"[eProstor (JGP)]({_tile_inf['eprostor_url']}) · [CLSS 3D (clss.si)]({_tile_inf.get('clss_url', 'https://clss.si/')})"
                     )
                 else:
                     st.caption(

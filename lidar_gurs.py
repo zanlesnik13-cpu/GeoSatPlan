@@ -31,7 +31,7 @@ from geodezija_crs import CRS_D96TM, EPSG_D96TM, EPSG_WGS84, transform_coords
 logger = logging.getLogger(__name__)
 
 ARSO_LIDAR_PORTAL_URL: str = "https://gis.arso.gov.si/evode/profile.aspx?id=atlas_voda_Lidar@Arso"
-EPROSTOR_PORTAL_URL: str = "https://ipi.eprostor.gov.si/jgp/"
+EPROSTOR_PORTAL_URL: str = "https://ipi.eprostor.gov.si/jgp/data"
 CLSS_PORTAL_URL: str = "https://clss.si/"
 ARSO_GKOT_BASE_URL: str = "https://gis.arso.gov.si/lidar/gkot/laz"
 EVODE_LIDAR_CYCLE2_BASES: tuple[str, ...] = (
@@ -314,39 +314,69 @@ def _stream_laz_to_path(
     *,
     timeout: tuple[float, float] = (6.0, 30.0),
     max_file_bytes: int = 65 * 1024 * 1024,
+    allow_ssl_fallback: bool = False,
 ) -> tuple[bool, int | None, str]:
-    """Stream a single ``.laz`` URL into ``dest``, verifying the ``LASF`` magic header."""
+    """Stream a single ``.laz`` URL into ``dest``, verifying the ``LASF`` magic header.
+
+    When ``allow_ssl_fallback=True`` (used for ``evode.gov.si`` where Linux containers
+    often lack the SI-TRUST intermediate CA), an ``SSLError`` triggers a single clean
+    retry with ``verify=False`` and locally suppressed ``InsecureRequestWarning``.
+    """
+    import warnings
+    from urllib3.exceptions import InsecureRequestWarning
+
+    def _do_stream(verify_ssl: bool) -> tuple[bool, int | None, str]:
+        with warnings.catch_warnings():
+            if not verify_ssl:
+                warnings.simplefilter("ignore", InsecureRequestWarning)
+            with requests.get(
+                url,
+                headers=_ARSO_BROWSER_HEADERS,
+                timeout=timeout,
+                stream=True,
+                verify=verify_ssl,
+            ) as r:
+                st_code = int(r.status_code)
+                if st_code != 200:
+                    return False, st_code, f"HTTP {st_code}"
+                ctype = str(r.headers.get("Content-Type") or "").lower()
+                if "text/html" in ctype:
+                    return False, st_code, f"HTML namesto .laz (HTTP {st_code})"
+                total = 0
+                first_chunk = True
+                valid_lasf = False
+                with open(dest, "wb") as fp:
+                    for chunk in r.iter_content(chunk_size=131072):
+                        if not chunk:
+                            continue
+                        if first_chunk:
+                            first_chunk = False
+                            if not chunk.startswith(b"LASF"):
+                                return False, st_code, "ni veljavna LASF datoteka"
+                            valid_lasf = True
+                        total += len(chunk)
+                        if total > max_file_bytes:
+                            return False, st_code, "presega 65 MB"
+                        fp.write(chunk)
+                if valid_lasf and dest.exists() and dest.stat().st_size > 256:
+                    return True, st_code, ""
+                return False, st_code, "prazna datoteka"
+
     try:
-        with requests.get(url, headers=_ARSO_BROWSER_HEADERS, timeout=timeout, stream=True) as r:
-            st_code = int(r.status_code)
-            if st_code != 200:
-                return False, st_code, f"HTTP {st_code}"
-            ctype = str(r.headers.get("Content-Type") or "").lower()
-            if "text/html" in ctype:
-                return False, st_code, f"HTML namesto .laz (HTTP {st_code})"
-            total = 0
-            first_chunk = True
-            valid_lasf = False
-            with open(dest, "wb") as fp:
-                for chunk in r.iter_content(chunk_size=131072):
-                    if not chunk:
-                        continue
-                    if first_chunk:
-                        first_chunk = False
-                        if not chunk.startswith(b"LASF"):
-                            return False, st_code, "ni veljavna LASF datoteka"
-                        valid_lasf = True
-                    total += len(chunk)
-                    if total > max_file_bytes:
-                        return False, st_code, "presega 65 MB"
-                    fp.write(chunk)
-            if valid_lasf and dest.exists() and dest.stat().st_size > 256:
-                return True, st_code, ""
-            return False, st_code, "prazna datoteka"
+        return _do_stream(verify_ssl=True)
+    except requests.exceptions.SSLError:
+        if allow_ssl_fallback:
+            try:
+                return _do_stream(verify_ssl=False)
+            except requests.exceptions.Timeout:
+                return False, None, "timeout"
+            except requests.exceptions.RequestException as exc2:
+                return False, None, type(exc2).__name__
+            except Exception as exc2:
+                return False, None, str(exc2)[:60]
+        return False, None, "SSL napaka"
     except requests.exceptions.Timeout:
         return False, None, "timeout"
-    except requests.exceptions.SSLError:
-        return False, None, "SSL napaka"
     except requests.exceptions.RequestException as exc:
         return False, None, type(exc).__name__
     except Exception as exc:
@@ -378,7 +408,7 @@ def _try_fetch_evode_lidar_tiles(
                 out.append(("evode_c1", f"{base}/{t_blok}/D96TM/{t_code}.laz"))
         return out
 
-    # Fast probe on primary tile only (short 6s connect timeout) so dead/SSL-broken hosts fail over immediately
+    # Fast probe on primary tile only (short 6s connect timeout) with SI-TRUST SSL fallback
     primary_rt = resolved_tiles[0] if resolved_tiles else {"tile_code": primary_code, "blok": primary_blok}
     last_reason = "nedosegljiv"
     winning_pattern: tuple[str, str] | None = None
@@ -386,7 +416,9 @@ def _try_fetch_evode_lidar_tiles(
     with tempfile.TemporaryDirectory(prefix="geosat_evode_lidar_") as tmp_dir:
         p_dest = pathlib.Path(tmp_dir) / f"{primary_rt['tile_code']}.laz"
         for cycle_tag, p_url in _urls_for_tile(primary_rt["tile_code"], primary_rt.get("blok", "")):
-            ok, st_code, reason = _stream_laz_to_path(p_url, p_dest, timeout=(6.0, 30.0))
+            ok, st_code, reason = _stream_laz_to_path(
+                p_url, p_dest, timeout=(6.0, 30.0), allow_ssl_fallback=True
+            )
             if ok:
                 winning_pattern = (cycle_tag, p_url.rsplit("/" + primary_rt["tile_code"] + ".laz", 1)[0])
                 break
@@ -413,7 +445,9 @@ def _try_fetch_evode_lidar_tiles(
                 if tb and primary_rt.get("blok") and f"/{primary_rt['blok']}/" in base_dir_url:
                     cand_u = base_dir_url.replace(f"/{primary_rt['blok']}/", f"/{tb}/") + f"/{tc}.laz"
                 d_path = pathlib.Path(tmp_dir) / f"{tc}.laz"
-                ok_r, _, _ = _stream_laz_to_path(cand_u, d_path, timeout=(6.0, 30.0))
+                ok_r, _, _ = _stream_laz_to_path(
+                    cand_u, d_path, timeout=(6.0, 30.0), allow_ssl_fallback=True
+                )
                 return tc, (str(d_path) if ok_r else None)
 
             with concurrent.futures.ThreadPoolExecutor(max_workers=min(3, len(rest_tiles))) as ex:
