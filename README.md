@@ -117,6 +117,7 @@ AI pomočnik deluje po **strogo ločenem 3-stopenjskem determinističnem postopk
 ├── auth.py                     # Uporabniška prijava, profili in podpisane 30-dnevne seje
 ├── github_sync.py              # Izbirna oblačna sinhronizacija uporabniških podatkov v GitHub repozitorij
 ├── i18n.py                     # Dvojezični slovar uporabniškega vmesnika (SL / EN)
+├── sky_photo.py                # Samodejna segmentacija neba/ovir iz 360° ribjega oka, 2:1 panoram in terenskih fotografij (SVF + RMSE/MAE)
 ├── test_step1.py               # Osnovni validacijski testi za geodetsko jedro in nalaganje
 ├── packages.txt                # Sistemski Debian paketi (GDAL, PROJ, GEOS, pisave) za Streamlit Community Cloud
 ├── requirements.txt            # Python odvisnosti
@@ -184,9 +185,9 @@ Podroben kronološki pregled razvoja platforme po datumih, kategorijah in prizad
 
 ---
 
-## Načrtovane nadgradnje za magistrsko nalogo
+## Implementirane nadgradnje za magistrsko nalogo
 
-- **GURS LiDAR (DMR/DMP 1 m) in dinamična zaznava sprememb:** vključitev slovenskega aerolaserskega skeniranja (ALS) za podmetrski model terena in krošenj ter veččasovno analizo volumskih in strukturnih sprememb.
-- **Visokoločljivostni ortofoto (GURS DOF) in PlanetScope:** integracija državnega ortofota (0.25–0.5 m) ter dnevnih komercialnih/raziskovalnih posnetkov PlanetScope (3 m) za natančno validacijo objektov in mikro-sprememb.
-- **Večtočkovno GNSS planiranje in vidnost za tahimetrijo (Line-of-Sight):** hkratno načrtovanje geodetske mreže (bazne linije, statična/RTK strategija) z 3D analizo medsebojne vidnosti med stojišči in orientacijskimi točkami.
-- **Avtomatizirana segmentacija maske neba iz 360° terenskih fotografij:** uporaba računalniškega vida za neposreden izračun realnega obzorja (sky-mask) in SVF iz hemisferičnih ali 360° fotografij na samem stojišču ter primerjava z modelom OSM + WorldCover + DEM.
+- **✅ GURS LiDAR (DMR/DMP 2 m nDSM) in dinamična zaznava sprememb:** podpora za slovensko aerolasersko skeniranje (samodejni prenos `evode.gov.si` / GURS WCS / ARSO `.laz` + ročni uvoz `.las`/`.laz`/`.tif`) ter samodejno združevanje z ažurnimi OSM stavbami (novogradnje) in Sentinel-2 (poseki).
+- **✅ Visokoločljivostni ortofoto (GURS DOF 0,25 m):** integracija državnega ortofota Slovenije kot neposredne kartografske podlage v vseh Leaflet zemljevidih platforme.
+- **✅ Večtočkovno GNSS planiranje in 3D tahimetrična vidnost (Line-of-Sight):** hkratno načrtovanje več stojišč (`T1..Tn`) z oceno medsebojne optične vidnosti z upoštevanjem ukrivljenosti Zemlje, predlogi najbližjih odprtih ekscentričnih točk in popolno 4-zavihkovo analizo za vsako posamezno stojišče.
+- **✅ Avtomatizirana segmentacija maske neba iz 360° in terenskih fotografij (`sky_photo.py`):** vsevremenska segmentacija neba/ovir iz 360° ribjega oka, 2:1 panoram in telefonskih fotografij, neposreden izris SGP4 satelitskih tirnic čez polarno fotografijo neba (načina *Samo fotografija* in *Združeno*), kvantitativna primerjava z 3D satelitskim/LiDAR modelom (`MAE`, `RMSE`, $\Delta\text{SVF}$) ter integracija v AI Ground-Truthing.

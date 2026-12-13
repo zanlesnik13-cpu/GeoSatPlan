@@ -3557,6 +3557,8 @@ def run_gnss_mission_plan(
     session_end_hour: int = 18,
     target_epsg: str = CRS_D96TM,
     photo_obstruction: dict[str, Any] | None = None,
+    photo_sky_result: dict[str, Any] | None = None,
+    photo_analysis_mode: str = "fused",
     lidar_data: dict[str, Any] | None = None,
     lidar_dynamic_update: bool = True,
     auto_fetch_lidar: bool = False,
@@ -3575,18 +3577,36 @@ def run_gnss_mission_plan(
     sel_const = [c for c in constellations if c in CONSTELLATIONS] or list(CONSTELLATIONS)
     sta_e, sta_n = transform_coords(lon_deg, lat_deg, EPSG_WGS84, target_epsg)
 
+    has_photo_sky = bool(
+        isinstance(photo_sky_result, dict)
+        and photo_sky_result.get("horizon_deg") is not None
+        and len(photo_sky_result["horizon_deg"]) > 0
+    )
+    eff_photo_mode = (
+        str(photo_analysis_mode or "fused").strip().lower()
+        if has_photo_sky
+        else "none"
+    )
+    if eff_photo_mode not in ("photo_only", "fused", "none"):
+        eff_photo_mode = "fused" if has_photo_sky else "none"
+    is_photo_only = has_photo_sky and eff_photo_mode == "photo_only"
+
     # Optional automatic on-demand ARSO/GURS LiDAR fetch for Slovenia when no manual LiDAR was uploaded
     lidar_fallback_note_sl: str | None = None
     lidar_fallback_note_en: str | None = None
-    lidar_status: str = "manual" if (isinstance(lidar_data, dict) and lidar_data.get("ok")) else "disabled"
+    lidar_status: str = (
+        "photo_only"
+        if is_photo_only
+        else ("manual" if (isinstance(lidar_data, dict) and lidar_data.get("ok")) else "disabled")
+    )
     lidar_diagnostic: str = ""
     lidar_diagnostic_en: str = ""
     lidar_tiles_loaded: list[str] = (
         list(lidar_data.get("tile_codes") or ([lidar_data["tile_code"]] if lidar_data.get("tile_code") else []))
-        if isinstance(lidar_data, dict) and lidar_data.get("ok")
+        if (not is_photo_only and isinstance(lidar_data, dict) and lidar_data.get("ok"))
         else []
     )
-    if lidar_data is None and auto_fetch_lidar:
+    if not is_photo_only and lidar_data is None and auto_fetch_lidar:
         try:
             from lidar_gurs import fetch_arso_lidar_tiles
 
@@ -3633,7 +3653,7 @@ def run_gnss_mission_plan(
         "dem_min_m": None,
         "dem_max_m": None,
     }
-    if use_dem:
+    if use_dem and not is_photo_only:
         _prog(0.18, "Prenašam Copernicus DEM 30 m (5 km okolica) za terenske ovire...")
         terrain_mask, dem_h_m, dem_ok, dem_ov_info = fetch_copernicus_dem_mask_and_overlay(
             lat_deg,
@@ -3672,8 +3692,13 @@ def run_gnss_mission_plan(
         "station_n": sta_n,
         "target_epsg": target_epsg,
     }
-    has_valid_lidar = bool(isinstance(lidar_data, dict) and lidar_data.get("ok") and lidar_data.get("ndsm_grid") is not None)
-    if use_s2_obstacles or has_valid_lidar:
+    has_valid_lidar = bool(
+        not is_photo_only
+        and isinstance(lidar_data, dict)
+        and lidar_data.get("ok")
+        and lidar_data.get("ndsm_grid") is not None
+    )
+    if (use_s2_obstacles or has_valid_lidar) and not is_photo_only:
         _prog(
             0.42,
             "Združujem GURS LiDAR (2 m nDSM) z ažurnim OSM in Sentinel-2..."
@@ -3796,11 +3821,69 @@ def run_gnss_mission_plan(
                 photo_conservative_el = est_el
 
     cutoff_arr = np.full(N_AZ_SECTORS, float(cutoff_deg), dtype=np.float64)
-    combined_phys_mask = np.maximum(np.maximum(terrain_mask, obstacle_mask), photo_mask)
-    total_mask = np.maximum(cutoff_arr, combined_phys_mask)
+    model_phys_mask = np.maximum(terrain_mask, obstacle_mask)
+    photo_vs_model_comparison: dict[str, Any] | None = None
+    _polar_sky_mask_2d: np.ndarray | None = None
+    _photo_obs_360: np.ndarray | None = None
 
-    # Canonical Sky View Factor (SVF %) & Obstruction % (strictly complementary: SVF + Obstruction == 100.0%)
-    svf_pct, obstruction_pct = compute_svf_and_obstruction(combined_phys_mask)
+    if has_photo_sky and isinstance(photo_sky_result, dict):
+        try:
+            from sky_photo import fuse_and_compare_horizons
+
+            raw_h_photo = np.asarray(photo_sky_result["horizon_deg"], dtype=np.float64)
+            if raw_h_photo.size != 360:
+                idx_p = np.linspace(0, max(1, raw_h_photo.size) - 1, 360)
+                raw_h_photo = np.interp(idx_p, np.arange(raw_h_photo.size), raw_h_photo)
+            raw_obs_mask = photo_sky_result.get("observed_sector_mask")
+            if raw_obs_mask is not None and len(raw_obs_mask) == 360:
+                _photo_obs_360 = np.asarray(raw_obs_mask, dtype=bool)
+            else:
+                _photo_obs_360 = np.ones(360, dtype=bool)
+
+            # Downsample 360-bin photo horizon to 72 sectors (5° each), masking unobserved sectors to 0°
+            h_photo_masked = np.where(_photo_obs_360, raw_h_photo, 0.0)
+            obs_72 = np.sum(_photo_obs_360.reshape(N_AZ_SECTORS, 5), axis=1) >= 2
+            photo_72 = np.mean(h_photo_masked.reshape(N_AZ_SECTORS, 5), axis=1)
+            photo_mask = np.maximum(photo_mask, np.where(obs_72, photo_72, 0.0))
+
+            if photo_sky_result.get("polar_sky_mask") is not None:
+                _polar_sky_mask_2d = np.asarray(photo_sky_result["polar_sky_mask"], dtype=bool)
+
+            if is_photo_only:
+                combined_phys_mask = photo_mask.copy()
+                total_mask = np.maximum(cutoff_arr, combined_phys_mask)
+                svf_pct = round(
+                    float(
+                        photo_sky_result.get(
+                            "svf_pct",
+                            compute_svf_and_obstruction(combined_phys_mask)[0],
+                        )
+                    ),
+                    1,
+                )
+                obstruction_pct = round(max(0.0, 100.0 - svf_pct), 1)
+            else:
+                photo_vs_model_comparison = fuse_and_compare_horizons(
+                    raw_h_photo,
+                    model_phys_mask,
+                    observed_sector_mask=_photo_obs_360,
+                    mode="fused",
+                    elev_mask_deg=float(cutoff_deg),
+                )
+                fused_360 = np.asarray(photo_vs_model_comparison["fused_horizon_deg"], dtype=np.float64)
+                combined_phys_mask = np.mean(fused_360.reshape(N_AZ_SECTORS, 5), axis=1)
+                total_mask = np.maximum(cutoff_arr, combined_phys_mask)
+                svf_pct, obstruction_pct = compute_svf_and_obstruction(combined_phys_mask)
+        except Exception:
+            combined_phys_mask = np.maximum(model_phys_mask, photo_mask)
+            total_mask = np.maximum(cutoff_arr, combined_phys_mask)
+            svf_pct, obstruction_pct = compute_svf_and_obstruction(combined_phys_mask)
+    else:
+        combined_phys_mask = np.maximum(model_phys_mask, photo_mask)
+        total_mask = np.maximum(cutoff_arr, combined_phys_mask)
+        # Canonical Sky View Factor (SVF %) & Obstruction % (strictly complementary: SVF + Obstruction == 100.0%)
+        svf_pct, obstruction_pct = compute_svf_and_obstruction(combined_phys_mask)
+
     sky_blocked_pct = obstruction_pct
     obst_only_pct = obstruction_pct
 
@@ -3909,6 +3992,24 @@ def run_gnss_mission_plan(
 
             is_above_cutoff = el_v >= float(cutoff_deg)
             is_visible_real = el_v >= mask_el
+            if (
+                is_visible_real
+                and _polar_sky_mask_2d is not None
+                and _polar_sky_mask_2d.ndim == 2
+                and _polar_sky_mask_2d.shape[0] >= 32
+            ):
+                az_bin_i = int(az_v) % 360
+                if _photo_obs_360 is None or bool(_photo_obs_360[az_bin_i]):
+                    n_pm = int(_polar_sky_mask_2d.shape[0])
+                    half_pm = (n_pm - 1) * 0.5
+                    r_max_pm = (n_pm - 2) * 0.5
+                    r_sat = r_max_pm * max(0.0, min(1.0, 1.0 - el_v / 90.0))
+                    az_rad_sat = math.radians(az_v)
+                    px_sat = int(round(half_pm + r_sat * math.sin(az_rad_sat)))
+                    py_sat = int(round(half_pm - r_sat * math.cos(az_rad_sat)))
+                    if 0 <= px_sat < n_pm and 0 <= py_sat < n_pm:
+                        if not bool(_polar_sky_mask_2d[py_sat, px_sat]):
+                            is_visible_real = False
 
             if is_above_cutoff:
                 open_az.append(az_v)
@@ -4156,6 +4257,13 @@ def run_gnss_mission_plan(
         "photo_mask_deg": photo_mask,
         "total_mask_deg": total_mask,
         "photo_obstruction": photo_obstruction if isinstance(photo_obstruction, dict) else None,
+        "photo_analysis_mode": eff_photo_mode,
+        "photo_sky_mode": str(photo_sky_result.get("photo_mode") or "") if has_photo_sky and isinstance(photo_sky_result, dict) else None,
+        "photo_sky_is_360": bool(photo_sky_result.get("is_360", False)) if has_photo_sky and isinstance(photo_sky_result, dict) else False,
+        "photo_sky_polar_jpeg": photo_sky_result.get("polar_jpeg_bytes") if has_photo_sky and isinstance(photo_sky_result, dict) else None,
+        "photo_sky_overlay_jpeg": photo_sky_result.get("overlay_jpeg_bytes") if has_photo_sky and isinstance(photo_sky_result, dict) else None,
+        "photo_sky_svf_pct": round(float(photo_sky_result.get("svf_pct", 0.0)), 1) if has_photo_sky and isinstance(photo_sky_result, dict) else None,
+        "photo_vs_model_comparison": photo_vs_model_comparison,
         "kp_info": kp_info,
         "strategy": strategy,
         "timeline_df": timeline_df,
@@ -4966,8 +5074,13 @@ def build_animated_skyplot_figure(
     *,
     selected_ep_idx: int = 0,
     lang: str = "sl",
+    bg_photo_bytes: bytes | None = None,
+    bg_photo_opacity: float = 0.75,
 ) -> Any:
-    """Build an interactive Plotly Polar Skyplot with terrain/canopy/photo horizon, ground tracks & Play/Pause animation."""
+    """Build an interactive Plotly Polar Skyplot with terrain/canopy/photo horizon, ground tracks, optional sky photo background & Play/Pause animation."""
+    import base64
+    import io
+    from PIL import Image
     import plotly.graph_objects as go
 
     tl_df: pd.DataFrame = gnss_res["timeline_df"]
@@ -5163,6 +5276,45 @@ def build_animated_skyplot_figure(
         pdop_ep_str = f"{float(pdop_raw):.1f} ({'Slabo' if lang == 'sl' else 'Poor'})"
     else:
         pdop_ep_str = f"{float(pdop_raw):.2f}"
+    bg_layout_images: list[dict[str, Any]] = []
+    has_bg_photo = False
+    if bg_photo_bytes:
+        try:
+            im_bg = Image.open(io.BytesIO(bg_photo_bytes)).convert("RGBA")
+            arr_bg = np.asarray(im_bg, dtype=np.uint8).copy()
+            h_bg, w_bg = arr_bg.shape[:2]
+            n_sq = min(h_bg, w_bg)
+            y0_bg = (h_bg - n_sq) // 2
+            x0_bg = (w_bg - n_sq) // 2
+            arr_bg = arr_bg[y0_bg : y0_bg + n_sq, x0_bg : x0_bg + n_sq]
+            yy_bg, xx_bg = np.mgrid[0:n_sq, 0:n_sq].astype(np.float32)
+            half_bg = (n_sq - 1) * 0.5
+            r_max_bg = (n_sq - 2) * 0.5
+            outside_circle = np.hypot(xx_bg - half_bg, yy_bg - half_bg) > r_max_bg
+            arr_bg[outside_circle, 3] = 0
+            buf_bg = io.BytesIO()
+            Image.fromarray(arr_bg, mode="RGBA").save(buf_bg, format="PNG", optimize=True)
+            bg_uri = "data:image/png;base64," + base64.b64encode(buf_bg.getvalue()).decode("ascii")
+            bg_layout_images.append(
+                dict(
+                    source=bg_uri,
+                    xref="paper",
+                    yref="paper",
+                    x=0.50,
+                    y=0.52,
+                    sizex=0.76,
+                    sizey=0.76,
+                    xanchor="center",
+                    yanchor="middle",
+                    sizing="contain",
+                    opacity=max(0.15, min(1.0, float(bg_photo_opacity))),
+                    layer="below",
+                )
+            )
+            has_bg_photo = True
+        except Exception:
+            has_bg_photo = False
+
     fig = go.Figure(data=base_traces + init_dyn, frames=frames)
     fig.update_layout(
         title=dict(
@@ -5174,8 +5326,9 @@ def build_animated_skyplot_figure(
             yanchor="top",
             font=dict(size=13, color="#0F172A"),
         ),
+        images=bg_layout_images,
         polar=dict(
-            bgcolor="#FFFFFF",
+            bgcolor="rgba(255,255,255,0.0)" if has_bg_photo else "#FFFFFF",
             domain=dict(x=[0.04, 0.96], y=[0.14, 0.90]),
             angularaxis=dict(
                 direction="clockwise",
@@ -5183,13 +5336,13 @@ def build_animated_skyplot_figure(
                 tickmode="array",
                 tickvals=[0, 45, 90, 135, 180, 225, 270, 315],
                 ticktext=["N (0°)", "NE", "E (90°)", "SE", "S (180°)", "SW", "W (270°)", "NW"],
-                gridcolor="#E2E8F0",
+                gridcolor="rgba(255,255,255,0.55)" if has_bg_photo else "#E2E8F0",
             ),
             radialaxis=dict(
                 range=[90, 0],
                 tickvals=[90, 60, 30, 0],
                 ticktext=["90°", "60°", "30°", "0°"],
-                gridcolor="#E2E8F0",
+                gridcolor="rgba(255,255,255,0.55)" if has_bg_photo else "#E2E8F0",
             ),
         ),
         updatemenus=[
@@ -5243,6 +5396,90 @@ def build_animated_skyplot_figure(
         ),
     )
     return make_plotly_touch_safe(fig, hovermode="closest")
+
+
+def build_horizon_comparison_figure(
+    comp: dict[str, Any],
+    *,
+    lang: str = "sl",
+) -> Any:
+    """Plot 0°–360° horizon elevation profile comparing Field Sky Photo vs. 3D Satellite/LiDAR Model."""
+    import plotly.graph_objects as go
+
+    az = np.arange(360, dtype=np.float64)
+    _ph_raw = comp.get("photo_horizon_deg")
+    _mh_raw = comp.get("model_horizon_deg")
+    photo_h = np.asarray(_ph_raw if _ph_raw is not None else np.zeros(360), dtype=np.float64)
+    model_h = np.asarray(_mh_raw if _mh_raw is not None else np.zeros(360), dtype=np.float64)
+    obs_m = comp.get("observed_sector_mask")
+    if obs_m is not None and len(obs_m) == 360:
+        obs_bool = np.asarray(obs_m, dtype=bool)
+        photo_plot: list[float | None] = [
+            round(float(photo_h[i]), 1) if bool(obs_bool[i]) else None for i in range(360)
+        ]
+    else:
+        photo_plot = [round(float(v), 1) for v in photo_h]
+    model_plot = [round(float(v), 1) for v in model_h]
+
+    fig = go.Figure()
+    fig.add_trace(
+        go.Scatter(
+            x=az.tolist(),
+            y=model_plot,
+            mode="lines",
+            name="3D satelitski / LiDAR model" if lang == "sl" else "3D Satellite / LiDAR Model",
+            line=dict(color="#0D9488", width=2.0, dash="dash"),
+            fill="tozeroy",
+            fillcolor="rgba(13, 148, 136, 0.10)",
+            hovertemplate="Az: %{x:.0f}° · 3D model: %{y:.1f}°<extra></extra>",
+        )
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=az.tolist(),
+            y=photo_plot,
+            mode="lines",
+            name="Terenska fotografija neba" if lang == "sl" else "Field Sky Photo",
+            line=dict(color="#9333EA", width=2.4),
+            fill="tozeroy",
+            fillcolor="rgba(147, 51, 234, 0.14)",
+            hovertemplate="Az: %{x:.0f}° · Foto: %{y:.1f}°<extra></extra>",
+        )
+    )
+
+    mae_v = float(comp.get("mae_deg", 0.0))
+    rmse_v = float(comp.get("rmse_deg", 0.0))
+    fig.update_layout(
+        title=dict(
+            text=(
+                f"Primerjava 360° horizonta (Foto vs. 3D model) · MAE: {mae_v:.1f}° · RMSE: {rmse_v:.1f}°"
+                if lang == "sl"
+                else f"360° Horizon Comparison (Photo vs. 3D Model) · MAE: {mae_v:.1f}° · RMSE: {rmse_v:.1f}°"
+            ),
+            font=dict(size=13, color="#0F172A"),
+        ),
+        xaxis=dict(
+            title="Azimut [°]" if lang == "sl" else "Azimuth [°]",
+            range=[0, 359],
+            tickmode="array",
+            tickvals=[0, 45, 90, 135, 180, 225, 270, 315, 359],
+            ticktext=["N (0°)", "NE", "E (90°)", "SE", "S (180°)", "SW", "W (270°)", "NW", "N"],
+            gridcolor="#E2E8F0",
+        ),
+        yaxis=dict(
+            title="Elevacija ovire [°]" if lang == "sl" else "Obstacle Elevation [°]",
+            range=[0, 90],
+            tickvals=[0, 15, 30, 45, 60, 75, 90],
+            gridcolor="#E2E8F0",
+        ),
+        height=310,
+        margin=dict(t=46, b=46, l=52, r=20),
+        paper_bgcolor="#FFFFFF",
+        plot_bgcolor="#FFFFFF",
+        font=dict(color="#0F172A"),
+        legend=dict(orientation="h", yanchor="bottom", y=1.01, xanchor="right", x=1.0),
+    )
+    return make_plotly_touch_safe(fig, hovermode="x unified")
 
 
 def compute_dop_yaxis_upper(timeline_df: pd.DataFrame) -> float:

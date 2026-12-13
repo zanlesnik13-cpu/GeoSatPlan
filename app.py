@@ -257,6 +257,7 @@ from gnss_plan import (
     CONSTELLATION_COLORS as GNSS_CONST_COLORS,
     PLOTLY_TOUCH_SAFE_CONFIG,
     build_animated_skyplot_figure,
+    build_horizon_comparison_figure,
     build_gnss_dop_figure,
     build_gnss_field_report_txt,
     compute_dop_yaxis_upper,
@@ -11674,6 +11675,33 @@ def _build_gnss_open_sky_folium_map(
     return m_sky
 
 
+@st.cache_data(show_spinner=False, max_entries=8)
+def _run_sky_photo_segmentation_cached(
+    photo_bytes: bytes,
+    photo_mode: str = "auto",
+    sensitivity: float = 0.0,
+    north_offset_deg: float = 0.0,
+    mirror_east_west: bool = True,
+    heading_deg: float | None = None,
+) -> dict[str, Any]:
+    """Cached automatic sky/obstacle segmentation for 360° & field phone photos."""
+    from sky_photo import load_sky_image, segment_sky_and_obstacles
+
+    img_rgb, meta = load_sky_image(photo_bytes, max_dim=1024)
+    res = segment_sky_and_obstacles(
+        img_rgb,
+        photo_mode=photo_mode,
+        sensitivity=float(sensitivity),
+        north_offset_deg=float(north_offset_deg),
+        heading_deg=heading_deg,
+        mirror_east_west=bool(mirror_east_west),
+        out_size=640,
+        exif=meta,
+    )
+    res["meta"] = meta
+    return res
+
+
 @st.fragment
 def _render_gnss_open_sky_map_fragment(gnss_res: dict[str, Any], lang: str, key_prefix: str = "ws5") -> None:
     """Fragment za satelitsko karto odprtega neba (Esri + S2 RGB / DEM / WorldCover / NDVI + Open-Sky + projekcija satelitov)."""
@@ -11684,6 +11712,7 @@ def _render_gnss_open_sky_map_fragment(gnss_res: dict[str, Any], lang: str, key_
         return
     default_ep_idx = min(48, max(0, len(t_labels) - 1))
 
+    photo_mode_run = str(gnss_res.get("photo_analysis_mode") or "none")
     os_inf = gnss_res.get("open_sky_info")
     s2_inf = gnss_res.get("s2_info") or {}
     lc_src_lbl = str(
@@ -11691,6 +11720,39 @@ def _render_gnss_open_sky_map_fragment(gnss_res: dict[str, Any], lang: str, key_
         or s2_inf.get("landcover_source")
         or ""
     ).strip()
+
+    if photo_mode_run == "photo_only":
+        st.info(
+            "📷 **Način »Samo fotografija«:** 3D satelitski/LiDAR model je preskočen za hiter izračun — "
+            "vidnost satelitov in DOP temeljita neposredno na zaznani maski ovir iz naložene fotografije neba."
+            if lang == "sl"
+            else "📷 **Photo-Only Mode:** 3D satellite/LiDAR downloads skipped for fast computation — "
+            "satellite visibility and DOP are computed directly from the uploaded sky photo obstacle mask."
+        )
+        c_pmap, c_pimg = st.columns([1.25, 1.0], gap="medium")
+        with c_pmap:
+            m_sky = _build_gnss_open_sky_folium_map(
+                gnss_res,
+                chosen_ep_idx=int(default_ep_idx),
+                show_open_sky=False,
+                extra_layer="none",
+                open_sky_opacity_pct=0,
+                lang=lang,
+            )
+            components.html(m_sky.get_root().render(), height=440, scrolling=False)
+        with c_pimg:
+            ov_bytes = gnss_res.get("photo_sky_overlay_jpeg") or gnss_res.get("photo_sky_polar_jpeg")
+            if ov_bytes:
+                st.image(
+                    ov_bytes,
+                    caption=(
+                        f"Zaznane ovire na fotografiji · SVF foto: {float(gnss_res.get('photo_sky_svf_pct') or 0.0):.1f} %"
+                        if lang == "sl"
+                        else f"Detected photo obstacles · Photo SVF: {float(gnss_res.get('photo_sky_svf_pct') or 0.0):.1f} %"
+                    ),
+                    width="stretch",
+                )
+        return
 
     # Compact opacity slider above Leaflet map (all 5 overlays + 3 basemaps toggle natively in LayerControl)
     c_op, c_hint = st.columns([1.15, 1.85], vertical_alignment="center")
@@ -11770,6 +11832,36 @@ def _render_gnss_open_sky_map_fragment(gnss_res: dict[str, Any], lang: str, key_
     else:
         st.caption("🔵 GPS · 🔴 GLONASS · 🟡 Galileo · 🟢 BeiDou (polni krogi = vidni, sivi = ovirani)")
 
+    # Academic Photo vs. 3D Satellite/LiDAR Model Horizon Comparison Card (Fused mode)
+    comp = gnss_res.get("photo_vs_model_comparison")
+    if isinstance(comp, dict) and comp.get("photo_horizon_deg") is not None:
+        st.markdown(
+            f"#### 📊 {'Primerjava: Terenska fotografija vs. 3D satelitski/LiDAR model' if lang == 'sl' else 'Comparison: Field Sky Photo vs. 3D Satellite/LiDAR Model'}"
+        )
+        pk1, pk2, pk3, pk4, pk5 = st.columns(5)
+        pk1.metric(
+            "SVF fotografija" if lang == "sl" else "Photo SVF",
+            f"{float(comp.get('photo_svf_pct', 0.0)):.1f} %",
+        )
+        pk2.metric(
+            "SVF 3D model" if lang == "sl" else "3D Model SVF",
+            f"{float(comp.get('model_svf_pct', 0.0)):.1f} %",
+        )
+        svf_d = float(comp.get("svf_diff_pct", 0.0))
+        pk3.metric(
+            "Razlika SVF" if lang == "sl" else "SVF Diff",
+            f"{svf_d:+.1f} %",
+        )
+        pk4.metric("MAE [°]", f"{float(comp.get('mae_deg', 0.0)):.1f}°")
+        pk5.metric("RMSE [°]", f"{float(comp.get('rmse_deg', 0.0)):.1f}°")
+        fig_comp = build_horizon_comparison_figure(comp, lang=lang)
+        st.plotly_chart(
+            fig_comp,
+            width="stretch",
+            config=PLOTLY_TOUCH_SAFE_CONFIG,
+            key=f"{key_prefix}_photo_horizon_comp_plotly",
+        )
+
 
 @st.fragment
 def _render_gnss_skyplot_fragment(gnss_res: dict[str, Any], lang: str, key_prefix: str = "ws5") -> None:
@@ -11841,11 +11933,39 @@ def _render_gnss_skyplot_fragment(gnss_res: dict[str, Any], lang: str, key_prefi
         unsafe_allow_html=True,
     )
 
-    # Animated Polar Skyplot with Play/Pause + ground tracks + terrain/canopy horizon
+    bg_polar_bytes: bytes | None = None
+    bg_polar_opacity = 0.75
+    if gnss_res.get("photo_sky_polar_jpeg"):
+        c_bg1, c_bg2 = st.columns([1.3, 1.0], vertical_alignment="center")
+        with c_bg1:
+            show_bg_photo = st.checkbox(
+                "📷 Prikaži fotografijo neba v ozadju Skyplota"
+                if lang == "sl"
+                else "📷 Show sky photo behind Skyplot",
+                value=True,
+                key=f"{key_prefix}_skyplot_show_bg_photo",
+            )
+        with c_bg2:
+            bg_op_pct = st.slider(
+                "Prosojnost fotografije [%]" if lang == "sl" else "Photo opacity [%]",
+                min_value=20,
+                max_value=100,
+                value=75,
+                step=5,
+                disabled=not show_bg_photo,
+                key=f"{key_prefix}_skyplot_bg_photo_opacity",
+            )
+        if show_bg_photo:
+            bg_polar_bytes = gnss_res["photo_sky_polar_jpeg"]
+            bg_polar_opacity = float(bg_op_pct) / 100.0
+
+    # Animated Polar Skyplot with Play/Pause + ground tracks + terrain/canopy horizon + optional sky photo background
     fig_sky = build_animated_skyplot_figure(
         gnss_res,
         selected_ep_idx=int(chosen_ep_idx),
         lang=lang,
+        bg_photo_bytes=bg_polar_bytes,
+        bg_photo_opacity=bg_polar_opacity,
     )
     st.plotly_chart(make_plotly_touch_safe(fig_sky, hovermode="closest"), width="stretch", config=PLOTLY_TOUCH_SAFE_CONFIG, key=f"{key_prefix}_skyplot_plotly")
 
@@ -14507,7 +14627,26 @@ def _render_ai_chat_analysis_fragment(
             basemap_mode=basemap_now,
             lang=lang,
         )
-        components.html(gt_map.get_root().render(), height=430, scrolling=False)
+        _gt_sky_ov = ai_res_show.get("sky_photo_overlay_jpeg")
+        _gt_sky_m = ai_res_show.get("sky_photo_metrics") or {}
+        if _gt_sky_ov:
+            _gt_c_map, _gt_c_img = st.columns([1.2, 1.0], gap="medium")
+            with _gt_c_map:
+                components.html(gt_map.get_root().render(), height=410, scrolling=False)
+            with _gt_c_img:
+                _gt_open_val = float(_gt_sky_m.get("svf_pct") if _gt_sky_m.get("is_360") else _gt_sky_m.get("photo_open_sky_pct", 0.0))
+                _gt_mean_el = float(_gt_sky_m.get("mean_obstacle_elev_deg", 0.0))
+                st.image(
+                    _gt_sky_ov,
+                    caption=(
+                        f"Zaznane ovire na fotografiji (SVF / Odprto nebo: {_gt_open_val:.1f} % · povpr. ovire: {_gt_mean_el:.1f}°)"
+                        if lang == "sl"
+                        else f"Detected photo obstacles (SVF / Open sky: {_gt_open_val:.1f}% · mean obstacle: {_gt_mean_el:.1f}°)"
+                    ),
+                    width="stretch",
+                )
+        else:
+            components.html(gt_map.get_root().render(), height=430, scrolling=False)
         st.caption(t("ai_gt_map_hint", lang=lang))
         st.caption(t("ai_gt_wc_legend", lang=lang))
 
@@ -21887,6 +22026,192 @@ def main() -> None:
                         + ", ".join(f"`{f.name}`" for f in _lidar_files)
                     )
 
+            _photo_sky_res_run: dict[str, Any] | None = None
+            _photo_analysis_mode_run: str = "fused"
+            with st.expander(
+                "📷 360° / terenska fotografija neba (avtomatska maska ovir)"
+                if lang == "sl"
+                else "📷 360° / field sky photo (automatic obstacle mask)",
+                expanded=False,
+            ):
+                _sky_photo_file = st.file_uploader(
+                    "Naložite 360° fotografijo neba (ribje oko / 2:1 panorama) ali navadno terensko fotografijo (.jpg, .png, .webp, .heic)"
+                    if lang == "sl"
+                    else "Upload a 360° sky photo (upward fisheye / 2:1 panorama) or regular field photo (.jpg, .png, .webp, .heic)",
+                    type=["jpg", "jpeg", "png", "webp", "heic", "heif"],
+                    accept_multiple_files=False,
+                    key="ws5_sky_photo_upload",
+                )
+                if _sky_photo_file is not None:
+                    _sp_bytes = bytes(_sky_photo_file.getvalue())
+                    _sp_sig = (str(_sky_photo_file.name), int(len(_sp_bytes)))
+                    _sp_exif = extract_photo_exif(_sp_bytes)
+
+                    # Auto-apply EXIF GPS & compass heading ONCE per newly uploaded photo (never overwrites subsequent manual edits!)
+                    if st.session_state.get("_ws5_sky_photo_applied_sig") != _sp_sig:
+                        st.session_state["_ws5_sky_photo_applied_sig"] = _sp_sig
+                        if _sp_exif.get("has_gps") and _sp_exif.get("lat") is not None and _sp_exif.get("lon") is not None:
+                            _ex_lat = float(_sp_exif["lat"])
+                            _ex_lon = float(_sp_exif["lon"])
+                            st.session_state["gnss_sta_lat"] = _ex_lat
+                            st.session_state["gnss_sta_lon"] = _ex_lon
+                            st.session_state["gnss_location_name"] = f"EXIF ({_ex_lat:.5f}°, {_ex_lon:.5f}°)"
+                            if _sp_exif.get("heading_deg") is not None:
+                                st.session_state["ws5_sky_photo_north_deg"] = int(round(float(_sp_exif["heading_deg"]))) % 360
+                            st.rerun()
+                        elif _sp_exif.get("heading_deg") is not None:
+                            st.session_state["ws5_sky_photo_north_deg"] = int(round(float(_sp_exif["heading_deg"]))) % 360
+
+                    if _sp_exif.get("has_gps") and _sp_exif.get("lat") is not None and _sp_exif.get("lon") is not None:
+                        _ex_e, _ex_n = transform_coords(
+                            float(_sp_exif["lon"]),
+                            float(_sp_exif["lat"]),
+                            EPSG_WGS84,
+                            CRS_D96TM,
+                        )
+                        st.success(
+                            f"📍 Lokacija samodejno prebrana iz EXIF GPS (E {_ex_e:.1f} m, N {_ex_n:.1f} m) — "
+                            "po potrebi jo lahko za nekaj metrov ročno popravite s klikom na zemljevid ali vnosom koordinat zgoraj."
+                            if lang == "sl"
+                            else f"📍 Location auto-loaded from EXIF GPS (E {_ex_e:.1f} m, N {_ex_n:.1f} m) — "
+                            "you can fine-tune it by clicking the map or editing coordinates above."
+                        )
+                    else:
+                        st.info(
+                            "ℹ️ Fotografija nima EXIF GPS — uporabljena je aktivna točka z zemljevida (izberite jo ročno na karti zgoraj)."
+                            if lang == "sl"
+                            else "ℹ️ Photo has no EXIF GPS — using the active map point (adjust manually on the map above)."
+                        )
+
+                    _pm_labels = {
+                        "auto": "Samodejno zaznaj" if lang == "sl" else "Auto-detect",
+                        "fisheye_upward": "360° ribje oko (leča navzgor)" if lang == "sl" else "360° upward fisheye",
+                        "equirectangular_360": "360° panorama (2:1)" if lang == "sl" else "360° panorama (2:1)",
+                        "standard_phone": "Navadna fotografija (telefon)" if lang == "sl" else "Standard phone photo",
+                    }
+                    _am_labels = {
+                        "fused": (
+                            "🛰️ Združeno: Fotografija + satelitski 3D model (OSM/Meta/LiDAR/DEM)"
+                            if lang == "sl"
+                            else "🛰️ Fused: Photo + 3D Satellite/LiDAR Model"
+                        ),
+                        "photo_only": (
+                            "📷 Samo fotografija (hitro — tirnice satelitov neposredno na fotografiji)"
+                            if lang == "sl"
+                            else "📷 Photo Only (fast — satellite tracks directly on photo)"
+                        ),
+                    }
+                    _pc1, _pc2 = st.columns([1.0, 1.4])
+                    with _pc1:
+                        _sp_mode_sel = st.selectbox(
+                            "Vrsta fotografije" if lang == "sl" else "Photo type",
+                            options=list(_pm_labels.keys()),
+                            format_func=lambda k: _pm_labels[k],
+                            index=0,
+                            key="ws5_sky_photo_mode_sel",
+                        )
+                    with _pc2:
+                        _photo_analysis_mode_run = st.radio(
+                            "Način analize s fotografijo" if lang == "sl" else "Photo analysis mode",
+                            options=["fused", "photo_only"],
+                            format_func=lambda k: _am_labels[k],
+                            index=0,
+                            key="ws5_sky_photo_analysis_mode",
+                        )
+
+                    _pt1, _pt2, _pt3 = st.columns([1.1, 1.1, 0.9], vertical_alignment="center")
+                    with _pt1:
+                        _sp_sens = st.slider(
+                            "Občutljivost zaznave ovir" if lang == "sl" else "Obstacle sensitivity",
+                            min_value=-1.0,
+                            max_value=1.0,
+                            value=0.0,
+                            step=0.1,
+                            key="ws5_sky_photo_sensitivity",
+                        )
+                    with _pt2:
+                        _sp_north = st.slider(
+                            "Poravnava severa [°]" if lang == "sl" else "North alignment [°]",
+                            min_value=0,
+                            max_value=359,
+                            value=int(st.session_state.get("ws5_sky_photo_north_deg", 0)),
+                            step=1,
+                            key="ws5_sky_photo_north_deg",
+                        )
+                    with _pt3:
+                        if _sp_mode_sel != "standard_phone":
+                            _sp_mirror = st.checkbox(
+                                "Zrcali V/Z (leča navzgor)" if lang == "sl" else "Mirror E/W (upward lens)",
+                                value=True,
+                                key="ws5_sky_photo_mirror_ew",
+                            )
+                        else:
+                            _sp_mirror = False
+
+                    try:
+                        _sp_heading_in = (
+                            float(_sp_north)
+                            if _sp_mode_sel == "standard_phone"
+                            else (float(_sp_exif["heading_deg"]) if _sp_exif.get("heading_deg") is not None else None)
+                        )
+                        _photo_sky_res_run = _run_sky_photo_segmentation_cached(
+                            photo_bytes=_sp_bytes,
+                            photo_mode=str(_sp_mode_sel),
+                            sensitivity=float(_sp_sens),
+                            north_offset_deg=float(_sp_north),
+                            mirror_east_west=bool(_sp_mirror),
+                            heading_deg=_sp_heading_in,
+                        )
+                        _det_m = str(_photo_sky_res_run.get("photo_mode") or "auto")
+                        _det_lbl = _pm_labels.get(_det_m, _det_m)
+                        _obs_raw = _photo_sky_res_run.get("observed_sector_mask")
+                        _hor_raw = _photo_sky_res_run.get("horizon_deg")
+                        _obs_arr = np.asarray(_obs_raw if _obs_raw is not None else np.ones(360), dtype=bool)
+                        _hor_arr = np.asarray(_hor_raw if _hor_raw is not None else np.zeros(360), dtype=np.float64)
+                        _mean_el_obs = float(np.mean(_hor_arr[_obs_arr])) if np.any(_obs_arr) else 0.0
+
+                        _pv_l, _pv_r = st.columns(2, gap="medium")
+                        with _pv_l:
+                            st.image(
+                                _photo_sky_res_run["overlay_jpeg_bytes"],
+                                caption=(
+                                    "Verifikacija ovir (rdeča = ovire, zelena = nebo, rumena = horizont)"
+                                    if lang == "sl"
+                                    else "Obstacle verification (red = obstacles, green = sky, yellow = horizon)"
+                                ),
+                                width="stretch",
+                            )
+                        with _pv_r:
+                            st.image(
+                                _photo_sky_res_run["polar_jpeg_bytes"],
+                                caption=(
+                                    "Polarni predogled Skyplota (zenit 90° v sredini)"
+                                    if lang == "sl"
+                                    else "Polar Skyplot preview (zenith 90° at center)"
+                                ),
+                                width="stretch",
+                            )
+                        _pk_a, _pk_b, _pk_c = st.columns(3)
+                        _pk_a.metric(
+                            "Zaznano odprto nebo (SVF foto)" if lang == "sl" else "Detected Open Sky (Photo SVF)",
+                            f"{float(_photo_sky_res_run.get('svf_pct', 0.0)):.1f} %",
+                        )
+                        _pk_b.metric(
+                            "Povprečna višina ovir" if lang == "sl" else "Mean obstacle elevation",
+                            f"{_mean_el_obs:.1f}°",
+                        )
+                        _pk_c.metric(
+                            "Vrsta" if lang == "sl" else "Detected type",
+                            _det_lbl,
+                        )
+                    except Exception as _sp_exc:
+                        st.warning(
+                            f"Napaka pri analizi fotografije neba: {_sp_exc}"
+                            if lang == "sl"
+                            else f"Sky photo analysis error: {_sp_exc}"
+                        )
+                        _photo_sky_res_run = None
+
             def _mark_gnss_run_requested() -> None:
                 st.session_state["_gnss_run_requested"] = True
 
@@ -21918,7 +22243,13 @@ def main() -> None:
                             else "1/3 Fetching satellite orbits (GPS, GLONASS, Galileo, BeiDou)..."
                         )
                     elif step_no == 2:
-                        if _lidar_auto_toggle and _tile_inf["in_slovenia"] and not _lidar_files:
+                        if _photo_sky_res_run is not None and _photo_analysis_mode_run == "photo_only":
+                            _gnss_status.write(
+                                "2/3 Uporabljam masko ovir neposredno iz terenske fotografije neba..."
+                                if lang == "sl"
+                                else "2/3 Applying obstacle mask directly from field sky photo..."
+                            )
+                        elif _lidar_auto_toggle and _tile_inf["in_slovenia"] and not _lidar_files:
                             _b_lbl = f" (blok {_tile_inf['blok']})" if _tile_inf.get("blok") else ""
                             _gnss_status.write(
                                 f"2/3 Prenašam GURS/ARSO LiDAR list {_tile_inf['tile_code']}{_b_lbl} in posodabljam z OSM/Sentinel-2..."
@@ -21955,7 +22286,7 @@ def main() -> None:
 
                     # Process uploaded GURS LiDAR (.las/.laz/.tif) onto 2 m local grid if provided
                     _lidar_data_run: dict[str, Any] | None = None
-                    if _lidar_files:
+                    if _lidar_files and not (_photo_sky_res_run is not None and _photo_analysis_mode_run == "photo_only"):
                         _sig_l = (
                             tuple((str(f.name), int(getattr(f, "size", 0))) for f in _lidar_files),
                             round(g_lat_run, 5),
@@ -22001,6 +22332,8 @@ def main() -> None:
                         session_start_hour=int(gnss_sess_hours[0]),
                         session_end_hour=int(gnss_sess_hours[1]),
                         target_epsg=g_crs_run,
+                        photo_sky_result=_photo_sky_res_run,
+                        photo_analysis_mode=str(_photo_analysis_mode_run),
                         lidar_data=_lidar_data_run,
                         lidar_dynamic_update=bool(_lidar_dyn_toggle),
                         auto_fetch_lidar=bool(_lidar_auto_toggle and not _lidar_files),
@@ -22098,6 +22431,24 @@ def main() -> None:
                 _q_sh = int(gnss_res.get("session_start_hour", 7))
                 _q_eh = int(gnss_res.get("session_end_hour", 18))
                 _q_loc = str(st.session_state.get("gnss_location_name") or "").strip()
+                _pm_ai = str(gnss_res.get("photo_analysis_mode") or "none")
+                _pcomp_ai = gnss_res.get("photo_vs_model_comparison")
+                _photo_extra_sl = ""
+                _photo_extra_en = ""
+                if _pm_ai == "photo_only" and gnss_res.get("photo_sky_svf_pct") is not None:
+                    _photo_extra_sl = f" Vključi interpretacijo terenske fotografije neba (način Samo fotografija, SVF foto {float(gnss_res['photo_sky_svf_pct']):.1f} %)."
+                    _photo_extra_en = f" Include interpretation of the field sky photo (Photo-Only mode, photo SVF {float(gnss_res['photo_sky_svf_pct']):.1f}%)."
+                elif _pm_ai == "fused" and isinstance(_pcomp_ai, dict):
+                    _photo_extra_sl = (
+                        f" Vključi primerjavo terenske fotografije neba s 3D satelitskim/LiDAR modelom "
+                        f"(SVF foto {float(_pcomp_ai.get('photo_svf_pct', 0.0)):.1f} % vs. 3D model {float(_pcomp_ai.get('model_svf_pct', 0.0)):.1f} %, "
+                        f"MAE {float(_pcomp_ai.get('mae_deg', 0.0)):.1f}°, RMSE {float(_pcomp_ai.get('rmse_deg', 0.0)):.1f}°)."
+                    )
+                    _photo_extra_en = (
+                        f" Include the comparison between the field sky photo and 3D satellite/LiDAR model "
+                        f"(Photo SVF {float(_pcomp_ai.get('photo_svf_pct', 0.0)):.1f}% vs. 3D model {float(_pcomp_ai.get('model_svf_pct', 0.0)):.1f}%, "
+                        f"MAE {float(_pcomp_ai.get('mae_deg', 0.0)):.1f}°, RMSE {float(_pcomp_ai.get('rmse_deg', 0.0)):.1f}°)."
+                    )
                 st.session_state["pending_ai_gnss_context"] = {
                     "lat": _q_lat,
                     "lon": _q_lon,
@@ -22112,10 +22463,10 @@ def main() -> None:
                 }
                 st.session_state["ai_pending_chat_prompt"] = (
                     f"Pripravi podroben geodetski GNSS načrt izmere za stojišče WGS84 ({_q_lat:.6f}, {_q_lon:.6f}) "
-                    f"za datum {_q_dt} med {_q_sh:02d}:00 in {_q_eh:02d}:00 ter oceni tveganje večpotnosti in priporočeno metodo (RTK/SIGNAL vs. Static)."
+                    f"za datum {_q_dt} med {_q_sh:02d}:00 in {_q_eh:02d}:00 ter oceni tveganje večpotnosti in priporočeno metodo (RTK/SIGNAL vs. Static).{_photo_extra_sl}"
                     if lang == "sl"
                     else f"Prepare a detailed geodetic GNSS mission plan for station WGS84 ({_q_lat:.6f}, {_q_lon:.6f}) "
-                    f"on {_q_dt} between {_q_sh:02d}:00 and {_q_eh:02d}:00, including multipath risk and recommended method (RTK vs. Static)."
+                    f"on {_q_dt} between {_q_sh:02d}:00 and {_q_eh:02d}:00, including multipath risk and recommended method (RTK vs. Static).{_photo_extra_en}"
                 )
                 pw_ai = dict(st.session_state.get("_pending_widget_state") or {})
                 st.session_state["_pending_widget_state"] = pw_ai

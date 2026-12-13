@@ -26,6 +26,28 @@ Kronološki pregled razvoja geodetske spletne platforme **GeoSat Plan**, urejen 
 
 ---
 
+## [2026-12-13] — Faza 5 (2. del): Integracija 360° / terenskih fotografij neba v GNSS planiranje (Samo fotografija + Združeno z RMSE/MAE) in AI Pomočnik
+
+### Dodano (`Added`)
+- **Plošča za 360° / terenske fotografije neba v Delovnem okolju 4 (`GNSS planiranje` — `app.py`):**
+  - Zložljiv razdelek **`📷 360° / terenska fotografija neba (avtomatska maska ovir)`** neposredno nad gumbom za izračun GNSS vidnosti s podporo za `.jpg`, `.jpeg`, `.png`, `.webp`, `.heic`, `.heif` (z ohranjanjem EXIF GPS in kompasa na Android/Samsung napravah).
+  - **Samodejna EXIF geolokacija z enkratnim prenosom:** ob nalaganju nove fotografije se aktivno GNSS stojišče samodejno premakne na EXIF GPS koordinate in nastavi `Poravnava severa [°]` iz EXIF kompasa, pri čemer poznejši ročni popravki stojišča na karti ali v poljih koordinat ostanejo nedotaknjeni.
+  - **Takojšnji vizualni predogled pred zagonom simulacije:** vzporedni prikaz verifikacijske slike ovir (rdeča = ovire, zelena = nebo, rumena = horizont) in polarne Skyplot projekcije z živimi kazalniki (`SVF foto`, povprečna višina ovir, zaznana vrsta fotografije) ter drsniki za občutljivost (`-1.0` do `+1.0`), poravnavo severa (`0–359°`) in zrcaljenje V/Z.
+- **Dva načina GNSS izračuna s fotografijo (`gnss_plan.py`):**
+  - **`📷 Samo fotografija (photo_only)`:** preskoči prenose DEM/OSM/LiDAR/Sentinel-2 (`~1–2 s` kjerkoli na svetu) ter izračuna 24-urno vidnost satelitov, DOP in SVF neposredno iz horizonta in 2D polarne maske neba (`polar_sky_mask`, vključno s previsnimi vejami).
+  - **`🛰️ Združeno: Fotografija + satelitski 3D model (fused)`:** združi fotogrametrični horizont z 3D modelom ovir (GURS LiDAR / OSM / Meta 1 m / WorldCover / DEM) ter izračuna primerjalne akademske metrike (`SVF fotografija`, `SVF 3D model`, `Razlika SVF`, `MAE [°]`, `RMSE [°]`).
+- **Tirnice SGP4 satelitov neposredno čez polarno fotografijo neba (`build_animated_skyplot_figure`, `_render_gnss_skyplot_fragment`):**
+  - Krožno maskirana polarna fotografija neba kot ozadje animiranega Skyplota v zavihku `🧭 Animirani Skyplot` s stikalom za vklop/izklop (privzeto VKLOPLJENO) in drsnikom prosojnosti (`20–100 %`, privzeto `75 %`).
+- **Kartica in graf primerjave horizonta (`build_horizon_comparison_figure`):**
+  - V združenem načinu prikaže 0°–360° primerjavo profila horizonta fotografije vs. 3D satelitskega/LiDAR modela ter vključi metrike fotografije (`SVF`, način, `MAE`/`RMSE`) tudi v predajo konteksta AI Pomočniku (`Vprašaj AI Pomočnika o tej GNSS točki`).
+- **Samodejna segmentacija neba/ovir v AI Ground-Truthingu (`ai_pomocnik.py`, `app.py`):**
+  - `run_photo_ground_truthing` samodejno izvede `sky_photo.segment_sky_and_obstacles`, vključi deterministične metrike (`detected_photo_type`, `photo_open_sky_pct`, `svf_pct`, povprečna/največja višina ovir) v telemetrijo za Gemini in prikaže mini-zemljevid ter verifikacijsko sliko ovir drug ob drugem v Delovnem okolju 5.
+
+### Prizadeti moduli (`Modules`)
+- `gnss_plan.py`, `app.py`, `ai_pomocnik.py`, `README.md`, `CHANGELOG.md`
+
+---
+
 ## [2026-12-13] — Faza 5 (1. del): Modul `sky_photo.py` za samodejno segmentacijo neba/ovir iz 360° in terenskih fotografij
 
 ### Dodano (`Added`)

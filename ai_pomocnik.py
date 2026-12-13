@@ -7850,6 +7850,45 @@ def run_photo_ground_truthing(
         )
     )
 
+    _prog(0.72, "Zaznavam odprto nebo in lokalne ovire na fotografiji..." if lang == "sl" else "Segmenting open sky and local obstacles from photo...")
+    sky_photo_overlay_jpeg: bytes | None = None
+    sky_photo_polar_jpeg: bytes | None = None
+    sky_photo_metrics: dict[str, Any] | None = None
+    if image_bytes and isinstance(image_bytes, (bytes, bytearray, memoryview)):
+        try:
+            from sky_photo import load_sky_image, segment_sky_and_obstacles
+
+            _sp_rgb, _sp_meta = load_sky_image(bytes(image_bytes), max_dim=1024)
+            _sp_res = segment_sky_and_obstacles(
+                _sp_rgb,
+                photo_mode="auto",
+                sensitivity=0.0,
+                north_offset_deg=float(heading_deg) if heading_deg is not None else 0.0,
+                heading_deg=heading_deg,
+                mirror_east_west=True,
+                out_size=512,
+                exif=_sp_meta,
+            )
+            _obs_raw = _sp_res.get("observed_sector_mask")
+            _hor_raw = _sp_res.get("horizon_deg")
+            _obs_m = np.asarray(_obs_raw if _obs_raw is not None else np.ones(360), dtype=bool)
+            _hor_m = np.asarray(_hor_raw if _hor_raw is not None else np.zeros(360), dtype=np.float64)
+            _obs_vals = _hor_m[_obs_m] if np.any(_obs_m) else _hor_m
+            sky_photo_overlay_jpeg = _sp_res.get("overlay_jpeg_bytes")
+            sky_photo_polar_jpeg = _sp_res.get("polar_jpeg_bytes")
+            sky_photo_metrics = {
+                "detected_photo_type": str(_sp_res.get("photo_mode") or "standard_phone"),
+                "is_360": bool(_sp_res.get("is_360", False)),
+                "photo_open_sky_pct": round(float(_sp_res.get("photo_open_sky_pct", 0.0)), 1),
+                "svf_pct": round(float(_sp_res.get("svf_pct", 0.0)), 1),
+                "mean_obstacle_elev_deg": round(float(np.mean(_obs_vals)), 1) if _obs_vals.size else 0.0,
+                "max_obstacle_elev_deg": round(float(np.max(_obs_vals)), 1) if _obs_vals.size else 0.0,
+            }
+        except Exception:
+            sky_photo_overlay_jpeg = None
+            sky_photo_polar_jpeg = None
+            sky_photo_metrics = None
+
     _prog(0.78, "Pripravljam kombinirano vizualno in satelitsko validacijo..." if lang == "sl" else "Running combined visual & satellite Ground-Truthing validation...")
 
     resolved_key, _ = get_active_gemini_api_key(api_key)
@@ -7902,6 +7941,15 @@ def run_photo_ground_truthing(
             f"slope={f'{float(_slope_v):.1f}°' if _slope_v is not None else 'N/A'}, "
             f"aspect={_aspect_clean}"
         )
+        sky_seg_str = (
+            f"type={sky_photo_metrics['detected_photo_type']}, "
+            f"open_sky={sky_photo_metrics['photo_open_sky_pct']:.1f}%, "
+            f"svf={sky_photo_metrics['svf_pct']:.1f}%, "
+            f"mean_obstacle_el={sky_photo_metrics['mean_obstacle_elev_deg']:.1f}°, "
+            f"max_obstacle_el={sky_photo_metrics['max_obstacle_elev_deg']:.1f}°"
+            if isinstance(sky_photo_metrics, dict)
+            else "unavailable"
+        )
         h_h1 = "Metapodatki fotografije in satelita" if lang == "sl" else "Photo and Satellite Metadata"
         h_h2 = "Validacija rabe tal in stanja na terenu (In-Situ vs. Satelit)" if lang == "sl" else "Land-Cover and Field Condition Validation (In-Situ vs. Satellite)"
         h_h3 = "Ocena lokalnih ovir in uporabnosti za daljinsko zaznavanje / GNSS" if lang == "sl" else "Local Obstructions & Remote Sensing / GNSS Usability"
@@ -7914,7 +7962,7 @@ def run_photo_ground_truthing(
             )
             sec3_instr = (
                 "VEDNO vključi natanko te 3 konkretne alineje:\n"
-                "- **Ovire in vidnost neba:** jedrnata ocena zgradb, dreves in odprtosti neba na fotografiji.\n"
+                "- **Ovire in vidnost neba:** jedrnata ocena zgradb, dreves in odprtosti neba na fotografiji (vključi deterministični podatek o odprtem nebu / SVF iz segmentacije fotografije).\n"
                 "- **Tveganje večpotnosti (multipath) in priporočilo za GNSS:** konkretno praktično priporočilo (RTK vs. statična izmera / premik na odprto točko).\n"
                 "- **Uporabnost za validacijo satelita:** ocena natančnosti geolokacije, poravnave azimuta kamere in časovnega ujemanja s posnetkom Sentinel-2."
             )
@@ -7926,7 +7974,7 @@ def run_photo_ground_truthing(
             )
             sec3_instr = (
                 "ALWAYS include all 3 concrete bullet points:\n"
-                "- **Obstructions and sky visibility:** concise assessment of buildings, trees, and sky openness visible in the photo.\n"
+                "- **Obstructions and sky visibility:** concise assessment of buildings, trees, and sky openness visible in the photo (citing the deterministic sky segmentation open-sky/SVF metric).\n"
                 "- **Multipath risk and GNSS recommendation:** concrete practical recommendation (RTK vs. Static survey / offset to open sky).\n"
                 "- **Satellite validation usability:** note on geolocation accuracy, camera azimuth alignment, and temporal match with the Sentinel-2 acquisition."
             )
@@ -7938,6 +7986,7 @@ def run_photo_ground_truthing(
             f"- Coordinate source: {coord_source}\n"
             f"- Photo coordinates: WGS84 lat={eff_lat:.5f}°, lon={eff_lon:.5f}° | D96/TM {d96_str} | Alt={exif_data.get('altitude_m')} m\n"
             f"- EXIF timestamp: {exif_data.get('captured_at') or 'missing'} | Camera: {exif_data.get('camera_model') or 'unknown'} | Camera Azimuth: {h_heading}\n"
+            f"- Automatic Photo Sky/Obstacle Segmentation: {sky_seg_str}\n"
             f"- Sentinel-2 L2A (10 m): {s2_str}\n"
             f"- ESA WorldCover 10 m: pixel={metrics.get('worldcover_label')} · 3x3 dominant={metrics.get('worldcover_label_3x3')}\n"
             f"- Copernicus DEM 30 m: {dem_str}\n"
@@ -8096,6 +8145,9 @@ def run_photo_ground_truthing(
         "s2_rgb_bounds": sat_ctx.get("s2_rgb_bounds"),
         "wc_overlay_uri": sat_ctx.get("wc_overlay_uri"),
         "wc_bounds": sat_ctx.get("wc_bounds"),
+        "sky_photo_overlay_jpeg": sky_photo_overlay_jpeg,
+        "sky_photo_polar_jpeg": sky_photo_polar_jpeg,
+        "sky_photo_metrics": sky_photo_metrics,
         "report_text": report_text,
         "used_model": used_model,
         "api_tier": api_tier,
@@ -8109,6 +8161,7 @@ def run_photo_ground_truthing(
             "coord_source": coord_source,
             "heading_deg": heading_deg,
             "satellite_metrics": metrics,
+            "sky_photo_metrics": sky_photo_metrics,
         },
     }
 
