@@ -26,6 +26,21 @@ Kronološki pregled razvoja geodetske spletne platforme **GeoSat Plan**, urejen 
 
 ---
 
+## [2026-12-13] — Faza 5 (1. del): Modul `sky_photo.py` za samodejno segmentacijo neba/ovir iz 360° in terenskih fotografij
+
+### Dodano (`Added`)
+- **Nov modul [`sky_photo.py`](file:///home/antigravity/zanlesnik13-cpu/Daljinsko-zaznavanje/sky_photo.py) (čisti `NumPy + Pillow + pillow-heif`, brez težkih ML/OpenCV/SciPy odvisnosti, `< 0,5 s` na sliko, varno za 1 GB RAM):**
+  - **Varno nalaganje in samodejna zaznava geometrije (`load_sky_image`, `detect_photo_mode`):** podpora za `HEIC/HEIF/JPG/PNG/WEBP` z EXIF orientacijo in samodejnim prepoznavanjem `equirectangular_360` (2:1 / XMP `GPano`), `fisheye_upward` (krožni ribjeoki posnetki v nebo) in `standard_phone` (klasične fotografije telefona).
+  - **Ekvivalentna polarna projekcija Skyplot (`reproject_to_polar_skyplot`):** zenit `90°` v središču, horizont `0°` na robu, sever `0°` zgoraj, vzhod `90°` desno; samodejno obrezovanje črnih robov fisheye leče in zrcaljenje vzhod–zahod (`mirror_east_west`).
+  - **Vsevremenska 4-kriterijska segmentacija neba in ovir (`segment_sky_and_obstacles`):** deluje v sončnem, oblačnem/belem in sivem vremenu (CIE Lab prilagodljivi zenitni prototip neba + Sobel/lokalna tekstura + Otsu ločevanje protisvetlobnih silhuet + zapora na strukturnih robovih in radialno zasenčenje od zenita proti horizontu za zanesljivo izločanje belih fasad pri horizontu).
+  - **Izračun 360° horizonta in polkrogelnega SVF (`_enforce_radial_horizon_occlusion`):** natančna integracija kosinusno uteženega prostorskega kota $\int \cos(\theta)\sin(\theta)\,\text{sky}(\text{Az},\theta)\,d\theta\,d\text{Az}$ ter izris verifikacijske slike (`render_obstacle_overlay`: rdeče ovire, rahlo zeleno nebo, rumena kontura horizonta).
+  - **Združevanje horizonta in metrike za magistrsko nalogo (`fuse_and_compare_horizons`):** načina `photo_only` in `fused` (polni 360° ali sektorski telefon) ter izračun `MAE [°]`, `RMSE [°]`, pristranskosti (`bias [°]`) in razlike $\Delta\text{SVF}\,[\%]$ glede na 3D model ovir.
+
+### Prizadeti moduli (`Modules`)
+- `sky_photo.py`, `CHANGELOG.md`
+
+---
+
 ## [2026-12-13] — Pohitritev časovnih vrst na < 30 s (GEE-first + hitri STAC), pregledna združena karta in popravki za tablico v `Več točk`
 
 ### Dodano (`Added`)
