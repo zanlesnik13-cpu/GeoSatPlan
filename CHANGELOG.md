@@ -26,6 +26,25 @@ Kronološki pregled razvoja geodetske spletne platforme **GeoSat Plan**, urejen 
 
 ---
 
+## [2026-12-13] — Pohitritev časovnih vrst na < 30 s (GEE-first + hitri STAC), pregledna združena karta in popravki za tablico v `Več točk`
+
+### Dodano (`Added`)
+- **Strežniške skalarne časovne vrste v Google Earth Engine (`compute_gee_timeseries`):** nova funkcija v `gee_engine.py` izračuna oblačno maskirano časovno vrsto (`Sentinel-2 SR`, `Landsat 5/7/8/9 C2 L2`, `MODIS SR/LST`, `Sentinel-1 GRD`) v enem samem paketnem strežniškem klicu (`reduceRegion`, do 48 časovnih oken, merilo `30–60 m`), kar skrajša večletne in večdesetletne časovne vrste v `AI pomočniku` in `Časovnih vrstah` s 4–5 minut na **< 10–30 sekund**.
+
+### Izboljšano (`Changed / Improved`)
+- **Hitri rezervni STAC izračun časovnih vrst (`extract_time_series`):** ob nedosegljivem GEE se vzorčenje samodejno omeji na največ `24` enakomerno razporejenih posnetkov, COG piramide se berejo v grobi ločljivosti (`60–150 m`), vzporednost pa je povečana na `max_workers=6`.
+- **Pregledna `Združena karta (vse točke + 3D LoS)` (`_build_mp_combined_map`):** odstranjene so prekrivajoče se krožeče pike satelitov na združeni večtočkovni karti, tako da so jasno vidna oštevilčena stojišča (`T1..Tn`), toplotna karta odprtega neba (`SVF`) z drsnikom prosojnosti, 3D tahimetrične vizure (`LoS`) in puščice predlaganih ekscentrov (animirani sateliti ostanejo izključno na `Posamezna točka` in `Animirani Skyplot`).
+- **Izris poligona/pravokotnika na tablici in ohranjanje pogleda:** dodan namig za orodje pravokotnika (⬜), zanesljivo zajemanje geometrije iz `last_active_drawing` in `all_drawings[-1]` v `mp_drawn_polygon` s takojšnjo zeleno oznako `✅ Območje izmere zajeto`, ter samodejno ohranjanje središča/povečave po obstoječih točkah pri preklopu načinov.
+- **Jasna oznaka ocene GNSS stojišča (`0–100`) in zgoščeno opozorilo za LiDAR:** izbirnik točk zdaj jasno pojasni pomen ocene v oklepaju (`ocena GNSS stojišča 0–100`), obvestilo ob nedosegljivem LiDAR pa je skrajšano v eno vrstico.
+
+### Popravljeno (`Fixed`)
+- **Preprečena ponastavitev pogleda `Posamezna točka` nazaj na `Združena karta`:** radio gumb v zavihku 1 zdaj uporablja stabilen ključ `mp_tab1_view_mode` s statičnimi oznakami brez dinamičnega imena točke, zato preklop med `T7` in `T4` vedno ostane na `Posamezna točka`.
+
+### Prizadeti moduli (`Modules`)
+- `gee_engine.py`, `casovne_vrste.py`, `stac_loader.py`, `app.py`, `CHANGELOG.md`
+
+---
+
 ## [2026-12-12] — Odprava zakasnitve in konflikta klik/poligon v `Več točk`, sočasna animacija satelitov in priporočila odprtega neba na združeni karti
 
 ### Dodano (`Added`)

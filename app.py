@@ -10251,14 +10251,14 @@ def _render_cartography_fragment(
             _render_aoi_leaflet_preview()
 
 
-def _build_mp_combined_animated_map(
+def _build_mp_combined_map(
     mp_res: dict[str, Any],
     *,
     sel_pid: str | None = None,
     open_sky_opacity_pct: int = 45,
     lang: str = "sl",
 ) -> folium.Map:
-    """Build combined Multi-Point Leaflet map with 3D LoS, open-sky recommendations, and simultaneous 24h satellite animation."""
+    """Build clean, decluttered combined Multi-Point Leaflet planning map (stations, SVF heatmap, 3D LoS & eccentric shift arrows)."""
     from gnss_plan import format_dop_display
 
     m_res = folium.Map(
@@ -10309,7 +10309,7 @@ def _build_mp_combined_animated_map(
             name="🟠 Zaznane spremembe (novogradnje / poseki)" if lang == "sl" else "🟠 Detected Changes (new buildings / felling)",
         ).add_to(m_res)
 
-    # 3D Tachymetry Line-of-Sight sightlines
+    # 3D Tachymetry Line-of-Sight sightlines (solid green = clear, dashed red = blocked)
     los_fg = folium.FeatureGroup(
         name="🔭 Tahimetrična vidnost (Line-of-Sight)" if lang == "sl" else "🔭 Tachymetry Visibility (Line-of-Sight)",
         show=True,
@@ -10338,7 +10338,7 @@ def _build_mp_combined_animated_map(
         ).add_to(los_fg)
     los_fg.add_to(m_res)
 
-    # Per-station Open-Sky Offset Recommendations + Network Best Base/Eccentric
+    # Per-station Open-Sky Eccentric Shift Arrows (ONLY for stations with SVF < 75%) + Golden Star Network Base
     rec_fg = folium.FeatureGroup(
         name="🎯 Priporočene odprte lokacije (ekscentri)" if lang == "sl" else "🎯 Recommended Open-Sky Offsets",
         show=True,
@@ -10350,10 +10350,10 @@ def _build_mp_combined_animated_map(
             folium.PolyLine(
                 locations=[[float(s["lat"]), float(s["lon"])], [float(bo["lat"]), float(bo["lon"])]],
                 color="#06B6D4",
-                weight=2.2,
-                opacity=0.88,
+                weight=2.4,
+                opacity=0.92,
                 dash_array="5 5",
-                interactive=False,
+                tooltip=f"{s['id']} ──▶ ★ Predlog za {s['id']} ({bo['dist_m']:.0f} m, Az {bo['az_deg']:.0f}°)",
             ).add_to(rec_fg)
             rec_tip = (
                 f"★ Predlog za {s['id']} · premik {bo['dist_m']:.0f} m (Az {bo['az_deg']:.0f}°) · SVF {s['svf_pct']:.0f}% → {bo['svf_pct']:.0f}%"
@@ -10384,16 +10384,15 @@ def _build_mp_combined_animated_map(
             tooltip=nb_tip,
             icon=folium.DivIcon(
                 html=(
-                    '<div style="background:#0284C7;color:#fff;font-weight:800;font-size:10.5px;'
-                    'border:2px solid #fff;border-radius:12px;padding:2px 7px;white-space:nowrap;'
-                    'box-shadow:0 2px 8px rgba(2,132,199,0.5);">⭐ Baza</div>'
+                    '<div style="background:#D97706;color:#fff;font-weight:800;font-size:10.5px;'
+                    'border:2px solid #FEF3C7;border-radius:12px;padding:2px 7px;white-space:nowrap;'
+                    'box-shadow:0 2px 8px rgba(217,119,6,0.5);">⭐ Baza</div>'
                 )
             ),
         ).add_to(rec_fg)
     rec_fg.add_to(m_res)
 
-    # Numbered color-coded station markers + subtle sky-projection reference rings
-    proj_ring_m = 65.0
+    # Clean numbered station badges color-coded by GNSS site score (0–100)
     for s in ranked_sts:
         sc = int(s["score"])
         bg_c = "#16A34A" if sc >= 80 else ("#D97706" if sc >= 55 else "#DC2626")
@@ -10401,26 +10400,17 @@ def _build_mp_combined_animated_map(
         ring_css = "border:3px solid #0EA5E9;transform:scale(1.12);" if is_sel_s else "border:2.5px solid #fff;"
         pdop_txt = format_dop_display(s.get("mean_pdop_24h"), lang=lang)
         pop_html = (
-            f"<div style='font-family:sans-serif;font-size:12px;min-width:190px;'>"
-            f"<b>#{s['rank']} {html.escape(str(s['id']))}</b> — Ocena <b>{sc}/100</b><br>"
+            f"<div style='font-family:sans-serif;font-size:12px;min-width:200px;'>"
+            f"<b>#{s['rank']} {html.escape(str(s['id']))}</b> — "
+            f"{'Ocena stojišča' if lang == 'sl' else 'GNSS Site Score'}: <b>{sc}/100</b><br>"
             f"SVF: <b>{s['svf_pct']:.1f}%</b> · PDOP (24h): <b>{html.escape(pdop_txt)}</b><br>"
             f"H = {s['h_ground_m']:.1f} m (h<sub>inst</sub> = {s['h_inst_m']:.2f} m)<br>"
             f"<i>{html.escape(str(s['method_sl' if lang == 'sl' else 'method_en']))}</i></div>"
         )
-        folium.Circle(
-            location=[float(s["lat"]), float(s["lon"])],
-            radius=proj_ring_m,
-            color="#FFFFFF",
-            weight=1.0,
-            opacity=0.55,
-            fill=False,
-            dash_array="4 4",
-            interactive=False,
-        ).add_to(m_res)
         folium.Marker(
             location=[float(s["lat"]), float(s["lon"])],
             popup=folium.Popup(pop_html, max_width=260),
-            tooltip=f"{s['id']} · Ocena {sc}/100 · SVF {s['svf_pct']:.0f}% · PDOP {pdop_txt}",
+            tooltip=f"{s['id']} · Ocena stojišča {sc}/100 · SVF {s['svf_pct']:.0f}% · PDOP {pdop_txt}",
             icon=folium.DivIcon(
                 html=(
                     f'<div style="background:{bg_c};color:#fff;font-weight:800;font-size:11px;'
@@ -10432,193 +10422,6 @@ def _build_mp_combined_animated_map(
         ).add_to(m_res)
 
     folium.LayerControl(position="topright", collapsed=True).add_to(m_res)
-
-    # Pure client-side simultaneous multi-point 24h satellite projection animation (Play/Pause + scrubber + speed)
-    per_pt_map = mp_res.get("per_point_results") or {}
-    const_code_map = {"GPS": "G", "GLONASS": "R", "Galileo": "E", "BeiDou": "C"}
-    const_color_map = {
-        "G": GNSS_CONST_COLORS.get("GPS", "#2563EB"),
-        "R": GNSS_CONST_COLORS.get("GLONASS", "#DC2626"),
-        "E": GNSS_CONST_COLORS.get("Galileo", "#D97706"),
-        "C": GNSS_CONST_COLORS.get("BeiDou", "#059669"),
-    }
-    const_name_map = {"G": "GPS", "R": "GLONASS", "E": "Galileo", "C": "BeiDou"}
-
-    # Use 30-min stride (48 frames) to keep multi-point HTML payload crisp & instant in browser
-    first_pr = next((v for v in per_pt_map.values() if isinstance(v, dict) and v.get("epoch_sat_states")), None)
-    if isinstance(first_pr, dict):
-        tl_ref = first_pr.get("timeline_df")
-        n_ep_total = len(first_pr.get("epoch_sat_states") or [])
-        t_lbls_ref = (
-            [str(x) for x in tl_ref["time_str"].tolist()]
-            if isinstance(tl_ref, pd.DataFrame) and "time_str" in tl_ref.columns
-            else [f"{(i * 15) // 60:02d}:{(i * 15) % 60:02d}" for i in range(n_ep_total)]
-        )
-        ep_indices = list(range(0, n_ep_total, 2)) if n_ep_total > 48 else list(range(n_ep_total))
-        tz_lbl_m = str(mp_res.get("tz_name") or first_pr.get("tz_name") or "UTC")
-        tz_short_m = "CET/CEST" if "Ljubljana" in tz_lbl_m else tz_lbl_m
-
-        m_per_deg_lat = 111_320.0
-        mp_frames: list[dict[str, Any]] = []
-        for e_i in ep_indices:
-            sat_pts_ep: list[list[Any]] = []
-            hud_parts: list[str] = []
-            for s in ranked_sts:
-                sid = str(s["id"])
-                pr = per_pt_map.get(sid)
-                if not isinstance(pr, dict):
-                    continue
-                ep_all = pr.get("epoch_sat_states") or []
-                if e_i >= len(ep_all):
-                    continue
-                s_lat0 = float(s["lat"])
-                s_lon0 = float(s["lon"])
-                m_per_deg_lon = max(10_000.0, 111_320.0 * float(np.cos(np.radians(s_lat0))))
-                v_cnt = 0
-                for sat in ep_all[e_i]:
-                    el_d = float(sat["el_deg"])
-                    if el_d < 5.0:
-                        continue
-                    az_d = float(sat["az_deg"])
-                    az_r = float(np.radians(az_d))
-                    r_m = ((90.0 - el_d) / 90.0) * proj_ring_m
-                    slat = round(s_lat0 + (r_m * float(np.cos(az_r))) / m_per_deg_lat, 6)
-                    slon = round(s_lon0 + (r_m * float(np.sin(az_r))) / m_per_deg_lon, 6)
-                    vis_ok = 1 if bool(sat["visible_real"]) else 0
-                    if vis_ok:
-                        v_cnt += 1
-                    cc = const_code_map.get(str(sat.get("constellation", "GPS")), "G")
-                    sat_pts_ep.append([slat, slon, f"{sid}·{sat.get('prn', '')}", cc, int(round(el_d)), vis_ok])
-                hud_parts.append(f"{sid}: {v_cnt}")
-            t_lbl = t_lbls_ref[e_i] if e_i < len(t_lbls_ref) else f"{(e_i * 15) // 60:02d}:{(e_i * 15) % 60:02d}"
-            mp_frames.append({"t": t_lbl, "h": " · ".join(hud_parts), "s": sat_pts_ep})
-
-        if mp_frames:
-            map_js_var = m_res.get_name()
-            cfg_json = json.dumps(
-                {
-                    "idx": min(len(mp_frames) - 1, len(mp_frames) // 2),
-                    "tz": tz_short_m,
-                    "colors": const_color_map,
-                    "names": const_name_map,
-                    "playLbl": "▶ Predvajaj" if lang == "sl" else "▶ Play",
-                    "pauseLbl": "⏸ Pavza" if lang == "sl" else "⏸ Pause",
-                    "blockedLbl": " · Oviran" if lang == "sl" else " · Blocked",
-                    "frames": mp_frames,
-                },
-                separators=(",", ":"),
-            )
-            anim_html = f"""
-<style>
-.mp-anim-bar {{
-  background: rgba(255, 255, 255, 0.94);
-  backdrop-filter: blur(8px);
-  border: 1px solid #CBD5E1;
-  border-radius: 10px;
-  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.14);
-  padding: 6px 10px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  color: #0F172A;
-  min-width: 320px;
-  max-width: calc(100vw - 32px);
-  flex-wrap: wrap;
-}}
-.mp-anim-btn {{
-  background: #E0F2FE; color: #0369A1; border: 1px solid #7DD3FC;
-  border-radius: 7px; padding: 4px 10px; font-size: 12px; font-weight: 700; cursor: pointer;
-}}
-.mp-anim-btn.playing {{ background: #FEF3C7; color: #92400E; border-color: #FCD34D; }}
-.mp-anim-sel {{
-  border: 1px solid #CBD5E1; border-radius: 6px; padding: 2px 5px; font-size: 11.5px; background: #fff; color: #0F172A;
-}}
-.mp-anim-slider {{ flex: 1 1 110px; min-width: 90px; accent-color: #0284C7; cursor: pointer; margin: 0; }}
-.mp-anim-badge {{
-  font-size: 11.5px; font-weight: 700; color: #0F172A; background: #F1F5F9;
-  border: 1px solid #CBD5E1; border-radius: 7px; padding: 3px 8px; white-space: nowrap;
-  font-variant-numeric: tabular-nums;
-}}
-</style>
-<script>
-(function() {{
-  var cfg = {cfg_json};
-  function initMpAnim() {{
-    var mapObj = window["{map_js_var}"];
-    if (!mapObj || typeof L === "undefined") {{
-      setTimeout(initMpAnim, 120);
-      return;
-    }}
-    var satLayer = L.layerGroup().addTo(mapObj);
-    var curIdx = cfg.idx || 0;
-    var timerId = null;
-    var speedMs = 550;
-
-    var ctrl = L.control({{ position: "bottomleft" }});
-    ctrl.onAdd = function() {{
-      var div = L.DomUtil.create("div", "mp-anim-bar");
-      div.innerHTML =
-        '<button type="button" class="mp-anim-btn" id="mp-play-btn">' + cfg.playLbl + '</button>' +
-        '<select class="mp-anim-sel" id="mp-spd-sel"><option value="700">1×</option><option value="360">2×</option><option value="180">4×</option></select>' +
-        '<input type="range" class="mp-anim-slider" id="mp-slider" min="0" max="' + (cfg.frames.length - 1) + '" value="' + curIdx + '">' +
-        '<span class="mp-anim-badge" id="mp-time-badge"></span>' +
-        '<span class="mp-anim-badge" id="mp-hud-badge"></span>';
-      L.DomEvent.disableClickPropagation(div);
-      L.DomEvent.disableScrollPropagation(div);
-      return div;
-    }};
-    ctrl.addTo(mapObj);
-
-    var playBtn = document.getElementById("mp-play-btn");
-    var spdSel = document.getElementById("mp-spd-sel");
-    var slider = document.getElementById("mp-slider");
-    var tBadge = document.getElementById("mp-time-badge");
-    var hBadge = document.getElementById("mp-hud-badge");
-
-    function renderFrame(i) {{
-      curIdx = ((i % cfg.frames.length) + cfg.frames.length) % cfg.frames.length;
-      var fr = cfg.frames[curIdx];
-      satLayer.clearLayers();
-      for (var k = 0; k < fr.s.length; k++) {{
-        var p = fr.s[k];
-        var vis = p[5] === 1;
-        var col = vis ? (cfg.colors[p[3]] || "#16A34A") : "#94A3B8";
-        var mk = L.circleMarker([p[0], p[1]], {{
-          radius: vis ? 4.5 : 3.2,
-          color: vis ? "#FFFFFF" : "#DC2626",
-          weight: vis ? 1.2 : 1.0,
-          fillColor: col,
-          fillOpacity: vis ? 0.95 : 0.40
-        }});
-        mk.bindTooltip(p[2] + " (" + (cfg.names[p[3]] || p[3]) + ") · El " + p[4] + "°" + (vis ? "" : cfg.blockedLbl));
-        mk.addTo(satLayer);
-      }}
-      if (slider) slider.value = curIdx;
-      if (tBadge) tBadge.textContent = "⏱ " + fr.t + " (" + cfg.tz + ")";
-      if (hBadge) hBadge.textContent = "🛰️ " + fr.h;
-    }}
-
-    function stopPlay() {{
-      if (timerId !== null) {{ clearInterval(timerId); timerId = null; }}
-      if (playBtn) {{ playBtn.textContent = cfg.playLbl; playBtn.classList.remove("playing"); }}
-    }}
-    function startPlay() {{
-      stopPlay();
-      if (playBtn) {{ playBtn.textContent = cfg.pauseLbl; playBtn.classList.add("playing"); }}
-      timerId = setInterval(function() {{ renderFrame(curIdx + 1); }}, speedMs);
-    }}
-    if (playBtn) playBtn.addEventListener("click", function() {{ if (timerId !== null) stopPlay(); else startPlay(); }});
-    if (spdSel) spdSel.addEventListener("change", function() {{ speedMs = parseInt(this.value, 10) || 550; if (timerId !== null) startPlay(); }});
-    if (slider) slider.addEventListener("input", function() {{ stopPlay(); renderFrame(parseInt(this.value, 10) || 0); }});
-    renderFrame(curIdx);
-  }}
-  initMpAnim();
-}})();
-</script>
-"""
-            m_res.get_root().html.add_child(folium.Element(anim_html))
-
     return m_res
 
 
@@ -10711,21 +10514,34 @@ def _render_ws_gnss_multipoint_mode(
         key="ws5_mp_interact_mode",
     )
 
-    if "mp_map_center" not in st.session_state or not isinstance(st.session_state["mp_map_center"], (list, tuple)):
-        c_lat_init = float(np.mean([p["lat"] for p in pts])) if pts else float(g_lat_cur)
-        c_lon_init = float(np.mean([p["lon"] for p in pts])) if pts else float(g_lon_cur)
-        st.session_state["mp_map_center"] = [c_lat_init, c_lon_init]
+    # Preserve viewport center/zoom across mode switches using existing stations bbox (never resets back out!)
+    if pts:
+        lats_p = [float(p["lat"]) for p in pts]
+        lons_p = [float(p["lon"]) for p in pts]
+        st.session_state["mp_map_center"] = [float(np.mean(lats_p)), float(np.mean(lons_p))]
+        span_deg = max(max(lats_p) - min(lats_p), max(lons_p) - min(lons_p))
+        if span_deg > 0.015:
+            st.session_state["mp_map_zoom"] = 14
+        elif span_deg > 0.006:
+            st.session_state["mp_map_zoom"] = 15
+        elif span_deg > 0.0018:
+            st.session_state["mp_map_zoom"] = 16
+        else:
+            st.session_state["mp_map_zoom"] = 17
+    elif "mp_map_center" not in st.session_state or not isinstance(st.session_state["mp_map_center"], (list, tuple)):
+        st.session_state["mp_map_center"] = [float(g_lat_cur), float(g_lon_cur)]
+        st.session_state["mp_map_zoom"] = 16
     if "mp_map_zoom" not in st.session_state:
         st.session_state["mp_map_zoom"] = 16
 
-    drawn_poly_saved = st.session_state.get("ws5_mp_drawn_poly")
+    drawn_poly_saved = st.session_state.get("mp_drawn_polygon") or st.session_state.get("ws5_mp_drawn_poly")
 
     mp_fg = folium.FeatureGroup(name="Kandidatke" if lang == "sl" else "Candidate Stations")
     if isinstance(drawn_poly_saved, dict):
         folium.GeoJson(
             data={"type": "Feature", "geometry": drawn_poly_saved, "properties": {}},
             name="Območje izmere" if lang == "sl" else "Survey Area",
-            style_function=lambda _f: {"color": "#0F766E", "weight": 2.2, "dashArray": "6 4", "fillOpacity": 0.12},
+            style_function=lambda _f: {"color": "#0F766E", "weight": 2.2, "dashArray": "6 4", "fillOpacity": 0.14},
         ).add_to(mp_fg)
 
     for p in pts:
@@ -10773,6 +10589,11 @@ def _render_ws_gnss_multipoint_mode(
                         st.session_state["ws5_mp_points"] = pts
                         st.rerun()
     else:
+        st.caption(
+            "💡 Namig za tablico: za najhitrejši izris območja uporabite ikono pravokotnika (⬜) na levi strani zemljevida."
+            if lang == "sl"
+            else "💡 Tablet tip: use the rectangle tool (⬜) on the left of the map for the fastest area capture."
+        )
         m_mp_draw = _build_mp_draw_base_map(lang=lang)
         with st.container(border=True):
             mp_draw_ret = st_folium(
@@ -10785,24 +10606,34 @@ def _render_ws_gnss_multipoint_mode(
                 returned_objects=["all_drawings", "last_active_drawing"],
                 key="gnss_mp_draw_map",
             )
-        # Handle polygon drawn on map (completely ignores last_clicked -> zero stray points!)
+        # Robustly extract drawn rectangle/polygon from BOTH last_active_drawing AND all_drawings[-1]
         if isinstance(mp_draw_ret, dict):
-            active_d = mp_draw_ret.get("last_active_drawing")
-            if not isinstance(active_d, dict):
-                all_d = mp_draw_ret.get("all_drawings")
-                if isinstance(all_d, list) and all_d and isinstance(all_d[-1], dict):
-                    active_d = all_d[-1]
-            if isinstance(active_d, dict):
-                geom_d = active_d.get("geometry")
+            cand_drawings: list[Any] = []
+            if isinstance(mp_draw_ret.get("last_active_drawing"), dict):
+                cand_drawings.append(mp_draw_ret["last_active_drawing"])
+            all_d = mp_draw_ret.get("all_drawings")
+            if isinstance(all_d, list) and all_d:
+                cand_drawings.append(all_d[-1])
+            for raw_d in cand_drawings:
+                if not isinstance(raw_d, dict):
+                    continue
+                geom_d = raw_d.get("geometry") if "geometry" in raw_d else raw_d
                 if isinstance(geom_d, dict) and geom_d.get("type") in ("Polygon", "MultiPolygon"):
                     draw_sig = json.dumps(geom_d, sort_keys=True)
                     if draw_sig != st.session_state.get("_mp_last_draw_sig"):
                         st.session_state["_mp_last_draw_sig"] = draw_sig
+                        st.session_state["mp_drawn_polygon"] = geom_d
                         st.session_state["ws5_mp_drawn_poly"] = geom_d
                         drawn_poly_saved = geom_d
+                    break
 
         # Polygon candidate grid generator controls (visible ONLY in polygon mode)
         if isinstance(drawn_poly_saved, dict):
+            st.success(
+                '✅ Območje izmere zajeto — kliknite **"Generiraj mrežo kandidatk v območju"**.'
+                if lang == "sl"
+                else '✅ Survey area captured — click **"Generate candidate grid in area"**.'
+            )
             pg1, pg2 = st.columns([1.4, 2.0], vertical_alignment="bottom")
             with pg1:
                 n_grid_pts = st.slider(
@@ -10824,12 +10655,6 @@ def _render_ws_gnss_multipoint_mode(
                     if gen_pts:
                         st.session_state["ws5_mp_points"] = gen_pts
                         st.rerun()
-        else:
-            st.caption(
-                "✏️ Uporabite orodje za poligon ali pravokotnik levo zgoraj na zemljevidu, da narišete območje izmere."
-                if lang == "sl"
-                else "✏️ Use the polygon or rectangle tool at the top-left of the map to draw a survey area."
-            )
 
     # Editable coordinate table + optional bulk paste expander
     with st.expander(
@@ -10995,11 +10820,12 @@ def _render_ws_gnss_multipoint_mode(
                 if lang == "sl"
                 else 'ℹ️ Station list has changed — click **"Analyze Multi-Point GNSS Network..."** to refresh results.'
             )
-        # Model & LiDAR status badge
+        # Model & LiDAR status badge (compact 1-line note if LiDAR unavailable)
         if mp_res.get("lidar_status") in ("ok", "partial") and mp_res.get("lidar_tiles_loaded"):
             st.success(f"🏔️ GURS/ARSO LiDAR (2 m nDSM) aktiven — listi: {', '.join(mp_res['lidar_tiles_loaded'])}")
         elif mp_res.get("lidar_status") == "failed" and mp_res.get("lidar_diagnostic"):
-            st.warning(f"🏔️ {mp_res['lidar_diagnostic']}")
+            _short_diag = str(mp_res["lidar_diagnostic"]).splitlines()[0][:140]
+            st.caption(f"⚠️ LiDAR nedostopen ({_short_diag}) — uporabljen rezervni 3D model.")
         st.caption(f"🛰️ {mp_res.get('model_source_sl', '')} | CRS: `{mp_res.get('target_epsg', 'EPSG:3794')}`")
 
         # Network Connectivity & Backsight Banner
@@ -11040,7 +10866,7 @@ def _render_ws_gnss_multipoint_mode(
                     "Višina [m]" if lang == "sl" else "Elev [m]": s["h_ground_m"],
                     "Odprto nebo SVF [%]" if lang == "sl" else "Open-Sky SVF [%]": s["svf_pct"],
                     "PDOP": format_dop_display(s.get("mean_pdop_24h"), lang=lang),
-                    "Ocena [0–100]" if lang == "sl" else "Score [0–100]": s["score"],
+                    "Ocena stojišča [0–100]" if lang == "sl" else "GNSS Site Score [0–100]": s["score"],
                     "Priporočena metoda" if lang == "sl" else "Recommended method": s["method_sl" if lang == "sl" else "method_en"],
                 }
             )
@@ -11104,7 +10930,9 @@ def _render_ws_gnss_multipoint_mode(
                 else "#### 📍 Detailed Per-Point GNSS Analysis"
             )
             sel_pid = st.radio(
-                "Izberite točko za podrobno analizo" if lang == "sl" else "Select station for detailed analysis",
+                "Izberite točko za podrobno analizo (v oklepaju: ocena GNSS stojišča 0–100)"
+                if lang == "sl"
+                else "Select station for detailed analysis (in parentheses: GNSS site score 0–100)",
                 options=station_ids,
                 format_func=lambda sid: f"{sid} ({score_by_id.get(sid, 0)}/100)",
                 horizontal=True,
@@ -11127,12 +10955,15 @@ def _render_ws_gnss_multipoint_mode(
             ]
         )
 
-        # --- TAB 1: Combined Animated Multi-Point + LoS Map OR Individual Station Open-Sky Map ---
+        # --- TAB 1: Decluttered Combined Multi-Point + LoS Map OR Individual Animated Station Map ---
         with mp_tab_map:
+            # Stable static labels (NO dynamic {sel_pid} inside radio options!) so switching stations NEVER resets to 'combined'
+            if "mp_tab1_view_mode" not in st.session_state:
+                st.session_state["mp_tab1_view_mode"] = "combined"
             map_view_opts = ["combined", "single"] if isinstance(sel_pt_res, dict) else ["combined"]
             map_view_lbls = {
                 "combined": "🗺️ Združena karta (vse točke + 3D LoS)" if lang == "sl" else "🗺️ Combined Map (all points + 3D LoS)",
-                "single": f"📍 Posamezna točka ({sel_pid})" if lang == "sl" else f"📍 Single Station ({sel_pid})",
+                "single": "📍 Posamezna točka (z animacijo satelitov)" if lang == "sl" else "📍 Single Station (with satellite animation)",
             }
             mp_map_mode = st.radio(
                 "Prikaz karte" if lang == "sl" else "Map view",
@@ -11140,7 +10971,7 @@ def _render_ws_gnss_multipoint_mode(
                 format_func=lambda k: map_view_lbls[k],
                 horizontal=True,
                 label_visibility="collapsed",
-                key="ws5_mp_map_view_mode",
+                key="mp_tab1_view_mode",
             )
 
             if mp_map_mode == "combined" or not isinstance(sel_pt_res, dict):
@@ -11156,12 +10987,12 @@ def _render_ws_gnss_multipoint_mode(
                     )
                 with op_c2:
                     st.caption(
-                        "🔵 GPS · 🔴 GLONASS · 🟡 Galileo · 🟢 BeiDou · ★ predlog odprte točke · ⭐ optimalna skupna baza · podlage v meniju zgoraj desno."
+                        "🟢 Vidna 3D LoS vizura · 🔴 Zakrita vizura · ★ predlog odprte točke · ⭐ optimalna skupna baza · podlage zgoraj desno."
                         if lang == "sl"
-                        else "🔵 GPS · 🔴 GLONASS · 🟡 Galileo · 🟢 BeiDou · ★ open-sky offset · ⭐ best network base · basemaps in top-right menu."
+                        else "🟢 Clear 3D LoS · 🔴 Blocked LoS · ★ open-sky offset · ⭐ best network base · basemaps top-right."
                     )
 
-                m_comb = _build_mp_combined_animated_map(
+                m_comb = _build_mp_combined_map(
                     mp_res,
                     sel_pid=sel_pid,
                     open_sky_opacity_pct=int(mp_os_opacity),

@@ -265,9 +265,14 @@ def _configure_odc_rio() -> None:
         if _ODC_RIO_CONFIGURED:
             return
         gdal_env_opts: dict[str, object] = {
-            "GDAL_HTTP_MAX_RETRY": "5",
-            "GDAL_HTTP_RETRY_DELAY": "2",
+            "GDAL_HTTP_MAX_RETRY": "2",
+            "GDAL_HTTP_RETRY_DELAY": "1",
+            "GDAL_HTTP_TIMEOUT": "15",
+            "GDAL_HTTP_CONNECTTIMEOUT": "8",
+            "GDAL_DISABLE_READDIR_ON_OPEN": "EMPTY_DIR",
             "GDAL_HTTP_MERGE_CONSECUTIVE_RANGES": "YES",
+            "GDAL_HTTP_MULTIRANGE": "YES",
+            "VSI_CACHE": "TRUE",
             "GDAL_CACHEMAX": 256,
         }
         ca_bundle = (
