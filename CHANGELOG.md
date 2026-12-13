@@ -26,6 +26,22 @@ Kronološki pregled razvoja geodetske spletne platforme **GeoSat Plan**, urejen 
 
 ---
 
+## [2026-12-13] — Večfotografsko 360° sestavljanje obzorja in samodejno povprečenje EXIF GPS koordinat (`sky_photo.py`, `app.py`)
+
+### Dodano (`Added`)
+- **Samodejno povprečenje EXIF GPS iz več fotografij (`average_exif_locations` v `sky_photo.py`):** prebere EXIF GPS `(lat, lon, altitude_m)` in azimut kompasa iz vseh naloženih fotografij, izloči grobe osamelce (`> 50 m` od mediane) ter izračuna povprečeno lego stojišča (`mean_lat`, `mean_lon`) in vodoravni raztros (`±X,X m`).
+- **Sestavljanje 360° panorame iz prekrivajočih telefonskih fotografij (`stitch_multi_sky_photos` v `sky_photo.py`):**
+  - Zmanjša fotografije na delovno širino `≤ 480 px` (`< 30 MB` RAM, `< 1,5 s`), izračuna normalizirane profile navpičnih robov in svetlosti ter poravna prekrivajoče fotografije s kombinacijo EXIF kompasa in fine korelacije (`±12°`) ali zaporedne korelacije prekrivanja (`10–65 %`), z varnim rezervnim načinom enakomerne 360° razporeditve.
+  - Mehko zlije prekrivajoče pasove (linearno peresnato prelivanje) na `1440 × 360` zgornjo polkroglo, zapolni zenitno kapo, projicira v ekvivalentni polarni Skyplot (`640 × 640`) ter izvede vsevremensko 360° segmentacijo neba in ovir.
+- **Večdatotečno nalaganje v Delovnem okolju 4 (`app.py`):**
+  - `accept_multiple_files=True` za nalaganje ene 360°/telefonske fotografije (nespremenjeno delovanje) ali več prekrivajočih fotografij okrog obzorja.
+  - Samodejni prenos povprečene EXIF GPS lokacije na GNSS stojišče s pasico (`N/M fotografij, raztros ±X,X m`), prikaz širokega 360° panoramskega predogleda zaznanih ovir + polarnega Skyplota in brezhibna povezava v oba načina (`Samo fotografija` in `Združeno`).
+
+### Prizadeti moduli (`Modules`)
+- `sky_photo.py`, `app.py`, `README.md`, `CHANGELOG.md`
+
+---
+
 ## [2026-12-13] — Popravki `sky_photo.py`, točna meja Slovenije za GURS LiDAR, čistejši prikaz za telefon / `Samo fotografija` in razlaga metrik
 
 ### Dodano (`Added`)

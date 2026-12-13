@@ -11771,6 +11771,23 @@ def _run_sky_photo_segmentation_cached(
     return res
 
 
+@st.cache_data(show_spinner=False, max_entries=4)
+def _run_multi_sky_photo_stitch_cached(
+    photo_bytes_tuple: tuple[bytes, ...],
+    sensitivity: float = 0.0,
+    north_offset_deg: float = 0.0,
+) -> dict[str, Any]:
+    """Cached multi-photo 360° overlap stitching & sky/obstacle segmentation."""
+    from sky_photo import stitch_multi_sky_photos
+
+    return stitch_multi_sky_photos(
+        list(photo_bytes_tuple),
+        sensitivity=float(sensitivity),
+        north_offset_deg=float(north_offset_deg),
+        out_size=640,
+    )
+
+
 @st.fragment
 def _render_gnss_open_sky_map_fragment(gnss_res: dict[str, Any], lang: str, key_prefix: str = "ws5") -> None:
     """Fragment za satelitsko karto odprtega neba (Esri + S2 RGB / DEM / WorldCover / NDVI + Open-Sky + projekcija satelitov)."""
@@ -22151,15 +22168,29 @@ def main() -> None:
                 else "📷 360° / field sky photo (automatic obstacle mask)",
                 expanded=False,
             ):
-                _sky_photo_file = st.file_uploader(
-                    "Naložite 360° fotografijo neba (ribje oko / 2:1 panorama) ali navadno terensko fotografijo (.jpg, .png, .webp, .heic)"
+                _sky_photo_files = st.file_uploader(
+                    "Naložite 360° fotografijo, eno fotografijo ali več prekrivajočih fotografij okrog in okrog (JPG, PNG, WEBP, HEIC)"
                     if lang == "sl"
-                    else "Upload a 360° sky photo (upward fisheye / 2:1 panorama) or regular field photo (.jpg, .png, .webp, .heic)",
+                    else "Upload a 360° photo, a single photo, or multiple overlapping photos around the horizon (JPG, PNG, WEBP, HEIC)",
                     type=["jpg", "jpeg", "png", "webp", "heic", "heif"],
-                    accept_multiple_files=False,
+                    accept_multiple_files=True,
                     key="ws5_sky_photo_upload",
                 )
-                if _sky_photo_file is not None:
+                _am_labels = {
+                    "fused": (
+                        "🛰️ Združeno: Fotografija + satelitski 3D model (OSM/Meta/LiDAR/DEM)"
+                        if lang == "sl"
+                        else "🛰️ Fused: Photo + 3D Satellite/LiDAR Model"
+                    ),
+                    "photo_only": (
+                        "📷 Samo fotografija (hitro — tirnice satelitov neposredno na fotografiji)"
+                        if lang == "sl"
+                        else "📷 Photo Only (fast — satellite tracks directly on photo)"
+                    ),
+                }
+
+                if _sky_photo_files and len(_sky_photo_files) == 1:
+                    _sky_photo_file = _sky_photo_files[0]
                     _sp_bytes = bytes(_sky_photo_file.getvalue())
                     _sp_sig = (str(_sky_photo_file.name), int(len(_sp_bytes)))
                     _sp_exif = extract_photo_exif(_sp_bytes)
@@ -22215,18 +22246,6 @@ def main() -> None:
                         "fisheye_upward": "360° ribje oko (leča navzgor)" if lang == "sl" else "360° upward fisheye",
                         "equirectangular_360": "360° panorama (2:1)" if lang == "sl" else "360° panorama (2:1)",
                         "standard_phone": "Navadna fotografija (telefon)" if lang == "sl" else "Standard phone photo",
-                    }
-                    _am_labels = {
-                        "fused": (
-                            "🛰️ Združeno: Fotografija + satelitski 3D model (OSM/Meta/LiDAR/DEM)"
-                            if lang == "sl"
-                            else "🛰️ Fused: Photo + 3D Satellite/LiDAR Model"
-                        ),
-                        "photo_only": (
-                            "📷 Samo fotografija (hitro — tirnice satelitov neposredno na fotografiji)"
-                            if lang == "sl"
-                            else "📷 Photo Only (fast — satellite tracks directly on photo)"
-                        ),
                     }
                     _pc1, _pc2 = st.columns([1.0, 1.4])
                     with _pc1:
@@ -22322,8 +22341,7 @@ def main() -> None:
                                         f'• <b>Azimut pogleda:</b> {_az_view:.0f}° (±34° sektor)'
                                         f'</div>'
                                         f'<div style="font-size:11.5px;color:#64748B;margin-top:8px;padding-top:8px;border-top:1px dashed #CBD5E1;">'
-                                        f'ℹ️ Polni 360° polarni Skyplot zahteva 360° fotografijo neba (ribje oko / 2:1 panorama); '
-                                        f'pri enojni fotografiji se maska uporabi za opazovani azimutni sektor.'
+                                        f'ℹ️ Polni 360° polarni Skyplot zahteva 360° fotografijo ali več prekrivajočih fotografij okrog obzorja.'
                                         f'</div></div>'
                                         if lang == "sl"
                                         else f'<div style="background:#F8FAFC;border:1px solid #E2E8F0;border-radius:12px;padding:12px 14px;">'
@@ -22334,8 +22352,7 @@ def main() -> None:
                                         f'• <b>View azimuth:</b> {_az_view:.0f}° (±34° sector)'
                                         f'</div>'
                                         f'<div style="font-size:11.5px;color:#64748B;margin-top:8px;padding-top:8px;border-top:1px dashed #CBD5E1;">'
-                                        f'ℹ️ A full 360° polar Skyplot requires a 360° sky photo (upward fisheye / 2:1 panorama); '
-                                        f'a single phone photo masks its observed azimuth sector.'
+                                        f'ℹ️ A full 360° polar Skyplot requires a 360° sky photo or multiple overlapping photos around the horizon.'
                                         f'</div></div>'
                                     ),
                                     unsafe_allow_html=True,
@@ -22380,6 +22397,137 @@ def main() -> None:
                             f"Napaka pri analizi fotografije neba: {_sp_exc}"
                             if lang == "sl"
                             else f"Sky photo analysis error: {_sp_exc}"
+                        )
+                        _photo_sky_res_run = None
+
+                elif _sky_photo_files and len(_sky_photo_files) >= 2:
+                    from sky_photo import average_exif_locations
+
+                    _mp_bytes_tuple = tuple(bytes(f.getvalue()) for f in _sky_photo_files)
+                    _mp_sig = tuple((str(f.name), int(len(b))) for f, b in zip(_sky_photo_files, _mp_bytes_tuple))
+                    _gps_avg = average_exif_locations(_mp_bytes_tuple)
+
+                    # Auto-apply averaged EXIF GPS ONCE per upload set (manual tweaks afterwards remain intact!)
+                    if st.session_state.get("_ws5_sky_photo_applied_sig") != _mp_sig:
+                        st.session_state["_ws5_sky_photo_applied_sig"] = _mp_sig
+                        if _gps_avg.get("has_gps") and _gps_avg.get("mean_lat") is not None and _gps_avg.get("mean_lon") is not None:
+                            _avg_lat = float(_gps_avg["mean_lat"])
+                            _avg_lon = float(_gps_avg["mean_lon"])
+                            if math.isfinite(_avg_lat) and math.isfinite(_avg_lon):
+                                st.session_state["gnss_sta_lat"] = _avg_lat
+                                st.session_state["gnss_sta_lon"] = _avg_lon
+                                st.session_state["gnss_location_name"] = f"EXIF avg ({_avg_lat:.5f}°, {_avg_lon:.5f}°)"
+                                st.rerun()
+
+                    if _gps_avg.get("has_gps") and _gps_avg.get("mean_lat") is not None:
+                        _g_cnt = int(_gps_avg["gps_count"])
+                        _g_tot = int(_gps_avg["total_photos"])
+                        _g_std = float(_gps_avg.get("gps_std_m", 0.0))
+                        st.success(
+                            f"📍 Lokacija povprečena iz EXIF GPS ({_g_cnt}/{_g_tot} fotografij, raztros ±{_g_std:.1f} m) — "
+                            "po potrebi jo lahko ročno popravite zgoraj."
+                            if lang == "sl"
+                            else f"📍 Location averaged from EXIF GPS ({_g_cnt}/{_g_tot} photos, scatter ±{_g_std:.1f} m) — "
+                            "you can fine-tune it manually above."
+                        )
+                    else:
+                        st.info(
+                            "ℹ️ Naložene fotografije nimajo EXIF GPS — uporabljena je aktivna točka z zemljevida zgoraj."
+                            if lang == "sl"
+                            else "ℹ️ Uploaded photos have no EXIF GPS — using the active map point above."
+                        )
+
+                    _photo_analysis_mode_run = st.radio(
+                        "Način analize s fotografijo" if lang == "sl" else "Photo analysis mode",
+                        options=["fused", "photo_only"],
+                        format_func=lambda k: _am_labels[k],
+                        index=0,
+                        horizontal=True,
+                        key="ws5_sky_photo_analysis_mode",
+                    )
+
+                    _mt1, _mt2 = st.columns(2)
+                    with _mt1:
+                        _sp_sens = st.slider(
+                            "Občutljivost zaznave ovir" if lang == "sl" else "Obstacle sensitivity",
+                            min_value=-1.0,
+                            max_value=1.0,
+                            value=0.0,
+                            step=0.1,
+                            key="ws5_sky_photo_sensitivity",
+                        )
+                    with _mt2:
+                        _sp_north = st.slider(
+                            "Poravnava severa [°]" if lang == "sl" else "North alignment [°]",
+                            min_value=0,
+                            max_value=359,
+                            value=int(st.session_state.get("ws5_sky_photo_north_deg", 0)),
+                            step=1,
+                            key="ws5_sky_photo_north_deg",
+                        )
+
+                    try:
+                        _photo_sky_res_run = _run_multi_sky_photo_stitch_cached(
+                            photo_bytes_tuple=_mp_bytes_tuple,
+                            sensitivity=float(_sp_sens),
+                            north_offset_deg=float(_sp_north),
+                        )
+                        _hor_m = np.asarray(_photo_sky_res_run.get("horizon_deg"), dtype=np.float64)
+                        _mean_el_m = float(np.mean(_hor_m)) if _hor_m.size else 0.0
+                        _align_lbl = str(
+                            _photo_sky_res_run.get("alignment_label_sl" if lang == "sl" else "alignment_label_en")
+                            or _photo_sky_res_run.get("alignment_method")
+                            or ""
+                        )
+
+                        if _photo_sky_res_run.get("stitched_panorama_overlay_jpeg"):
+                            st.image(
+                                _photo_sky_res_run["stitched_panorama_overlay_jpeg"],
+                                caption=(
+                                    "Sestavljeni 360° panoramski predogled zaznanih ovir (0°–360° · rdeča = ovire, zelena = nebo, rumena = horizont)"
+                                    if lang == "sl"
+                                    else "Stitched 360° panorama obstacle verification (0°–360° · red = obstacles, green = sky, yellow = horizon)"
+                                ),
+                                width="stretch",
+                            )
+                        _mp_l, _mp_r = st.columns([1.0, 1.15], gap="medium", vertical_alignment="center")
+                        with _mp_l:
+                            st.image(
+                                _photo_sky_res_run["polar_jpeg_bytes"],
+                                caption=(
+                                    "Polarni Skyplot predogled (sestavljen 360° obroč)"
+                                    if lang == "sl"
+                                    else "Polar Skyplot preview (stitched 360° ring)"
+                                ),
+                                width="stretch",
+                            )
+                        with _mp_r:
+                            _mk1, _mk2 = st.columns(2)
+                            _mk1.metric(
+                                "Št. fotografij" if lang == "sl" else "Photos stitched",
+                                f"{int(_photo_sky_res_run.get('photo_count', len(_sky_photo_files)))}",
+                            )
+                            _mk2.metric(
+                                "SVF foto [%]" if lang == "sl" else "Photo SVF [%]",
+                                f"{float(_photo_sky_res_run.get('svf_pct', 0.0)):.1f} %",
+                            )
+                            _mk3, _mk4 = st.columns(2)
+                            _mk3.metric(
+                                "Povprečna višina ovir" if lang == "sl" else "Mean obstacle elevation",
+                                f"{_mean_el_m:.1f}°",
+                            )
+                            _mk4.metric(
+                                "Pokritost" if lang == "sl" else "Coverage",
+                                "360°",
+                            )
+                            st.caption(
+                                f"🧭 **{'Način poravnave' if lang == 'sl' else 'Alignment method'}:** {_align_lbl}"
+                            )
+                    except Exception as _mp_exc:
+                        st.warning(
+                            f"Napaka pri sestavljanju 360° panorame iz fotografij: {_mp_exc}"
+                            if lang == "sl"
+                            else f"Multi-photo 360° stitching error: {_mp_exc}"
                         )
                         _photo_sky_res_run = None
 
