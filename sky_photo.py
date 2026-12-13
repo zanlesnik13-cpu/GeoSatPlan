@@ -39,13 +39,33 @@ PHOTO_MODES: tuple[str, ...] = ("auto", "fisheye_upward", "equirectangular_360",
 # ---------------------------------------------------------------------------
 # 1. Safe Image Loading & Automatic Photo Mode Detection
 # ---------------------------------------------------------------------------
+def _safe_finite_float(val: Any, default: float = 0.0) -> float:
+    """Convert any value to a finite float, falling back to ``default`` on NaN/Inf/error."""
+    try:
+        v = float(val)
+        return v if math.isfinite(v) else float(default)
+    except Exception:
+        return float(default)
+
+
+def _safe_int(val: Any, default: int = 0) -> int:
+    """Convert any numeric value to an int safely without ever raising on NaN/Inf."""
+    try:
+        v = float(val)
+        if not math.isfinite(v):
+            return int(default)
+        return int(round(v))
+    except Exception:
+        return int(default)
+
+
 def _extract_exif_and_xmp(img: Image.Image, raw_bytes: bytes) -> dict[str, Any]:
     """Extract lightweight EXIF compass heading and XMP GPano projection hints."""
     meta: dict[str, Any] = {
         "is_equirectangular": False,
         "heading_deg": None,
-        "width_orig": int(img.width),
-        "height_orig": int(img.height),
+        "width_orig": _safe_int(getattr(img, "width", 0), 0),
+        "height_orig": _safe_int(getattr(img, "height", 0), 0),
     }
 
     # Check raw XMP header bytes for GPano:ProjectionType="equirectangular"
@@ -65,7 +85,9 @@ def _extract_exif_and_xmp(img: Image.Image, raw_bytes: bytes) -> dict[str, Any]:
                     raw_dir = gps_ifd.get(17)
                     if raw_dir is not None:
                         try:
-                            meta["heading_deg"] = round(float(raw_dir) % 360.0, 1)
+                            hdg_f = float(raw_dir)
+                            if math.isfinite(hdg_f):
+                                meta["heading_deg"] = round(hdg_f % 360.0, 1)
                         except Exception:
                             pass
             # Check ImageDescription / Software for 360 camera hints
@@ -153,8 +175,8 @@ def _bilinear_sample_rgb(
     if not np.any(valid_mask):
         return out
 
-    vx = np.clip(src_x[valid_mask], 0.0, float(w - 1))
-    vy = np.clip(src_y[valid_mask], 0.0, float(h - 1))
+    vx = np.clip(np.nan_to_num(src_x[valid_mask], nan=0.0, posinf=0.0, neginf=0.0), 0.0, float(w - 1))
+    vy = np.clip(np.nan_to_num(src_y[valid_mask], nan=0.0, posinf=0.0, neginf=0.0), 0.0, float(h - 1))
 
     x0 = np.floor(vx).astype(np.int32)
     y0 = np.floor(vy).astype(np.int32)
@@ -524,13 +546,16 @@ def _segment_core_4cue(
     if np.count_nonzero(sky_proto_mask) < 15:
         sky_proto_mask = smooth_seeds
 
-    L_sky = float(np.median(L[sky_proto_mask]))
-    a_sky = float(np.median(a[sky_proto_mask]))
-    b_sky = float(np.median(b[sky_proto_mask]))
+    if not np.any(sky_proto_mask):
+        return np.zeros(valid_mask.shape, dtype=bool), np.zeros(valid_mask.shape, dtype=np.float32)
 
-    sL = max(12.0, float(np.std(L[sky_proto_mask])) * 2.2)
-    sa = max(7.0, float(np.std(a[sky_proto_mask])) * 2.2)
-    sb = max(9.0, float(np.std(b[sky_proto_mask])) * 2.2)
+    L_sky = _safe_finite_float(np.median(L[sky_proto_mask]), 70.0)
+    a_sky = _safe_finite_float(np.median(a[sky_proto_mask]), 0.0)
+    b_sky = _safe_finite_float(np.median(b[sky_proto_mask]), -5.0)
+
+    sL = max(12.0, _safe_finite_float(np.std(L[sky_proto_mask]), 8.0) * 2.2)
+    sa = max(7.0, _safe_finite_float(np.std(a[sky_proto_mask]), 5.0) * 2.2)
+    sb = max(9.0, _safe_finite_float(np.std(b[sky_proto_mask]), 6.0) * 2.2)
 
     # Cue A: CIE Lab color distance to adaptive sky prototype
     dE = np.sqrt(((L - L_sky) / sL) ** 2 + ((a - a_sky) / sa) ** 2 + ((b - b_sky) / sb) ** 2)
@@ -547,17 +572,22 @@ def _segment_core_4cue(
     cue_smooth = np.exp(-0.5 * tex * tex).astype(np.float32)
 
     # Cue C: Luminance & Backlit Obstacle Separation (Otsu + relative drop from zenith brightness)
-    L_otsu = _otsu_threshold(L[valid_mask])
+    L_otsu = _otsu_threshold(L[valid_mask]) if np.any(valid_mask) else 50.0
     L_cut = min(L_sky - 14.0, max(L_otsu * 0.90, L_sky - 28.0))
     cue_lum = (1.0 / (1.0 + np.exp(-(L - L_cut) / 7.5))).astype(np.float32)
 
-    sky_score = (0.50 * cue_color + 0.25 * cue_smooth + 0.25 * cue_lum).astype(np.float32)
+    sky_score = np.nan_to_num(
+        (0.50 * cue_color + 0.25 * cue_smooth + 0.25 * cue_lum).astype(np.float32),
+        nan=0.0,
+        posinf=1.0,
+        neginf=0.0,
+    )
     # Strongly suppress clearly dark backlit silhouettes (trees/poles/buildings against bright sky)
     dark_silhouette = (L < (L_sky - 26.0)) & (L < 58.0)
     sky_score = np.where(dark_silhouette, sky_score * 0.25, sky_score)
     sky_score = np.where(valid_mask, sky_score, 0.0)
 
-    sens = max(-1.0, min(1.0, float(sensitivity)))
+    sens = max(-1.0, min(1.0, _safe_finite_float(sensitivity, 0.0)))
     thr = float(np.clip(0.52 + 0.22 * sens, 0.18, 0.84))
     raw_sky = valid_mask & (sky_score >= thr)
 
@@ -581,6 +611,30 @@ def _segment_core_4cue(
     final_sky = _morph_clean(final_sky) & valid_mask
 
     return final_sky, sky_score
+
+
+def _clean_phone_sky_mask(sky_mask: np.ndarray) -> np.ndarray:
+    """Remove disconnected small road/asphalt sky speckles below the main sky body on standard phone photos."""
+    h, w = sky_mask.shape
+    if not np.any(sky_mask):
+        return sky_mask
+    top_seeds = np.zeros_like(sky_mask, dtype=bool)
+    top_seeds[: max(4, int(round(0.30 * h))), :] = True
+    top_seeds &= sky_mask
+    if not np.any(top_seeds):
+        top_seeds = sky_mask.copy()
+        top_seeds[int(round(0.55 * h)) :, :] = False
+    main_sky = _connected_to_seeds(sky_mask, top_seeds) if np.any(top_seeds) else np.zeros_like(sky_mask, dtype=bool)
+    # Keep only substantial verified sky openings (>= 0.4% of frame area) strictly in the upper 55%
+    upper_half = np.zeros_like(sky_mask, dtype=bool)
+    upper_half[: int(round(0.55 * h)), :] = True
+    extra = sky_mask & (~main_sky) & upper_half
+    if np.count_nonzero(extra) >= max(32, int(round(0.004 * h * w))):
+        extra_clean = _binary_dilate3(_binary_erode3(extra)) & extra
+        cleaned = main_sky | extra_clean
+    else:
+        cleaned = main_sky
+    return _morph_clean(cleaned)
 
 
 def render_obstacle_overlay(
@@ -609,7 +663,7 @@ def render_obstacle_overlay(
     edge_2px = _binary_dilate3(edge) & valid_mask
     out[edge_2px] = np.array([250.0, 204.0, 21.0], dtype=np.float32)
 
-    out_u8 = np.clip(np.rint(out), 0.0, 255.0).astype(np.uint8)
+    out_u8 = np.clip(np.rint(np.nan_to_num(out, nan=0.0, posinf=255.0, neginf=0.0)), 0.0, 255.0).astype(np.uint8)
     buf = io.BytesIO()
     Image.fromarray(out_u8, mode="RGB").save(buf, format="JPEG", quality=88)
     return out_u8, buf.getvalue()
@@ -634,20 +688,29 @@ def segment_sky_and_obstacles(
     if eff_mode not in PHOTO_MODES or eff_mode == "auto":
         eff_mode = detect_photo_mode(img_rgb, exif=exif)
 
+    safe_north = _safe_finite_float(north_offset_deg, 0.0) % 360.0
+    safe_sens = _safe_finite_float(sensitivity, 0.0)
+    safe_out = max(128, _safe_int(out_size, 640))
+
     if heading_deg is None and isinstance(exif, dict) and exif.get("heading_deg") is not None:
-        heading_deg = float(exif["heading_deg"])
+        raw_h = _safe_finite_float(exif["heading_deg"], float("nan"))
+        if math.isfinite(raw_h):
+            heading_deg = raw_h
+    elif heading_deg is not None:
+        raw_h = _safe_finite_float(heading_deg, float("nan"))
+        heading_deg = raw_h if math.isfinite(raw_h) else None
 
     if eff_mode in ("fisheye_upward", "equirectangular_360"):
         polar_rgb, valid_circle, proj_meta = reproject_to_polar_skyplot(
             img_rgb,
             eff_mode,
-            north_offset_deg=float(north_offset_deg),
-            out_size=int(out_size),
+            north_offset_deg=safe_north,
+            out_size=safe_out,
             mirror_east_west=bool(mirror_east_west),
         )
         n = int(polar_rgb.shape[0])
         half = (n - 1) * 0.5
-        r_max = float(proj_meta["r_max"])
+        r_max = _safe_finite_float(proj_meta.get("r_max"), (n - 2) * 0.5)
         yy, xx = np.mgrid[0:n, 0:n].astype(np.float32)
         r = np.hypot(xx - half, yy - half)
         el_map = np.clip(90.0 * (1.0 - r / max(r_max, 1.0)), 0.0, 90.0)
@@ -658,17 +721,21 @@ def segment_sky_and_obstacles(
 
         # Check if zenith cone is heavily dark (overhanging tree directly overhead) -> widen seed to el >= 45°
         L_chk, _, _ = _rgb_to_lab(polar_rgb)
-        if float(np.median(L_chk[zenith_seed])) < float(np.percentile(L_chk[valid_circle & (el_map >= 45.0)], 75)) - 15.0:
-            zenith_seed = valid_circle & (el_map >= 45.0)
+        mid_cone = valid_circle & (el_map >= 45.0)
+        if np.any(zenith_seed) and np.any(mid_cone):
+            if _safe_finite_float(np.median(L_chk[zenith_seed]), 50.0) < _safe_finite_float(np.percentile(L_chk[mid_cone], 75), 50.0) - 15.0:
+                zenith_seed = mid_cone
 
         polar_sky_mask, sky_score = _segment_core_4cue(
             polar_rgb,
             valid_circle,
             zenith_seed,
             horizon_rim,
-            sensitivity=sensitivity,
+            sensitivity=safe_sens,
         )
         polar_sky_mask, svf_pct, horizon_deg = _enforce_radial_horizon_occlusion(polar_sky_mask, r_max=r_max)
+        svf_pct = round(float(np.clip(_safe_finite_float(svf_pct, 0.0), 0.0, 100.0)), 1)
+        horizon_deg = np.nan_to_num(horizon_deg, nan=0.0, posinf=90.0, neginf=0.0)
         observed_sector_mask = np.ones(360, dtype=bool)
         overlay_rgb, overlay_jpeg = render_obstacle_overlay(polar_rgb, polar_sky_mask, valid_circle)
 
@@ -706,16 +773,18 @@ def segment_sky_and_obstacles(
         valid_rect,
         top_seed,
         bottom_rim,
-        sensitivity=sensitivity,
+        sensitivity=safe_sens,
     )
-    photo_open_pct = round(100.0 * float(np.mean(rect_sky_mask)), 1)
+    # Remove disconnected road/asphalt speckles so the yellow horizon line traces ONLY the real sky-obstacle border
+    rect_sky_mask = _clean_phone_sky_mask(rect_sky_mask)
+    photo_open_pct = round(100.0 * _safe_finite_float(np.mean(rect_sky_mask), 0.0), 1)
     overlay_rgb, overlay_jpeg = render_obstacle_overlay(img_rgb, rect_sky_mask, valid_rect)
 
     # Extract column-by-column obstacle top elevation & map onto azimuth sector [heading - hfov/2, heading + hfov/2]
-    eff_hdg = float(heading_deg if heading_deg is not None else 0.0) % 360.0
-    hfov = max(20.0, min(140.0, float(hfov_deg)))
-    vfov = max(15.0, min(110.0, float(vfov_deg)))
-    pitch = float(pitch_deg)
+    eff_hdg = _safe_finite_float(heading_deg if heading_deg is not None else safe_north, 0.0) % 360.0
+    hfov = max(20.0, min(140.0, _safe_finite_float(hfov_deg, 68.0)))
+    vfov = max(15.0, min(110.0, _safe_finite_float(vfov_deg, 52.0)))
+    pitch = _safe_finite_float(pitch_deg, 15.0)
 
     # Elevation of each row y (0 = top = pitch + vfov/2, h_p-1 = bottom = pitch - vfov/2)
     row_el = pitch + (0.5 - np.arange(h_p, dtype=np.float64) / max(1.0, float(h_p - 1))) * vfov
@@ -732,23 +801,28 @@ def segment_sky_and_obstacles(
             lowest_sky_y = int(sky_rows[-1])
             col_horizon_el[cx] = float(np.clip(row_el[lowest_sky_y], 0.0, 90.0))
 
-    col_az = (eff_hdg + ((np.arange(w_p, dtype=np.float64) / max(1.0, float(w_p - 1))) - 0.5) * hfov) % 360.0
+    col_az = np.nan_to_num(
+        (eff_hdg + ((np.arange(w_p, dtype=np.float64) / max(1.0, float(w_p - 1))) - 0.5) * hfov) % 360.0,
+        nan=0.0,
+        posinf=0.0,
+        neginf=0.0,
+    )
     horizon_deg = np.zeros(360, dtype=np.float64)
     observed_sector_mask = np.zeros(360, dtype=bool)
     az_bins: list[list[float]] = [[] for _ in range(360)]
     for cx in range(w_p):
-        a_bin = int(round(col_az[cx])) % 360
-        az_bins[a_bin].append(float(col_horizon_el[cx]))
+        a_bin = _safe_int(col_az[cx], 0) % 360
+        az_bins[a_bin].append(_safe_finite_float(col_horizon_el[cx], 0.0))
     for a_i in range(360):
         if az_bins[a_i]:
-            horizon_deg[a_i] = round(float(np.median(az_bins[a_i])), 1)
+            horizon_deg[a_i] = round(_safe_finite_float(np.median(az_bins[a_i]), 0.0), 1)
             observed_sector_mask[a_i] = True
 
     # Project phone photo wedge onto polar skyplot for visual Skyplot overlay
     polar_rgb, polar_valid, proj_meta = reproject_to_polar_skyplot(
         img_rgb,
         "standard_phone",
-        out_size=int(out_size),
+        out_size=safe_out,
         heading_deg=eff_hdg,
         hfov_deg=hfov,
         vfov_deg=vfov,
@@ -760,7 +834,7 @@ def segment_sky_and_obstacles(
     # Sector SVF based on observed azimuths
     obs_els = horizon_deg[observed_sector_mask]
     sector_svf = (
-        round(100.0 * float(np.mean(np.cos(np.radians(np.clip(obs_els, 0.0, 90.0))) ** 2)), 1)
+        round(100.0 * _safe_finite_float(np.mean(np.cos(np.radians(np.clip(obs_els, 0.0, 90.0))) ** 2), 0.0), 1)
         if obs_els.size
         else photo_open_pct
     )

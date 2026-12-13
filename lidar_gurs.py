@@ -77,11 +77,98 @@ def _load_arso_block_map() -> dict[str, str]:
     return mapping
 
 
+# ~50-vertex (lon, lat) polygon tracing Slovenia's actual international border so points in
+# Austria (Klagenfurt, Villach, Graz), Italy (Trieste, Gorizia), Croatia (Zagreb), and Hungary
+# immediately skip GURS/ARSO/evode LiDAR with zero network delay or warning.
+_SLOVENIA_BORDER_POLY: tuple[tuple[float, float], ...] = (
+    # Tripoint IT-AT-SI (Peč / Tromeja) -> east along Karavanke & Koroška (AT-SI)
+    (13.714, 46.523),
+    (13.860, 46.505),
+    (14.020, 46.465),
+    (14.170, 46.435),
+    (14.320, 46.440),
+    (14.520, 46.415),
+    (14.680, 46.435),
+    (14.800, 46.515),
+    (14.950, 46.630),
+    (15.100, 46.645),
+    (15.320, 46.655),
+    (15.520, 46.670),
+    (15.720, 46.705),
+    (15.960, 46.695),
+    (16.030, 46.815),
+    (16.120, 46.878),  # Goričko / Kuzma / Šalovci north tip
+    (16.280, 46.860),
+    # HU-SI border -> Prekmurje east tip (Lendava)
+    (16.370, 46.760),
+    (16.450, 46.620),
+    (16.610, 46.475),  # Benica / Mura east tip
+    # HR-SI border -> Prlekija, Haloze, Obsotelje, Posavje, Gorjanci, Bela krajina, Kolpa
+    (16.410, 46.480),
+    (16.220, 46.425),
+    (16.050, 46.340),
+    (15.860, 46.235),
+    (15.690, 46.155),
+    (15.710, 45.980),
+    (15.650, 45.845),
+    (15.460, 45.775),
+    (15.340, 45.675),
+    (15.320, 45.555),
+    (15.180, 45.445),  # Bela krajina / Vinica south tip
+    (14.920, 45.465),
+    (14.680, 45.515),
+    (14.480, 45.555),
+    (14.220, 45.465),
+    (13.920, 45.445),
+    (13.680, 45.465),
+    (13.550, 45.510),  # Sečovlje / Piran bay
+    (13.535, 45.545),  # Piran cape
+    (13.705, 45.595),  # Ankaran / Debeli rtič
+    # IT-SI border -> Kras, Nova Gorica (east of Gorizia), Brda, Posočje, Kanin, Mangart
+    (13.860, 45.605),
+    (13.880, 45.705),
+    (13.730, 45.785),
+    (13.650, 45.885),
+    (13.648, 45.955),  # Nova Gorica (keeps Gorizia IT at 13.622 outside)
+    (13.505, 45.995),  # Goriška Brda
+    (13.580, 46.120),
+    (13.450, 46.245),  # Breginjski kot / Robič
+    (13.420, 46.335),  # Kanin
+    (13.620, 46.445),  # Predel / Mangart
+)
+
+
+def is_inside_slovenia(lat_deg: float, lon_deg: float) -> bool:
+    """Fast pure-Python ray-casting check against Slovenia's ~50-vertex international border polygon."""
+    try:
+        lat_f = float(lat_deg)
+        lon_f = float(lon_deg)
+        if not (math.isfinite(lat_f) and math.isfinite(lon_f)):
+            return False
+    except Exception:
+        return False
+    # Fast bbox reject
+    if not (45.42 <= lat_f <= 46.89 and 13.38 <= lon_f <= 16.62):
+        return False
+    inside = False
+    n = len(_SLOVENIA_BORDER_POLY)
+    j = n - 1
+    for i in range(n):
+        xi, yi = _SLOVENIA_BORDER_POLY[i]
+        xj, yj = _SLOVENIA_BORDER_POLY[j]
+        if ((yi > lat_f) != (yj > lat_f)) and (
+            lon_f < (xj - xi) * (lat_f - yi) / ((yj - yi) + 1e-12) + xi
+        ):
+            inside = not inside
+        j = i
+    return inside
+
+
 def get_gurs_lidar_tile_info(lat_deg: float, lon_deg: float, radius_m: float = 350.0) -> dict[str, Any]:
     """Compute official Slovenian D96/TM (EPSG:3794) 1x1 km GURS LiDAR sheet code & ARSO block for ``(lat, lon)``."""
     lat_f = float(lat_deg)
     lon_f = float(lon_deg)
-    in_slo = (45.40 <= lat_f <= 46.90) and (13.35 <= lon_f <= 16.65)
+    in_slo = is_inside_slovenia(lat_f, lon_f)
     e_m, n_m = transform_coords(lon_f, lat_f, EPSG_WGS84, EPSG_D96TM)
     e_km = int(math.floor(e_m / 1000.0))
     n_km = int(math.floor(n_m / 1000.0))

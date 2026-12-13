@@ -26,6 +26,25 @@ Kronološki pregled razvoja geodetske spletne platforme **GeoSat Plan**, urejen 
 
 ---
 
+## [2026-12-13] — Popravki `sky_photo.py`, točna meja Slovenije za GURS LiDAR, čistejši prikaz za telefon / `Samo fotografija` in razlaga metrik
+
+### Dodano (`Added`)
+- **Natančen 50-točkovni mejni poligon Slovenije (`is_inside_slovenia` v `lidar_gurs.py`):** nadomešča grobi pravokotnik; točke v Avstriji (Celovec `46.63, 14.37`, Beljak, Gradec), Italiji (Trst, Gorica), na Hrvaškem (Zagreb) in Madžarskem takoj preskočijo GURS/ARSO/evode LiDAR brez omrežnih klicev ali opozoril in neposredno uporabijo globalni model (`OSM + Meta/WRI 1 m + WorldCover + DEM`).
+- **Razlaga metrik primerjave (`app.py`):** pod kazalniki `Primerjava: Terenska fotografija vs. 3D satelitski/LiDAR model` dodana jedrnata razlaga za `SVF fotografija / 3D model`, `Razlika SVF`, `MAE [°]` in `RMSE [°]` (`< 5°` odlično, `5°–12°` dobro, `> 15°` večja lokalna ovira ali zamik severa).
+
+### Izboljšano (`Changed / Improved`)
+- **Čist predogled za enojno telefonsko fotografijo (`app.py`):** za `standard_phone` se ne prikazuje več pretežno črn polarni izsek na desni, temveč pregledna kartica (`Odprto nebo v kadru`, `Povprečna višina ovir`, `Azimut pogleda` in opomba za 360° Skyplot).
+- **Čist način `Samo fotografija` (`photo_only`) v zavihku 1 (`app.py`):** zavihek 1 (`📷 Maska ovir in pregled fotografije`) ne prikazuje več satelitskega Leaflet zemljevida z orbitami satelitov, temveč samo masko ovir iz fotografije, polarni predogled (za 360°) in ključne GNSS kazalnike z usmeritvijo na zavihek `🧭 Animirani Skyplot`.
+
+### Popravljeno (`Fixed`)
+- **Odpravljena napaka `cannot convert float NaN to integer` (`sky_photo.py`, `app.py`):** vse pretvorbe `float -> int`, EXIF azimut (`GPSImgDirection`), prazne maske in ekstremne fotografije (0 % neba, 100 % belega neba, `NaN` EXIF) so varovane s `_safe_finite_float`, `_safe_int` in `np.nan_to_num`.
+- **Odpravljene rumene pikice na cesti/tleh (`_clean_phone_sky_mask` v `sky_photo.py`):** odstranjeni nepovezani otočki neba v spodnji polovici telefonskih fotografij, tako da rumena kontura sledi izključno dejanski meji med nebom in ovirami.
+
+### Prizadeti moduli (`Modules`)
+- `sky_photo.py`, `lidar_gurs.py`, `app.py`, `CHANGELOG.md`
+
+---
+
 ## [2026-12-13] — Popravki večtočkovnega GNSS planiranja (`Več točk`): enotna ocena stojišča, stabilen zemljevid brez lažnih točk, 1-klik območje za tablico in pregledna baza
 
 ### Dodano (`Added`)

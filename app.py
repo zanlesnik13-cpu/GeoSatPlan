@@ -11791,36 +11791,62 @@ def _render_gnss_open_sky_map_fragment(gnss_res: dict[str, Any], lang: str, key_
     ).strip()
 
     if photo_mode_run == "photo_only":
+        g_sum_po = gnss_res.get("summary") or {}
+        _po_svf = float(gnss_res.get("photo_sky_svf_pct") or g_sum_po.get("svf_pct") or 0.0)
+        _po_vis = float(g_sum_po.get("avg_vis_real") or 0.0)
+        _po_pdop = g_sum_po.get("mean_pdop_real")
+        _po_pdop_txt = format_dop_display(_po_pdop, lang=lang)
+        _po_is360 = bool(gnss_res.get("photo_sky_is_360", False))
+
         st.info(
-            "📷 **Način »Samo fotografija«:** 3D satelitski/LiDAR model je preskočen za hiter izračun — "
-            "vidnost satelitov in DOP temeljita neposredno na zaznani maski ovir iz naložene fotografije neba."
+            "📷 **Način »Samo fotografija«:** 3D satelitski/LiDAR zemljevid ni uporabljen — "
+            "vidnost satelitov, SVF in DOP so izračunani neposredno iz zaznane maske ovir na fotografiji. "
+            "Za animirane tirnice satelitov neposredno čez fotografijo neba odprite zavihek **🧭 Animirani Skyplot in gibanje satelitov**."
             if lang == "sl"
-            else "📷 **Photo-Only Mode:** 3D satellite/LiDAR downloads skipped for fast computation — "
-            "satellite visibility and DOP are computed directly from the uploaded sky photo obstacle mask."
+            else "📷 **Photo-Only Mode:** 3D satellite/LiDAR map is omitted — "
+            "satellite visibility, SVF, and DOP are computed directly from the sky photo obstacle mask. "
+            "Open the **🧭 Animated Skyplot & Satellite Motion** tab to view live satellite tracks across the sky photo."
         )
-        c_pmap, c_pimg = st.columns([1.25, 1.0], gap="medium")
-        with c_pmap:
-            m_sky = _build_gnss_open_sky_folium_map(
-                gnss_res,
-                chosen_ep_idx=int(default_ep_idx),
-                show_open_sky=False,
-                extra_layer="none",
-                open_sky_opacity_pct=0,
-                lang=lang,
-            )
-            components.html(m_sky.get_root().render(), height=440, scrolling=False)
-        with c_pimg:
-            ov_bytes = gnss_res.get("photo_sky_overlay_jpeg") or gnss_res.get("photo_sky_polar_jpeg")
-            if ov_bytes:
+
+        pk_po1, pk_po2, pk_po3 = st.columns(3)
+        pk_po1.metric("SVF iz fotografije" if lang == "sl" else "Photo SVF", f"{_po_svf:.1f} %")
+        pk_po2.metric("Povpr. vidni sateliti (24h)" if lang == "sl" else "Avg visible sats (24h)", f"{_po_vis:.1f}")
+        pk_po3.metric("Povpr. PDOP (24h)" if lang == "sl" else "Avg PDOP (24h)", _po_pdop_txt)
+
+        ov_bytes = gnss_res.get("photo_sky_overlay_jpeg")
+        pol_bytes = gnss_res.get("photo_sky_polar_jpeg")
+        if _po_is360 and ov_bytes and pol_bytes:
+            c_po1, c_po2 = st.columns(2, gap="medium")
+            with c_po1:
                 st.image(
                     ov_bytes,
                     caption=(
-                        f"Zaznane ovire na fotografiji · SVF foto: {float(gnss_res.get('photo_sky_svf_pct') or 0.0):.1f} %"
+                        f"Verifikacija ovir (rdeča = ovire, zelena = nebo, rumena = horizont) · SVF: {_po_svf:.1f} %"
                         if lang == "sl"
-                        else f"Detected photo obstacles · Photo SVF: {float(gnss_res.get('photo_sky_svf_pct') or 0.0):.1f} %"
+                        else f"Obstacle verification (red = obstacles, green = sky, yellow = horizon) · SVF: {_po_svf:.1f}%"
                     ),
                     width="stretch",
                 )
+            with c_po2:
+                st.image(
+                    pol_bytes,
+                    caption=(
+                        "Polarni predogled Skyplota (zenit 90° v sredini)"
+                        if lang == "sl"
+                        else "Polar Skyplot preview (zenith 90° at center)"
+                    ),
+                    width="stretch",
+                )
+        elif ov_bytes or pol_bytes:
+            st.image(
+                ov_bytes or pol_bytes,
+                caption=(
+                    f"Zaznane ovire na fotografiji · SVF foto: {_po_svf:.1f} %"
+                    if lang == "sl"
+                    else f"Detected photo obstacles · Photo SVF: {_po_svf:.1f}%"
+                ),
+                width="stretch",
+            )
         return
 
     # Compact opacity slider above Leaflet map (all 5 overlays + 3 basemaps toggle natively in LayerControl)
@@ -11923,6 +11949,28 @@ def _render_gnss_open_sky_map_fragment(gnss_res: dict[str, Any], lang: str, key_
         )
         pk4.metric("MAE [°]", f"{float(comp.get('mae_deg', 0.0)):.1f}°")
         pk5.metric("RMSE [°]", f"{float(comp.get('rmse_deg', 0.0)):.1f}°")
+        st.markdown(
+            (
+                '<div style="background:#F8FAFC;border:1px solid #E2E8F0;border-radius:10px;'
+                'padding:9px 12px;margin:4px 0 8px 0;font-size:12px;color:#334155;line-height:1.5;">'
+                '<b>Razlaga metrik:</b> '
+                '<b>SVF fotografija / 3D model</b> — delež odprtega neba (0–100 %) iz fotografije v primerjavi s satelitskim/LiDAR modelom. '
+                '<b>Razlika SVF</b> — negativna vrednost pomeni, da fotografija zazna več lokalnih ovir (bližnja drevesa, napušči, ograje), kot jih zajame 3D model. '
+                '<b>MAE [°]</b> (povprečna absolutna napaka) in <b>RMSE [°]</b> (koren srednje kvadratne napake) — povprečno odstopanje kota horizonta v opazovanem sektorju '
+                '(<code>&lt; 5°</code> odlično ujemanje, <code>5°–12°</code> dobro ujemanje, <code>&gt; 15°</code> večja lokalna ovira ali zamik poravnave severa).'
+                '</div>'
+                if lang == "sl"
+                else '<div style="background:#F8FAFC;border:1px solid #E2E8F0;border-radius:10px;'
+                'padding:9px 12px;margin:4px 0 8px 0;font-size:12px;color:#334155;line-height:1.5;">'
+                '<b>Metrics guide:</b> '
+                '<b>Photo SVF / 3D Model SVF</b> — open-sky fraction (0–100%) from the field photo vs. the 3D satellite/LiDAR model. '
+                '<b>SVF Diff</b> — negative values indicate the photo captures more near-field obstructions (trees, eaves, fences) than the 3D model. '
+                '<b>MAE [°]</b> (mean absolute error) &amp; <b>RMSE [°]</b> (root mean square error) — average horizon angle discrepancy over the observed azimuth sector '
+                '(<code>&lt; 5°</code> excellent match, <code>5°–12°</code> good match, <code>&gt; 15°</code> notable local obstacle or north-alignment offset).'
+                '</div>'
+            ),
+            unsafe_allow_html=True,
+        )
         fig_comp = build_horizon_comparison_figure(comp, lang=lang)
         st.plotly_chart(
             fig_comp,
@@ -22117,19 +22165,29 @@ def main() -> None:
                     _sp_exif = extract_photo_exif(_sp_bytes)
 
                     # Auto-apply EXIF GPS & compass heading ONCE per newly uploaded photo (never overwrites subsequent manual edits!)
+                    _ex_hdg_val: float | None = None
+                    if _sp_exif.get("heading_deg") is not None:
+                        try:
+                            _hf = float(_sp_exif["heading_deg"])
+                            if math.isfinite(_hf):
+                                _ex_hdg_val = _hf
+                        except Exception:
+                            _ex_hdg_val = None
+
                     if st.session_state.get("_ws5_sky_photo_applied_sig") != _sp_sig:
                         st.session_state["_ws5_sky_photo_applied_sig"] = _sp_sig
                         if _sp_exif.get("has_gps") and _sp_exif.get("lat") is not None and _sp_exif.get("lon") is not None:
                             _ex_lat = float(_sp_exif["lat"])
                             _ex_lon = float(_sp_exif["lon"])
-                            st.session_state["gnss_sta_lat"] = _ex_lat
-                            st.session_state["gnss_sta_lon"] = _ex_lon
-                            st.session_state["gnss_location_name"] = f"EXIF ({_ex_lat:.5f}°, {_ex_lon:.5f}°)"
-                            if _sp_exif.get("heading_deg") is not None:
-                                st.session_state["ws5_sky_photo_north_deg"] = int(round(float(_sp_exif["heading_deg"]))) % 360
-                            st.rerun()
-                        elif _sp_exif.get("heading_deg") is not None:
-                            st.session_state["ws5_sky_photo_north_deg"] = int(round(float(_sp_exif["heading_deg"]))) % 360
+                            if math.isfinite(_ex_lat) and math.isfinite(_ex_lon):
+                                st.session_state["gnss_sta_lat"] = _ex_lat
+                                st.session_state["gnss_sta_lon"] = _ex_lon
+                                st.session_state["gnss_location_name"] = f"EXIF ({_ex_lat:.5f}°, {_ex_lon:.5f}°)"
+                                if _ex_hdg_val is not None:
+                                    st.session_state["ws5_sky_photo_north_deg"] = int(round(_ex_hdg_val)) % 360
+                                st.rerun()
+                        elif _ex_hdg_val is not None:
+                            st.session_state["ws5_sky_photo_north_deg"] = int(round(_ex_hdg_val)) % 360
 
                     if _sp_exif.get("has_gps") and _sp_exif.get("lat") is not None and _sp_exif.get("lon") is not None:
                         _ex_e, _ex_n = transform_coords(
@@ -22221,7 +22279,7 @@ def main() -> None:
                         _sp_heading_in = (
                             float(_sp_north)
                             if _sp_mode_sel == "standard_phone"
-                            else (float(_sp_exif["heading_deg"]) if _sp_exif.get("heading_deg") is not None else None)
+                            else _ex_hdg_val
                         )
                         _photo_sky_res_run = _run_sky_photo_segmentation_cached(
                             photo_bytes=_sp_bytes,
@@ -22239,40 +22297,84 @@ def main() -> None:
                         _hor_arr = np.asarray(_hor_raw if _hor_raw is not None else np.zeros(360), dtype=np.float64)
                         _mean_el_obs = float(np.mean(_hor_arr[_obs_arr])) if np.any(_obs_arr) else 0.0
 
-                        _pv_l, _pv_r = st.columns(2, gap="medium")
-                        with _pv_l:
-                            st.image(
-                                _photo_sky_res_run["overlay_jpeg_bytes"],
-                                caption=(
-                                    "Verifikacija ovir (rdeča = ovire, zelena = nebo, rumena = horizont)"
-                                    if lang == "sl"
-                                    else "Obstacle verification (red = obstacles, green = sky, yellow = horizon)"
-                                ),
-                                width="stretch",
+                        if _det_m == "standard_phone":
+                            _pv_l, _pv_r = st.columns([1.35, 1.0], gap="medium", vertical_alignment="center")
+                            with _pv_l:
+                                st.image(
+                                    _photo_sky_res_run["overlay_jpeg_bytes"],
+                                    caption=(
+                                        "Verifikacija ovir (rdeča = ovire, zelena = nebo, rumena = horizont)"
+                                        if lang == "sl"
+                                        else "Obstacle verification (red = obstacles, green = sky, yellow = horizon)"
+                                    ),
+                                    width="stretch",
+                                )
+                            with _pv_r:
+                                _open_frame_pct = float(_photo_sky_res_run.get("photo_open_sky_pct", 0.0))
+                                _az_view = float(_photo_sky_res_run.get("heading_deg", _sp_north))
+                                st.markdown(
+                                    (
+                                        f'<div style="background:#F8FAFC;border:1px solid #E2E8F0;border-radius:12px;padding:12px 14px;">'
+                                        f'<div style="font-size:13px;font-weight:700;color:#0F172A;margin-bottom:8px;">📷 {html.escape(_det_lbl)}</div>'
+                                        f'<div style="font-size:12.5px;color:#334155;line-height:1.65;">'
+                                        f'• <b>Odprto nebo v kadru:</b> {_open_frame_pct:.1f} %<br>'
+                                        f'• <b>Povprečna višina ovir:</b> {_mean_el_obs:.1f}°<br>'
+                                        f'• <b>Azimut pogleda:</b> {_az_view:.0f}° (±34° sektor)'
+                                        f'</div>'
+                                        f'<div style="font-size:11.5px;color:#64748B;margin-top:8px;padding-top:8px;border-top:1px dashed #CBD5E1;">'
+                                        f'ℹ️ Polni 360° polarni Skyplot zahteva 360° fotografijo neba (ribje oko / 2:1 panorama); '
+                                        f'pri enojni fotografiji se maska uporabi za opazovani azimutni sektor.'
+                                        f'</div></div>'
+                                        if lang == "sl"
+                                        else f'<div style="background:#F8FAFC;border:1px solid #E2E8F0;border-radius:12px;padding:12px 14px;">'
+                                        f'<div style="font-size:13px;font-weight:700;color:#0F172A;margin-bottom:8px;">📷 {html.escape(_det_lbl)}</div>'
+                                        f'<div style="font-size:12.5px;color:#334155;line-height:1.65;">'
+                                        f'• <b>Open sky in frame:</b> {_open_frame_pct:.1f}%<br>'
+                                        f'• <b>Mean obstacle elevation:</b> {_mean_el_obs:.1f}°<br>'
+                                        f'• <b>View azimuth:</b> {_az_view:.0f}° (±34° sector)'
+                                        f'</div>'
+                                        f'<div style="font-size:11.5px;color:#64748B;margin-top:8px;padding-top:8px;border-top:1px dashed #CBD5E1;">'
+                                        f'ℹ️ A full 360° polar Skyplot requires a 360° sky photo (upward fisheye / 2:1 panorama); '
+                                        f'a single phone photo masks its observed azimuth sector.'
+                                        f'</div></div>'
+                                    ),
+                                    unsafe_allow_html=True,
+                                )
+                        else:
+                            _pv_l, _pv_r = st.columns(2, gap="medium")
+                            with _pv_l:
+                                st.image(
+                                    _photo_sky_res_run["overlay_jpeg_bytes"],
+                                    caption=(
+                                        "Verifikacija ovir (rdeča = ovire, zelena = nebo, rumena = horizont)"
+                                        if lang == "sl"
+                                        else "Obstacle verification (red = obstacles, green = sky, yellow = horizon)"
+                                    ),
+                                    width="stretch",
+                                )
+                            with _pv_r:
+                                st.image(
+                                    _photo_sky_res_run["polar_jpeg_bytes"],
+                                    caption=(
+                                        "Polarni predogled Skyplota (zenit 90° v sredini)"
+                                        if lang == "sl"
+                                        else "Polar Skyplot preview (zenith 90° at center)"
+                                    ),
+                                    width="stretch",
+                                )
+                            _pk_a, _pk_b, _pk_c = st.columns(3)
+                            _pk_a.metric(
+                                "Zaznano odprto nebo (SVF foto)" if lang == "sl" else "Detected Open Sky (Photo SVF)",
+                                f"{float(_photo_sky_res_run.get('svf_pct', 0.0)):.1f} %",
                             )
-                        with _pv_r:
-                            st.image(
-                                _photo_sky_res_run["polar_jpeg_bytes"],
-                                caption=(
-                                    "Polarni predogled Skyplota (zenit 90° v sredini)"
-                                    if lang == "sl"
-                                    else "Polar Skyplot preview (zenith 90° at center)"
-                                ),
-                                width="stretch",
+                            _pk_b.metric(
+                                "Povprečna višina ovir" if lang == "sl" else "Mean obstacle elevation",
+                                f"{_mean_el_obs:.1f}°",
                             )
-                        _pk_a, _pk_b, _pk_c = st.columns(3)
-                        _pk_a.metric(
-                            "Zaznano odprto nebo (SVF foto)" if lang == "sl" else "Detected Open Sky (Photo SVF)",
-                            f"{float(_photo_sky_res_run.get('svf_pct', 0.0)):.1f} %",
-                        )
-                        _pk_b.metric(
-                            "Povprečna višina ovir" if lang == "sl" else "Mean obstacle elevation",
-                            f"{_mean_el_obs:.1f}°",
-                        )
-                        _pk_c.metric(
-                            "Vrsta" if lang == "sl" else "Detected type",
-                            _det_lbl,
-                        )
+                            _pk_c.metric(
+                                "Vrsta" if lang == "sl" else "Detected type",
+                                _det_lbl,
+                            )
                     except Exception as _sp_exc:
                         st.warning(
                             f"Napaka pri analizi fotografije neba: {_sp_exc}"
@@ -22542,11 +22644,18 @@ def main() -> None:
                 st.session_state["pending_workspace"] = "ws_ai"
                 st.rerun()
 
+        _is_po_tab = bool(has_gnss_sim and str(gnss_res.get("photo_analysis_mode") or "") == "photo_only")
         gnss_tab_map, gnss_tab_sky, gnss_tab_dop, gnss_tab_ephem = st.tabs(
             [
-                "🛰️ Satelitska karta odprtega neba in vidnosti"
-                if lang == "sl"
-                else "🛰️ Satellite Open-Sky & Visibility Map",
+                (
+                    ("📷 Maska ovir in pregled fotografije" if lang == "sl" else "📷 Photo Obstacle Mask & Overview")
+                    if _is_po_tab
+                    else (
+                        "🛰️ Satelitska karta odprtega neba in vidnosti"
+                        if lang == "sl"
+                        else "🛰️ Satellite Open-Sky & Visibility Map"
+                    )
+                ),
                 "🧭 Animirani Skyplot in gibanje satelitov"
                 if lang == "sl"
                 else "🧭 Animated Skyplot & Satellite Motion",
