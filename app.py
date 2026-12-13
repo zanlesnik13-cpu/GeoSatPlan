@@ -10373,12 +10373,18 @@ def _build_mp_combined_map(
                 ),
             ).add_to(rec_fg)
 
+    rec_fg.add_to(m_res)
+
     net_best = mp_res.get("network_best_open_sky")
     if isinstance(net_best, dict) and net_best.get("lat") is not None:
+        base_fg = folium.FeatureGroup(
+            name="Predlog skupne GNSS baze (opcijsko)" if lang == "sl" else "Suggested Common GNSS Base (optional)",
+            show=False,
+        )
         nb_tip = (
-            f"⭐ Optimalna skupna GNSS baza · SVF {net_best['svf_pct']:.0f}% · LoS do {net_best['clear_los_count']}/{net_best['total_stations']} točk"
+            f"⭐ Opcijska skupna bazna postaja · SVF {net_best['svf_pct']:.0f}% · LoS do {net_best['clear_los_count']}/{net_best['total_stations']} točk"
             if lang == "sl"
-            else f"⭐ Optimal Network GNSS Base · SVF {net_best['svf_pct']:.0f}% · LoS to {net_best['clear_los_count']}/{net_best['total_stations']} stations"
+            else f"⭐ Optional Common GNSS Base · SVF {net_best['svf_pct']:.0f}% · LoS to {net_best['clear_los_count']}/{net_best['total_stations']} stations"
         )
         folium.Marker(
             location=[float(net_best["lat"]), float(net_best["lon"])],
@@ -10390,8 +10396,8 @@ def _build_mp_combined_map(
                     'box-shadow:0 2px 8px rgba(217,119,6,0.5);">⭐ Baza</div>'
                 )
             ),
-        ).add_to(rec_fg)
-    rec_fg.add_to(m_res)
+        ).add_to(base_fg)
+        base_fg.add_to(m_res)
 
     # Clean numbered station badges color-coded by GNSS site score (0–100)
     for s in ranked_sts:
@@ -10491,6 +10497,10 @@ def _render_ws_gnss_multipoint_mode(
             st.session_state["ws5_mp_points"] = []
             st.session_state.pop("ws5_mp_result", None)
             st.session_state.pop("ws5_mp_drawn_poly", None)
+            st.session_state.pop("mp_drawn_polygon", None)
+            st.session_state.pop("_mp_last_draw_sig", None)
+            # NOTE: Intentionally DO NOT clear `_mp_consumed_clicks` so st_folium's cached `last_clicked`
+            # from before clearing NEVER gets re-added as a phantom T1 point!
             st.rerun()
     with b_col4:
         mp_crs_mode = st.selectbox(
@@ -10515,25 +10525,14 @@ def _render_ws_gnss_multipoint_mode(
         key="ws5_mp_interact_mode",
     )
 
-    # Preserve viewport center/zoom across mode switches using existing stations bbox (never resets back out!)
-    if pts:
-        lats_p = [float(p["lat"]) for p in pts]
-        lons_p = [float(p["lon"]) for p in pts]
-        st.session_state["mp_map_center"] = [float(np.mean(lats_p)), float(np.mean(lons_p))]
-        span_deg = max(max(lats_p) - min(lats_p), max(lons_p) - min(lons_p))
-        if span_deg > 0.015:
-            st.session_state["mp_map_zoom"] = 14
-        elif span_deg > 0.006:
-            st.session_state["mp_map_zoom"] = 15
-        elif span_deg > 0.0018:
-            st.session_state["mp_map_zoom"] = 16
-        else:
-            st.session_state["mp_map_zoom"] = 17
-    elif "mp_map_center" not in st.session_state or not isinstance(st.session_state["mp_map_center"], (list, tuple)):
+    # Stable viewport: initialize ONCE from the active GNSS location, NEVER jump or zoom out on clicks,
+    # mode switches ("Dodajaj točke" <-> "Nariši območje"), or "Počisti točke"!
+    if "mp_map_center" not in st.session_state or not isinstance(st.session_state["mp_map_center"], (list, tuple)):
         st.session_state["mp_map_center"] = [float(g_lat_cur), float(g_lon_cur)]
-        st.session_state["mp_map_zoom"] = 16
     if "mp_map_zoom" not in st.session_state:
         st.session_state["mp_map_zoom"] = 16
+    if "_mp_consumed_clicks" not in st.session_state or not isinstance(st.session_state["_mp_consumed_clicks"], set):
+        st.session_state["_mp_consumed_clicks"] = set()
 
     drawn_poly_saved = st.session_state.get("mp_drawn_polygon") or st.session_state.get("ws5_mp_drawn_poly")
 
@@ -10572,17 +10571,19 @@ def _render_ws_gnss_multipoint_mode(
                 returned_objects=["last_clicked"],
                 key="gnss_mp_click_map",
             )
-        # Handle map click -> add candidate station (deduplicated + >= 0.8 m spacing guard)
+        # Handle map click -> add candidate station (persistent consumed-click set + >= 1.5 m spacing guard)
         if isinstance(mp_pick_ret, dict) and isinstance(mp_pick_ret.get("last_clicked"), dict):
             clk_lat = mp_pick_ret["last_clicked"].get("lat")
             clk_lon = mp_pick_ret["last_clicked"].get("lng")
             if clk_lat is not None and clk_lon is not None:
                 clk_sig = (round(float(clk_lat), 6), round(float(clk_lon), 6))
-                if clk_sig != st.session_state.get("_mp_last_click_sig"):
-                    st.session_state["_mp_last_click_sig"] = clk_sig
+                consumed_clicks: set[tuple[float, float]] = st.session_state["_mp_consumed_clicks"]
+                if clk_sig not in consumed_clicks:
+                    consumed_clicks.add(clk_sig)
+                    st.session_state["_mp_consumed_clicks"] = consumed_clicks
                     cos_lat = max(0.1, float(np.cos(np.radians(clk_sig[0]))))
                     too_close = any(
-                        math.hypot((clk_sig[0] - float(ep["lat"])) * 111_320.0, (clk_sig[1] - float(ep["lon"])) * 111_320.0 * cos_lat) < 0.8
+                        math.hypot((clk_sig[0] - float(ep["lat"])) * 111_320.0, (clk_sig[1] - float(ep["lon"])) * 111_320.0 * cos_lat) < 1.5
                         for ep in pts
                     )
                     if not too_close:
@@ -10591,9 +10592,9 @@ def _render_ws_gnss_multipoint_mode(
                         st.rerun()
     else:
         st.caption(
-            "💡 Namig za tablico: za najhitrejši izris območja uporabite ikono pravokotnika (⬜) na levi strani zemljevida."
+            "💡 Namig za tablico: narišite pravokotnik (⬜) na levi strani zemljevida ali spodaj z enim klikom ustvarite kvadratno območje."
             if lang == "sl"
-            else "💡 Tablet tip: use the rectangle tool (⬜) on the left of the map for the fastest area capture."
+            else "💡 Tablet tip: draw a rectangle (⬜) on the left of the map or create a square survey area in 1 tap below."
         )
         m_mp_draw = _build_mp_draw_base_map(lang=lang)
         with st.container(border=True):
@@ -10628,14 +10629,55 @@ def _render_ws_gnss_multipoint_mode(
                         drawn_poly_saved = geom_d
                     break
 
-        # Polygon candidate grid generator controls (visible ONLY in polygon mode)
+        # 1-tap tablet-friendly square survey area fallback centered on the active map center
+        sq1, sq2 = st.columns([1.3, 1.9], vertical_alignment="bottom")
+        with sq1:
+            sq_width_m = st.slider(
+                "Širina kvadratnega območja [m]" if lang == "sl" else "Square survey area width [m]",
+                min_value=100,
+                max_value=600,
+                value=250,
+                step=25,
+                key="ws5_mp_sq_width_m",
+            )
+        with sq2:
+            if st.button(
+                "📐 Ustvari kvadratno območje okoli točke"
+                if lang == "sl"
+                else "📐 Create square area around map center",
+                type="secondary",
+                width="stretch",
+                key="ws5_mp_create_sq_btn",
+            ):
+                c_lat_sq, c_lon_sq = float(st.session_state["mp_map_center"][0]), float(st.session_state["mp_map_center"][1])
+                half_m = float(sq_width_m) * 0.5
+                epsg_sq, _ = get_best_metric_crs(c_lat_sq, c_lon_sq, mode="auto")
+                ce_sq, cn_sq = transform_coords(c_lon_sq, c_lat_sq, EPSG_WGS84, epsg_sq)
+                sw_lon_s, sw_lat_s = transform_coords(ce_sq - half_m, cn_sq - half_m, epsg_sq, EPSG_WGS84)
+                ne_lon_s, ne_lat_s = transform_coords(ce_sq + half_m, cn_sq + half_m, epsg_sq, EPSG_WGS84)
+                sq_geom = {
+                    "type": "Polygon",
+                    "coordinates": [[
+                        [round(float(sw_lon_s), 6), round(float(sw_lat_s), 6)],
+                        [round(float(ne_lon_s), 6), round(float(sw_lat_s), 6)],
+                        [round(float(ne_lon_s), 6), round(float(ne_lat_s), 6)],
+                        [round(float(sw_lon_s), 6), round(float(ne_lat_s), 6)],
+                        [round(float(sw_lon_s), 6), round(float(sw_lat_s), 6)],
+                    ]],
+                }
+                st.session_state["mp_drawn_polygon"] = sq_geom
+                st.session_state["ws5_mp_drawn_poly"] = sq_geom
+                st.session_state["_mp_last_draw_sig"] = json.dumps(sq_geom, sort_keys=True)
+                st.rerun()
+
+        # Polygon candidate grid generator controls (visible ONLY in polygon mode when an area exists)
         if isinstance(drawn_poly_saved, dict):
             st.success(
                 '✅ Območje izmere zajeto — kliknite **"Generiraj mrežo kandidatk v območju"**.'
                 if lang == "sl"
                 else '✅ Survey area captured — click **"Generate candidate grid in area"**.'
             )
-            pg1, pg2 = st.columns([1.4, 2.0], vertical_alignment="bottom")
+            pg1, pg2, pg3 = st.columns([1.2, 1.7, 1.1], vertical_alignment="bottom")
             with pg1:
                 n_grid_pts = st.slider(
                     "Število kandidatk v poligonu" if lang == "sl" else "Candidate stations in polygon",
@@ -10648,7 +10690,7 @@ def _render_ws_gnss_multipoint_mode(
             with pg2:
                 if st.button(
                     "📐 Generiraj mrežo kandidatk v območju" if lang == "sl" else "📐 Generate candidate grid in area",
-                    type="secondary",
+                    type="primary",
                     width="stretch",
                     key="ws5_mp_gen_poly_btn",
                 ):
@@ -10656,6 +10698,17 @@ def _render_ws_gnss_multipoint_mode(
                     if gen_pts:
                         st.session_state["ws5_mp_points"] = gen_pts
                         st.rerun()
+            with pg3:
+                if st.button(
+                    "🗑️ Počisti narisano območje" if lang == "sl" else "🗑️ Clear drawn area",
+                    type="secondary",
+                    width="stretch",
+                    key="ws5_mp_clear_poly_btn",
+                ):
+                    st.session_state.pop("mp_drawn_polygon", None)
+                    st.session_state.pop("ws5_mp_drawn_poly", None)
+                    st.session_state.pop("_mp_last_draw_sig", None)
+                    st.rerun()
 
     # Editable coordinate table + optional bulk paste expander
     with st.expander(
@@ -10988,9 +11041,9 @@ def _render_ws_gnss_multipoint_mode(
                     )
                 with op_c2:
                     st.caption(
-                        "🟢 Vidna 3D LoS vizura · 🔴 Zakrita vizura · ★ predlog odprte točke · ⭐ optimalna skupna baza · podlage zgoraj desno."
+                        "🟢 Vidna 3D LoS vizura · 🔴 Zakrita vizura · ★ predlog odprte točke · dodatni sloji (vklj. opcijska baza) zgoraj desno."
                         if lang == "sl"
-                        else "🟢 Clear 3D LoS · 🔴 Blocked LoS · ★ open-sky offset · ⭐ best network base · basemaps top-right."
+                        else "🟢 Clear 3D LoS · 🔴 Blocked LoS · ★ open-sky offset · extra layers (incl. optional base) top-right."
                     )
 
                 m_comb = _build_mp_combined_map(
@@ -11021,13 +11074,29 @@ def _render_ws_gnss_multipoint_mode(
                             f"- **{s['id']}**: SVF **{s['svf_pct']:.0f} %** "
                             f"({'ni bližje odprte točke v 150 m' if lang == 'sl' else 'no clearer spot within 150 m'})"
                         )
+                has_obstructed_station = any(float(s.get("svf_pct", 100.0)) < 75.0 for s in ranked_sts)
                 net_best = mp_res.get("network_best_open_sky")
-                if isinstance(net_best, dict) and net_best.get("lat") is not None:
+                if has_obstructed_station and isinstance(net_best, dict) and net_best.get("lat") is not None:
+                    # Find nearest station to the optional common base for clear spatial context
+                    nb_lat, nb_lon = float(net_best["lat"]), float(net_best["lon"])
+                    cos_nb = max(0.1, float(np.cos(np.radians(nb_lat))))
+                    nearest_id = ""
+                    nearest_dist_m = 1e9
+                    for s_nb in ranked_sts:
+                        d_nb = math.hypot(
+                            (nb_lat - float(s_nb["lat"])) * 111_320.0,
+                            (nb_lon - float(s_nb["lon"])) * 111_320.0 * cos_nb,
+                        )
+                        if d_nb < nearest_dist_m:
+                            nearest_dist_m = d_nb
+                            nearest_id = str(s_nb["id"])
+                    near_str_sl = f", **{nearest_dist_m:.0f} m** od {nearest_id}" if nearest_id else ""
+                    near_str_en = f", **{nearest_dist_m:.0f} m** from {nearest_id}" if nearest_id else ""
                     rec_lines.append(
-                        f"- ⭐ **{'Optimalna skupna GNSS baza / ekscenter' if lang == 'sl' else 'Optimal Network GNSS Base / Eccentric'}:** "
-                        f"SVF **{net_best['svf_pct']:.0f} %**, LoS do **{net_best['clear_los_count']}/{net_best['total_stations']}** "
-                        f"{'točk' if lang == 'sl' else 'stations'} · D96/TM `{net_best['e_3794']:.1f}, {net_best['n_3794']:.1f}` · "
-                        f"WGS84 `{net_best['lat']:.6f}°, {net_best['lon']:.6f}°`"
+                        f"- ⭐ **{'Opcijska skupna bazna postaja (za RTK bazo / referenčno stojišče)' if lang == 'sl' else 'Optional Common Base Station (for RTK base / reference station)'}:** "
+                        f"SVF **{net_best['svf_pct']:.0f} %**{near_str_sl if lang == 'sl' else near_str_en} "
+                        f"(LoS do **{net_best['clear_los_count']}/{net_best['total_stations']}** {'točk' if lang == 'sl' else 'stations'} · "
+                        f"D96/TM `{net_best['e_3794']:.1f}, {net_best['n_3794']:.1f}` · WGS84 `{nb_lat:.6f}°, {nb_lon:.6f}°`)"
                     )
                 if rec_lines:
                     st.info(

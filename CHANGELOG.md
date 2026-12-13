@@ -26,6 +26,24 @@ Kronološki pregled razvoja geodetske spletne platforme **GeoSat Plan**, urejen 
 
 ---
 
+## [2026-12-13] — Popravki večtočkovnega GNSS planiranja (`Več točk`): enotna ocena stojišča, stabilen zemljevid brez lažnih točk, 1-klik območje za tablico in pregledna baza
+
+### Dodano (`Added`)
+- **1-klik ustvarjanje kvadratnega območja za tablico (`app.py`):** v načinu `Nariši območje izmere (poligon)` dodan drsnik `Širina kvadratnega območja [m]` (`100–600 m`, privzeto `250 m`), gumb **`📐 Ustvari kvadratno območje okoli točke`** ter gumb **`🗑️ Počisti narisano območje`** poleg generatorja mreže kandidatk.
+
+### Izboljšano (`Changed / Improved`)
+- **Preglednejša združena karta in opcijska skupna baza (`app.py`):** oznaka `⭐ Baza` je prestavljena v svoj izbirni sloj `Predlog skupne GNSS baze (opcijsko)` (`show=False` privzeto v `LayerControl`); v povzetku pod karto se `Opcijska skupna bazna postaja (za RTK bazo / referenčno stojišče)` z oddaljenostjo od najbližje točke prikaže le, če ima vsaj eno stojišče `SVF < 75 %`.
+
+### Popravljeno (`Fixed`)
+- **Enotna `Ocena stojišča (0–100)` na vseh mestih (`gnss_plan.py`):** `analyze_multipoint_gnss_and_los` zdaj uporablja izključno enotno funkcijo `recommend_gnss_survey_strategy()` (enako kot način `Ena točka`) za izračun ocene, tveganja večpotnosti in priporočene metode, zato se rangirana tabela, gumbi za izbiro točk (`T1 (XX/100)`), pojavna okna na karti in podrobna kartica stojišča ujemajo 100 % brez odstopanj.
+- **Odpravljeno skakanje/odzumiranje zemljevida in podvojene/fantomske točke (`app.py`):** `mp_map_center` in `mp_map_zoom = 16` se inicializirata samo enkrat in se nikoli ne prepišeta ob preklopu načina (`Dodajaj točke` ↔ `Nariši območje`), kliku ali `Počisti točke`; trajna množica `_mp_consumed_clicks` (ki se ne briše ob `Počisti točke`) in varnostni razmik `1,5 m` preprečujeta ponovno dodajanje starih klikov.
+- **Čist reset ob `Počisti točke` (`app.py`):** gumb `Počisti točke` zdaj pobriše tudi `mp_drawn_polygon` in `_mp_last_draw_sig`, tako da ne ostaja zastarela pasica `✅ Območje izmere zajeto`.
+
+### Prizadeti moduli (`Modules`)
+- `gnss_plan.py`, `app.py`, `CHANGELOG.md`
+
+---
+
 ## [2026-12-13] — Faza 5 (2. del): Integracija 360° / terenskih fotografij neba v GNSS planiranje (Samo fotografija + Združeno z RMSE/MAE) in AI Pomočnik
 
 ### Dodano (`Added`)

@@ -6723,26 +6723,8 @@ def analyze_multipoint_gnss_and_los(
         cur_vdop = float(cur_row_p["vdop_real"])
         cur_nvis = int(cur_row_p["visible_real"])
 
-        # Station GNSS score (0–100): SVF (55%) + PDOP quality (35%) + satellite redundancy (10%)
-        svf_term = np.clip((svf_p - 20.0) / 75.0, 0.0, 1.0) * 55.0
-        pdop_eff = cur_pdop if math.isfinite(cur_pdop) else mean_pdop_24
-        pdop_term = np.clip((5.0 - pdop_eff) / 3.8, 0.0, 1.0) * 35.0
-        sat_term = np.clip((mean_nvis_24 - 4.0) / 14.0, 0.0, 1.0) * 10.0
-        score = int(round(float(np.clip(svf_term + pdop_term + sat_term, 0.0, 100.0))))
-
-        if svf_p >= 75.0 and pdop_eff <= 2.2:
-            mp_risk_sl, mp_risk_en = "Nizko", "Low"
-            method_sl = "RTK (SIGNAL)" if in_slo else "RTK (NTRIP)"
-            method_en = "RTK (SIGNAL)" if in_slo else "RTK (NTRIP)"
-        elif svf_p >= 55.0 and pdop_eff <= 3.2:
-            mp_risk_sl, mp_risk_en = "Srednje", "Moderate"
-            method_sl = "Statična izmera (30–60 min) ali RTK + kontrola"
-            method_en = "Static (30–60 min) or RTK with check"
-        else:
-            mp_risk_sl, mp_risk_en = "Visoko", "High"
-            method_sl = "Ekscentrično GNSS + tahimeter (ali dolga statična)"
-            method_en = "Eccentric GNSS + total station (or long static)"
-
+        # Single source of truth for station quality score (0–100), multipath risk & method:
+        # exact same recommend_gnss_survey_strategy() engine used in single-point ("Ena točka") mode!
         strat_p = recommend_gnss_survey_strategy(
             svf_pct=float(svf_p),
             mean_pdop=float(mean_pdop_24),
@@ -6755,6 +6737,11 @@ def analyze_multipoint_gnss_and_los(
             max_horizon_deg=max_hor_p,
             pct_azimuth_above_30deg=pct_az30_p,
         )
+        score = int(strat_p.get("site_score", 0))
+        mp_risk_sl = str(strat_p.get("multipath_risk_sl") or "Srednje")
+        mp_risk_en = str(strat_p.get("multipath_risk_en") or "Moderate")
+        method_sl = str(strat_p.get("recommended_method_sl") or ("RTK (SIGNAL)" if in_slo else "RTK (NTRIP)"))
+        method_en = str(strat_p.get("recommended_method_en") or ("RTK (SIGNAL)" if in_slo else "RTK (NTRIP)"))
 
         # Station-specific ±250 m local crop bounds in WGS84
         sw_lon_l, sw_lat_l = transform_coords(pe - 250.0, pn - 250.0, target_epsg, EPSG_WGS84)
