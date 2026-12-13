@@ -261,6 +261,7 @@ from gnss_plan import (
     build_gnss_dop_figure,
     build_gnss_field_report_txt,
     compute_dop_yaxis_upper,
+    format_dop_display,
     fetch_gnss_tle_catalog,
     fetch_noaa_kp_index,
     find_optimal_gnss_windows,

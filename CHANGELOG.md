@@ -26,6 +26,16 @@ Kronološki pregled razvoja geodetske spletne platforme **GeoSat Plan**, urejen 
 
 ---
 
+## [2026-12-13] — Popravek uvoza `format_dop_display` v načinu `Samo fotografija`
+
+### Popravljeno (`Fixed`)
+- **Odpravljena napaka `NameError: name 'format_dop_display' is not defined` v zavihku 1 (`📷 Maska ovir in pregled fotografije`) načina `Samo fotografija` (`app.py`):** dodan modulni uvoz `format_dop_display` iz `gnss_plan.py`.
+
+### Prizadeti moduli (`Modules`)
+- `app.py`, `CHANGELOG.md`
+
+---
+
 ## [2026-12-13] — Večfotografsko 360° sestavljanje obzorja in samodejno povprečenje EXIF GPS koordinat (`sky_photo.py`, `app.py`)
 
 ### Dodano (`Added`)
