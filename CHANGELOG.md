@@ -26,6 +26,25 @@ Kronološki pregled razvoja geodetske spletne platforme **GeoSat Plan**, urejen 
 
 ---
 
+## [2026-12-14] — 4-konstelacijske MGEX SP3 orbite za BeiDou, filtriranje RINEX validacije po kotu odseka, zaznava izklopljenih satelitov (`E14/E18`) in sinhronizacija lokacije RINEX z zavihki 1–3
+
+### Dodano (`Added`)
+- **4-konstelacijske MGEX SP3 orbite za BeiDou (`_fetch_sp3_for_dates` v `rinex_validation.py`):** kadar RINEX opazovalna datoteka vsebuje satelite **BeiDou (`C`)**, sistem prednostno prenese 4-konstelacijske MGEX precizne orbite (`GFZ0MGXRAP`, `COD0MGXFIN`, `WUM0MGXFIN`, `WUM0MGXRAP`, `GBM0MGXRAP`) prek SOPAC/GSSC/BKG, da so v validaciji polno zajeti vsi 4 sistemi (`G`, `R`, `E`, `C`). Če katera konstelacija v SP3 kljub temu manjka, se v tabeli prikaže jasna oznaka `Ni v SP3` namesto zavajajočih ničel.
+- **Filtriranje RINEX validacije po kotu odseka (`filter_below_cutoff=True` v `rinex_validation.py`, `app.py`):** novo privzeto vklopljeno stikalo **`Primerjaj samo nad izbranim kotom odseka (Cutoff: XX°)`** prepreči, da bi se sateliti, ki jih sprejemnik sledi pod izbranim kotom odseka, lažno šteli kot `FN` (*Dodatni v RINEX*), ob tem pa se izpiše tudi dejanska zaznana minimalna elevacija v RINEX (`Min. elevacija v RINEX: X.X°`).
+- **Samodejna zaznava izklopljenih / nezdravih satelitov pri visoki elevaciji (`exclude_unhealthy_prns=True` v `rinex_validation.py`, `app.py`):** sateliti brez enega samega opazovanja v RINEX kljub visoki elevaciji (`≥ 45°` vsaj `15 min`, npr. Galileo `E14` / `E18`) so samodejno označeni kot `⚠️ Izklopljen v sprejemniku (0 min pri >45°)` in privzeto izključeni iz statistike ovir (`TP`/`FP`), da ne popačijo točnosti 3D modela ovir.
+- **Sinhronizacija lokacije RINEX in vgrajen 3D zemljevid ovir v zavihku 4 (`app.py`):** ob zagonu validacije z vključeno možnostjo *Uporabi lokacijo in čas iz RINEX datoteke* se koordinate RINEX samodejno prenesejo na glavni zemljevid (`gnss_sta_lat`, `gnss_sta_lon`, zoom `17`), v zavihek 4 se vgradi interaktivna Leaflet karta 3D modela ovir (*Open-Sky SVF* + `Ortofoto GURS 0,25 m` / `Esri`), hkrati pa se takoj napolnijo tudi zavihki 1–3 (*Satelitska karta*, *Animirani Skyplot*, *DOP grafi*) brez ponovnega izračuna.
+
+### Izboljšano (`Changed / Improved`)
+- **Preglednost zavihka 4 (`app.py`):** tabeli *Podrobna tabela po satelitih (PRN)* in *Odstopanja po azimutnih sektorjih* sta zdaj zloženi ena pod drugo v polni širini (brez stisnjenega vodoravnega pomikanja), Ganttov grafikon samodejno prilagaja višino številu satelitov (`max(460, 22 * n + 90)`), 5. KPI kartica pa uporablja jedrnat naziv 3D modela ovir brez krajšanja besedila (`GURS LiDAR 2 m`, `OSM + Meta 1 m + DEM`, `Foto + 3D model`).
+
+### Popravljeno (`Fixed`)
+- Odpravljen izpad konstelacije **BeiDou (`0 / 0 / 0`)** pri uporabi operativnih 3-konstelacijskih datotek `COD0OPSFIN` ter napihovanje `FN` zaradi neskladja med sprejemnikovim in simulacijskim kotom odseka.
+
+### Prizadeti moduli (`Modules`)
+- `rinex_validation.py`, `app.py`, `CHANGELOG.md`
+
+---
+
 ## [2026-12-14] — 3-stopenjska tahimetrična vidnost (pod krošnjami), načrtovalnik GNSS + tahimetrične navezave (`G1 + G2 + P1`) in popravek risanja poligona
 
 ### Dodano (`Added`)

@@ -12703,6 +12703,34 @@ def _render_gnss_rinex_validation_tab(
             if has_photo_loaded and use_photo_val:
                 st.caption("📷 Vključena terenska fotografija neba" if lang == "sl" else "📷 Field sky photo included")
 
+        opt_f1, opt_f2 = st.columns([1.15, 1.2])
+        with opt_f1:
+            filter_cutoff_val = st.checkbox(
+                f"Primerjaj samo nad izbranim kotom odseka (Cutoff: {float(cutoff_deg):.0f}°)"
+                if lang == "sl"
+                else f"Compare only above selected cutoff angle (Cutoff: {float(cutoff_deg):.0f}°)",
+                value=True,
+                key="ws5_rinex_val_filter_cutoff",
+                help=(
+                    "Sateliti, ki jih sprejemnik sledi pod izbranim kotom odseka (Cutoff), se ne štejejo kot lažno negativni (FN)."
+                    if lang == "sl"
+                    else "Satellites tracked by the receiver below the selected elevation cutoff are not falsely counted as FN."
+                ),
+            )
+        with opt_f2:
+            excl_unhealthy_val = st.checkbox(
+                "Izključi satelite brez opazovanj pri >45° (npr. E14/E18) iz statistike ovir"
+                if lang == "sl"
+                else "Exclude satellites with 0 obs above 45° (e.g. E14/E18) from obstacle stats",
+                value=True,
+                key="ws5_rinex_val_excl_unhealthy",
+                help=(
+                    "Sateliti brez enega samega opazovanja v RINEX kljub visoki elevaciji (>45° vsaj 15 min) so verjetno nezdravi ali izklopljeni v sprejemniku."
+                    if lang == "sl"
+                    else "Satellites with zero RINEX observations despite staying >45° elevation for >=15 min are likely unhealthy or receiver-excluded."
+                ),
+            )
+
         btn_run_val = st.button(
             "📡 Zaženi validacijo napovedi proti RINEX meritvam"
             if lang == "sl"
@@ -12745,9 +12773,9 @@ def _render_gnss_rinex_validation_tab(
                     val_h = float(rinex_data["h_ell"]) if (use_rinex_loc and rinex_data.get("h_ell") is not None) else None
 
                     val_st.write(
-                        "1/3 Pridobivanje uradnih zgodovinskih SP3 orbit (ali SGP4 TLE) za epoke RINEX..."
+                        "1/3 Pridobivanje uradnih zgodovinskih SP3 orbit (MGEX 4-konstelacijske / SGP4) za epoke RINEX..."
                         if lang == "sl"
-                        else "1/3 Fetching official historical SP3 orbits (or SGP4 TLE) for RINEX epochs..."
+                        else "1/3 Fetching official historical SP3 orbits (4-constellation MGEX / SGP4) for RINEX epochs..."
                     )
                     orbits_data = compute_orbits_for_rinex_epochs(
                         rinex_data,
@@ -12776,7 +12804,9 @@ def _render_gnss_rinex_validation_tab(
 
                     polar_mask_arr: np.ndarray | None = None
                     use_polar_2d = False
+                    sim_for_overlays: dict[str, Any] | None = None
                     if reuse_existing and gnss_res is not None:
+                        sim_for_overlays = gnss_res
                         hor_mask = _extract_sim_horizon(gnss_res)
                         model_lbl_sl = str(gnss_res.get("obstacle_model_label") or "3D model ovir")
                         model_lbl_en = model_lbl_sl
@@ -12803,7 +12833,7 @@ def _render_gnss_rinex_validation_tab(
                             use_dem=True,
                             use_s2_obstacles=True,
                             tz_name=str(tz_name or "Europe/Ljubljana"),
-                            step_minutes=30,
+                            step_minutes=15,
                             session_start_hour=0,
                             session_end_hour=23,
                             target_epsg=val_crs,
@@ -12812,6 +12842,7 @@ def _render_gnss_rinex_validation_tab(
                             photo_fusion_strategy=eff_p_strat,
                             auto_fetch_lidar=bool(auto_fetch_lidar),
                         )
+                        sim_for_overlays = sim_val
                         hor_mask = _extract_sim_horizon(sim_val)
                         s2_inf_v = sim_val.get("s2_info") or {}
                         base_m_lbl = str(s2_inf_v.get("landcover_source") or "3D model ovir (OSM/Meta/DEM)")
@@ -12828,6 +12859,21 @@ def _render_gnss_rinex_validation_tab(
                             model_lbl_sl = base_m_lbl
                             model_lbl_en = base_m_lbl
 
+                        # Sync RINEX location & populated GNSS plan to Workspace 4 map & Tabs 1-3
+                        if use_rinex_loc and rinex_data.get("lat") is not None and rinex_data.get("lon") is not None:
+                            st.session_state["gnss_sta_lat"] = round(val_lat, 6)
+                            st.session_state["gnss_sta_lon"] = round(val_lon, 6)
+                            st.session_state["gnss_location_name"] = f"RINEX ({hdr.get('filename') or 'obs'})"
+                            st.session_state["gnss_map_zoom_target"] = 17
+                            _request_gnss_map_recenter()
+                        if isinstance(sim_val, dict):
+                            if not isinstance(sim_val.get("kp_info"), dict):
+                                kp_cached = st.session_state.get("ws5_kp_info_cache") or fetch_noaa_kp_index()
+                                if isinstance(kp_cached, dict):
+                                    sim_val["kp_info"] = kp_cached
+                                    st.session_state["ws5_kp_info_cache"] = kp_cached
+                            st.session_state["tab7_gnss_result"] = sim_val
+
                     val_st.write(
                         "3/3 Izračun matrike zmede (TP/TN/FP/FN), RMSE števila satelitov in PDOP primerjave..."
                         if lang == "sl"
@@ -12840,9 +12886,33 @@ def _render_gnss_rinex_validation_tab(
                         elev_mask_deg=float(cutoff_deg),
                         polar_sky_mask=polar_mask_arr,
                         use_polar_sky_mask=use_polar_2d,
+                        filter_below_cutoff=bool(filter_cutoff_val),
+                        exclude_unhealthy_prns=bool(excl_unhealthy_val),
                         model_label_sl=model_lbl_sl,
                         model_label_en=model_lbl_en,
                     )
+
+                    # Capture lightweight map overlays for the embedded 3D obstacle map in Tab 4
+                    map_ov: dict[str, Any] = {}
+                    if isinstance(sim_for_overlays, dict):
+                        _os_v = sim_for_overlays.get("open_sky_info") if isinstance(sim_for_overlays.get("open_sky_info"), dict) else {}
+                        _s2_v = sim_for_overlays.get("s2_info") if isinstance(sim_for_overlays.get("s2_info"), dict) else {}
+                        _bnds_v = (
+                            _os_v.get("open_sky_bounds_4326")
+                            or _os_v.get("overlay_bounds_4326")
+                            or _s2_v.get("open_sky_bounds_4326")
+                            or _s2_v.get("overlay_bounds_4326")
+                        )
+                        map_ov = {
+                            "open_sky_overlay_uri": _os_v.get("open_sky_overlay_uri"),
+                            "open_sky_bounds_4326": _bnds_v,
+                            "meta_canopy_overlay_uri": sim_for_overlays.get("meta_canopy_overlay_uri") or _s2_v.get("meta_canopy_overlay_uri"),
+                            "meta_canopy_bounds_4326": sim_for_overlays.get("meta_canopy_bounds_4326") or _s2_v.get("meta_canopy_bounds_4326") or _bnds_v,
+                            "change_overlay_uri": sim_for_overlays.get("change_overlay_uri") or _s2_v.get("change_overlay_uri"),
+                            "change_overlay_bounds_4326": sim_for_overlays.get("change_overlay_bounds_4326") or _s2_v.get("change_overlay_bounds_4326") or _bnds_v,
+                            "svf_pct": sim_for_overlays.get("svf_pct"),
+                        }
+                    val_res["map_overlays"] = map_ov
                     val_res["rinex_meta"] = {
                         "filename": hdr.get("filename"),
                         "version": hdr.get("version"),
@@ -12859,9 +12929,9 @@ def _render_gnss_rinex_validation_tab(
                     }
                     st.session_state["ws5_rinex_val_result"] = val_res
                     val_st.update(
-                        label="Validacija z RINEX meritvami uspešno zaključena!"
+                        label="Validacija z RINEX meritvami uspešno zaključena! (Lokacija in 3D model sinhronizirana z zavihki 1–3.)"
                         if lang == "sl"
-                        else "RINEX observation validation completed!",
+                        else "RINEX observation validation completed! (Location & 3D model synced to Tabs 1–3.)",
                         state="complete",
                         expanded=False,
                     )
@@ -12885,9 +12955,75 @@ def _render_gnss_rinex_validation_tab(
     recs: list[dict[str, Any]] = val_res_cur.get("records") or []
     rmeta = val_res_cur.get("rinex_meta") or {}
 
+    def _short_model_kpi_label(raw_lbl: str, cur_lang: str) -> str:
+        low = str(raw_lbl or "").lower()
+        if "samo foto" in low or "photo-only" in low:
+            return "Samo fotografija" if cur_lang == "sl" else "Photo-Only"
+        if "fotografija" in low or "sky photo" in low:
+            return "Foto + 3D model" if cur_lang == "sl" else "Photo + 3D model"
+        if "lidar" in low or "evode" in low or "dmp" in low:
+            return "GURS LiDAR 2 m"
+        if "meta" in low or "wri" in low:
+            return "OSM + Meta 1 m + DEM"
+        if "worldcover" in low:
+            return "OSM + WorldCover + DEM"
+        if "osm" in low:
+            return "OSM + DEM"
+        txt = str(raw_lbl or "").strip()
+        return txt[:22] if len(txt) > 22 else (txt or ("3D model ovir" if cur_lang == "sl" else "3D obstacle model"))
+
     orbit_note = val_res_cur.get("orbit_note_sl" if lang == "sl" else "orbit_note_en") or ""
+    min_rnx_el = val_res_cur.get("min_rinex_el_deg")
+    filt_cut = bool(val_res_cur.get("filter_below_cutoff", True))
+    eff_cut_disp = float(val_res_cur.get("elev_mask_deg", cutoff_deg))
+    meta_bits: list[str] = []
     if orbit_note:
-        st.caption(f"🛰️ {orbit_note}")
+        meta_bits.append(f"🛰️ {orbit_note}")
+    if min_rnx_el is not None and math.isfinite(float(min_rnx_el)):
+        meta_bits.append(
+            f"📐 Min. elevacija v RINEX: **{float(min_rnx_el):.1f}°**"
+            if lang == "sl"
+            else f"📐 Min. elevation in RINEX: **{float(min_rnx_el):.1f}°**"
+        )
+    if filt_cut:
+        meta_bits.append(
+            f"🎯 Primerjava samo nad Cutoff **{eff_cut_disp:.0f}°**"
+            if lang == "sl"
+            else f"🎯 Compared only above Cutoff **{eff_cut_disp:.0f}°**"
+        )
+    if meta_bits:
+        st.caption(" · ".join(meta_bits))
+
+    unhealthy_list = val_res_cur.get("unhealthy_prns") or []
+    excluded_list = val_res_cur.get("excluded_prns") or []
+    if unhealthy_list:
+        u_str = ", ".join(str(p) for p in unhealthy_list)
+        if excluded_list:
+            st.info(
+                f"ℹ️ Zaznani izklopljeni / nezdravi sateliti brez opazovanj v RINEX pri >45° elevacije: **{u_str}** "
+                f"(izključeni iz statistike ovir TP/FP)."
+                if lang == "sl"
+                else f"ℹ️ Detected receiver-excluded / unhealthy satellites with 0 RINEX obs above 45° elevation: **{u_str}** "
+                f"(excluded from obstacle TP/FP statistics)."
+            )
+        else:
+            st.info(
+                f"ℹ️ Zaznani izklopljeni / nezdravi sateliti brez opazovanj v RINEX pri >45° elevacije: **{u_str}** "
+                f"(vključeni v statistiko — za izključitev obkljukajte možnost zgoraj)."
+                if lang == "sl"
+                else f"ℹ️ Detected receiver-excluded / unhealthy satellites with 0 RINEX obs above 45° elevation: **{u_str}** "
+                f"(currently included in stats — enable exclusion toggle above to filter)."
+            )
+
+    missing_consts = val_res_cur.get("missing_constellations") or []
+    if missing_consts:
+        st.warning(
+            f"⚠️ V preneseni datoteki SP3 niso bile prisotne orbite za konstelacije: **{', '.join(missing_consts)}** "
+            f"(označene kot »Ni v SP3«)."
+            if lang == "sl"
+            else f"⚠️ The downloaded SP3 orbit file did not include orbits for: **{', '.join(missing_consts)}** "
+            f"(marked as 'Not in SP3')."
+        )
 
     # 5 Top KPI Cards
     k1, k2, k3, k4, k5 = st.columns(5)
@@ -12918,12 +13054,119 @@ def _render_gnss_rinex_validation_tab(
         delta=mae_pd_s,
         delta_color="off",
     )
+    _orb_src_raw = str(val_res_cur.get("orbit_source", ""))
+    _orb_kpi_lbl = (
+        "SP3 MGEX" if "MGEX" in _orb_src_raw
+        else ("SP3 precizne" if "SP3" in _orb_src_raw else "SGP4 TLE")
+    )
     k5.metric(
         "Vir orbit" if lang == "sl" else "Orbit Source",
-        "SP3 precizne" if "SP3" in str(val_res_cur.get("orbit_source", "")) else "SGP4 TLE",
-        delta=str(val_res_cur.get("model_label_sl" if lang == "sl" else "model_label_en") or "")[:34],
+        _orb_kpi_lbl,
+        delta=_short_model_kpi_label(
+            str(val_res_cur.get("model_label_sl" if lang == "sl" else "model_label_en") or ""),
+            lang,
+        ),
         delta_color="off",
     )
+
+    # Embedded Interactive 3D Obstacle & Open-Sky SVF Map at RINEX Station
+    map_ov_cur = val_res_cur.get("map_overlays") or {}
+    if rmeta.get("lat") is not None and rmeta.get("lon") is not None:
+        from folium.plugins import Fullscreen as _RnxFullscreen
+
+        _r_lat = float(rmeta["lat"])
+        _r_lon = float(rmeta["lon"])
+        st.markdown(
+            f"#### 🗺️ {'Lokacija RINEX in 3D model ovir (Open-Sky SVF)' if lang == 'sl' else 'RINEX Station & 3D Obstacle Model (Open-Sky SVF)'}"
+        )
+        m_rnx = folium.Map(
+            location=[_r_lat, _r_lon],
+            zoom_start=17,
+            tiles=None,
+            control_scale=True,
+            scrollWheelZoom=True,
+        )
+        _RnxFullscreen(position="topleft").add_to(m_rnx)
+        _add_standard_basemaps(m_rnx, active_key="satellite", lang=lang)
+
+        _os_uri_r = map_ov_cur.get("open_sky_overlay_uri")
+        _os_bnds_r = map_ov_cur.get("open_sky_bounds_4326")
+        if _os_uri_r and _os_bnds_r:
+            folium.raster_layers.ImageOverlay(
+                image=_os_uri_r,
+                bounds=_os_bnds_r,
+                opacity=0.62,
+                zindex=300,
+                show=True,
+                name="🩵 Območje odprtega neba (±350 m)" if lang == "sl" else "🩵 GNSS Open-Sky Suitability (±350 m)",
+            ).add_to(m_rnx)
+            folium.Rectangle(
+                bounds=_os_bnds_r,
+                color="#00D4FF",
+                weight=1.5,
+                opacity=0.85,
+                fill=False,
+                dash_array="6 4",
+                interactive=False,
+            ).add_to(m_rnx)
+
+        _meta_uri_r = map_ov_cur.get("meta_canopy_overlay_uri")
+        _meta_bnds_r = map_ov_cur.get("meta_canopy_bounds_4326") or _os_bnds_r
+        if _meta_uri_r and _meta_bnds_r:
+            folium.raster_layers.ImageOverlay(
+                image=_meta_uri_r,
+                bounds=_meta_bnds_r,
+                opacity=0.75,
+                zindex=280,
+                show=False,
+                name="🌲 Višina krošenj (Meta/WRI 1 m)" if lang == "sl" else "🌲 Canopy Height (Meta/WRI 1 m)",
+            ).add_to(m_rnx)
+
+        _ch_uri_r = map_ov_cur.get("change_overlay_uri")
+        _ch_bnds_r = map_ov_cur.get("change_overlay_bounds_4326") or _os_bnds_r
+        if _ch_uri_r and _ch_bnds_r:
+            folium.raster_layers.ImageOverlay(
+                image=_ch_uri_r,
+                bounds=_ch_bnds_r,
+                opacity=0.80,
+                zindex=320,
+                show=False,
+                name="🟠 Zaznane spremembe (novogradnje / poseki)" if lang == "sl" else "🟠 Detected Changes (new buildings / felling)",
+            ).add_to(m_rnx)
+
+        _popup_rnx = (
+            f"<b>📡 RINEX: {html.escape(str(rmeta.get('filename') or 'obs'))}</b><br>"
+            f"WGS84: {_r_lat:.6f}°, {_r_lon:.6f}°"
+            + (
+                f"<br>D96/TM: E {float(rmeta['e_d96']):.1f} m, N {float(rmeta['n_d96']):.1f} m"
+                if (rmeta.get("e_d96") is not None and rmeta.get("n_d96") is not None)
+                else ""
+            )
+            + (
+                f"<br>SVF (model): {float(map_ov_cur['svf_pct']):.1f} %"
+                if map_ov_cur.get("svf_pct") is not None
+                else ""
+            )
+        )
+        folium.CircleMarker(
+            location=[_r_lat, _r_lon],
+            radius=8,
+            color="#FFFFFF",
+            weight=2.5,
+            fill=True,
+            fill_color="#DC2626",
+            fill_opacity=0.95,
+            popup=folium.Popup(_popup_rnx, max_width=280),
+            tooltip=f"📡 RINEX ({rmeta.get('filename') or 'obs'})",
+        ).add_to(m_rnx)
+        folium.LayerControl(collapsed=True).add_to(m_rnx)
+        st_folium(
+            m_rnx,
+            height=380,
+            use_container_width=True,
+            returned_objects=[],
+            key="ws5_rinex_val_obs_map",
+        )
 
     # Chart 1 — 4-State Validation Polar Skyplot
     st.markdown(
@@ -13034,10 +13277,17 @@ def _render_gnss_rinex_validation_tab(
                 )
             )
         fig_gantt.update_layout(
-            height=max(320, min(720, 22 * len(prn_order) + 110)),
-            margin=dict(l=55, r=20, t=20, b=40),
+            height=max(460, 22 * len(prn_order) + 90),
+            margin=dict(l=60, r=20, t=30, b=45),
             xaxis=dict(title="Čas (UTC)" if lang == "sl" else "Time (UTC)", showgrid=True, gridcolor="#E2E8F0"),
-            yaxis=dict(categoryorder="array", categoryarray=prn_order, title="PRN", showgrid=True, gridcolor="#F1F5F9"),
+            yaxis=dict(
+                categoryorder="array",
+                categoryarray=prn_order,
+                title="PRN",
+                showgrid=True,
+                gridcolor="#F1F5F9",
+                tickfont=dict(size=11),
+            ),
             legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="center", x=0.5, font=dict(size=11)),
             plot_bgcolor="#FFFFFF",
             paper_bgcolor="#FFFFFF",
@@ -13115,10 +13365,11 @@ def _render_gnss_rinex_validation_tab(
         fig_ts.update_xaxes(title_text="Čas (UTC)" if lang == "sl" else "Time (UTC)", row=2, col=1, gridcolor="#E2E8F0")
         st.plotly_chart(fig_ts, width="stretch", key="ws5_rinex_val_ts_chart")
 
-    # Per-Constellation Summary + Per-Satellite Table + Azimuth Discrepancy
+    # Per-Constellation Summary + Vertically Stacked Full-Width PRN & Azimuth Tables
     pc_map = val_res_cur.get("per_constellation") or {}
     if pc_map:
         st.markdown(f"#### 🛰️ {'Točnost po konstelacijah' if lang == 'sl' else 'Accuracy by Constellation'}")
+        _na_sp3 = "Ni v SP3" if lang == "sl" else "Not in SP3"
         pc_rows = [
             {
                 "Konstelacija": c_k,
@@ -13126,24 +13377,22 @@ def _render_gnss_rinex_validation_tab(
                 "TN": d["tn"],
                 "Dodatni RINEX (FN)": d["fn"],
                 "Manjkajoči (FP)": d["fp"],
-                "Točnost [%]": d["accuracy_pct"],
-                "Natančnost [%]": d["precision_pct"],
-                "Priklic [%]": d["recall_pct"],
-                "F1 [%]": d["f1_pct"],
+                "Točnost [%]": _na_sp3 if d.get("missing_in_sp3") else d["accuracy_pct"],
+                "Natančnost [%]": _na_sp3 if d.get("missing_in_sp3") else d["precision_pct"],
+                "Priklic [%]": _na_sp3 if d.get("missing_in_sp3") else d["recall_pct"],
+                "F1 [%]": _na_sp3 if d.get("missing_in_sp3") else d["f1_pct"],
             }
             for c_k, d in pc_map.items()
         ]
         st.dataframe(pd.DataFrame(pc_rows), hide_index=True, width="stretch")
 
-    tb1, tb2 = st.columns([1.45, 1.0], gap="medium")
-    with tb1:
-        st.markdown(f"#### 📋 {'Podrobna tabela po satelitih (PRN)' if lang == 'sl' else 'Per-Satellite Breakdown (PRN)'}")
-        if not per_sat_df.empty:
-            st.dataframe(per_sat_df, hide_index=True, width="stretch", height=320)
-    with tb2:
-        st.markdown(f"#### 🧭 {'Odstopanja po azimutnih sektorjih' if lang == 'sl' else 'Azimuthal Discrepancy Profile'}")
-        if not az_df.empty:
-            st.dataframe(az_df, hide_index=True, width="stretch", height=320)
+    st.markdown(f"#### 📋 {'Podrobna tabela po satelitih (PRN)' if lang == 'sl' else 'Per-Satellite Breakdown (PRN)'}")
+    if not per_sat_df.empty:
+        st.dataframe(per_sat_df, hide_index=True, width="stretch", height=360)
+
+    st.markdown(f"#### 🧭 {'Odstopanja po azimutnih sektorjih' if lang == 'sl' else 'Azimuthal Discrepancy Profile'}")
+    if not az_df.empty:
+        st.dataframe(az_df, hide_index=True, width="stretch", height=320)
 
     # Exports + AI Assistant Integration
     ex_c1, ex_c2, ex_c3 = st.columns([1.0, 1.0, 1.3])

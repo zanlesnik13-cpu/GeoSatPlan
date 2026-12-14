@@ -673,10 +673,13 @@ def interpolate_sp3_lagrange(
 
 def _fetch_sp3_for_dates(
     target_dates: list[date],
+    *,
+    need_beidou: bool = False,
     progress_cb: Callable[[str], None] | None = None,
 ) -> tuple[dict[str, tuple[np.ndarray, np.ndarray]], list[str]]:
-    """Fetch official multi-GNSS SP3 files for ``target_dates`` using gnss_ephemerides.py."""
-    from gnss_ephemerides import _download_single_ephemeris_item
+    """Fetch official multi-GNSS SP3 files for ``target_dates`` (prioritizing 4-constellation MGEX when BeiDou is present)."""
+    import requests
+    from gnss_ephemerides import _download_single_ephemeris_item, date_to_gnss_calendar
 
     merged_t: dict[str, list[np.ndarray]] = {}
     merged_xyz: dict[str, list[np.ndarray]] = {}
@@ -684,9 +687,54 @@ def _fetch_sp3_for_dates(
 
     today_utc = datetime.now(timezone.utc).date()
 
+    def _merge_parsed(parsed: dict[str, tuple[np.ndarray, np.ndarray]]) -> None:
+        for prn, (ta, xyza) in parsed.items():
+            merged_t.setdefault(prn, []).append(ta)
+            merged_xyz.setdefault(prn, []).append(xyza)
+
     for d in sorted(set(target_dates)):
+        cal = date_to_gnss_calendar(d)
+        wwww = str(cal["gps_week"])
+        ydoy = f"{cal['year']}{int(cal['doy']):03d}"
         age_days = (today_utc - d).days
-        # Prioritize MGEX / multi-GNSS precise tiers by data age
+        got_day = False
+
+        # When BeiDou (C) is present, try direct 4-constellation MGEX SP3 mirrors FIRST (verified live: G+R+E+C!)
+        if need_beidou:
+            mgex_names = [
+                f"COD0MGXFIN_{ydoy}0000_01D_05M_ORB.SP3.gz",
+                f"GFZ0MGXRAP_{ydoy}0000_01D_05M_ORB.SP3.gz",
+                f"WUM0MGXFIN_{ydoy}0000_01D_05M_ORB.SP3.gz",
+                f"WUM0MGXRAP_{ydoy}0000_01D_05M_ORB.SP3.gz",
+                f"GBM0MGXRAP_{ydoy}0000_01D_05M_ORB.SP3.gz",
+            ]
+            mgex_bases = [
+                ("SOPAC MGEX", f"https://garner.ucsd.edu/pub/products/{wwww}/"),
+                ("GSSC ESA", f"https://gssc.esa.int/gnss/products/{wwww}/"),
+                ("BKG IGS", f"https://igs.bkg.bund.de/root_ftp/IGS/products/{wwww}/"),
+            ]
+            for fn in mgex_names:
+                if got_day:
+                    break
+                for m_lbl, base_u in mgex_bases:
+                    try:
+                        if progress_cb:
+                            progress_cb(f"Prenašam 4-konstelacijske MGEX SP3 orbite ({fn}, {m_lbl})...")
+                        resp = requests.get(base_u + fn, timeout=(4.5, 14.0))
+                        if resp.status_code == 200 and len(resp.content) > 8000:
+                            parsed = parse_sp3_bytes(resp.content)
+                            if parsed and any(p.startswith("C") for p in parsed):
+                                loaded_files.append(f"MGEX {fn.replace('.gz', '')}")
+                                _merge_parsed(parsed)
+                                got_day = True
+                                break
+                    except Exception:
+                        continue
+
+        if got_day:
+            continue
+
+        # Standard CODE / GFZ / ESOC fallback via gnss_ephemerides.py
         if age_days >= 14:
             attempts = [
                 ("SP3_FIN", "CODE"),
@@ -697,8 +745,8 @@ def _fetch_sp3_for_dates(
             ]
         elif age_days >= 2:
             attempts = [
-                ("SP3_RAP", "CODE"),
                 ("SP3_RAP", "GFZ"),
+                ("SP3_RAP", "CODE"),
                 ("SP3_RAP", "ESOC"),
                 ("SP3_ULT", "CODE"),
                 ("SP3_ULT", "GFZ"),
@@ -726,9 +774,7 @@ def _fetch_sp3_for_dates(
                     parsed = parse_sp3_bytes(rec["payload_bytes"])
                     if parsed:
                         loaded_files.append(f"{center} {rec.get('filename') or prod_type}")
-                        for prn, (ta, xyza) in parsed.items():
-                            merged_t.setdefault(prn, []).append(ta)
-                            merged_xyz.setdefault(prn, []).append(xyza)
+                        _merge_parsed(parsed)
                         break
             except Exception:
                 continue
@@ -760,7 +806,6 @@ def _extract_prn_from_tle_name(sat_name: str, const_name: str) -> str | None:
     if const_name == "GLONASS":
         m2 = re.search(r"\((\d{3})\)", up)
         if m2:
-            # Fallback slot parse if PRN absent
             num = int(m2.group(1)) % 24 or 24
             return f"R{num:02d}"
     if const_name == "BeiDou":
@@ -826,7 +871,7 @@ def compute_orbits_for_rinex_epochs(
     sp3_bytes_override: bytes | None = None,
     progress_cb: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
-    """Compute exact topocentric ``(Az, El)`` for every RINEX epoch using official SP3 (primary) or SGP4 TLE (fallback)."""
+    """Compute exact topocentric ``(Az, El)`` for every RINEX epoch using official SP3 (MGEX 4-constellation primary) or SGP4 TLE."""
     lat = float(lat_deg if lat_deg is not None else (rinex_data.get("lat") or 46.0569))
     lon = float(lon_deg if lon_deg is not None else (rinex_data.get("lon") or 14.5058))
     h_ell = float(h_ell_m if h_ell_m is not None else (rinex_data.get("h_ell") or 300.0))
@@ -835,6 +880,7 @@ def compute_orbits_for_rinex_epochs(
     target_times_s = np.asarray([dt.timestamp() for dt in epoch_times_utc], dtype=np.float64)
     active_consts = list(constellations or rinex_data.get("observed_constellations") or ["GPS", "GLONASS", "Galileo", "BeiDou"])
     allowed_prefixes = {CONST_NAME_TO_PREFIX[c] for c in active_consts if c in CONST_NAME_TO_PREFIX}
+    need_beidou = "C" in allowed_prefixes
 
     sp3_orbits: dict[str, tuple[np.ndarray, np.ndarray]] = {}
     sp3_files: list[str] = []
@@ -844,28 +890,30 @@ def compute_orbits_for_rinex_epochs(
         sp3_files = ["SP3 (ročni / testni)"]
     else:
         obs_dates = sorted({dt.date() for dt in epoch_times_utc})
-        # Also include previous/next day if session is within 45 min of UTC midnight for clean 9th-order interpolation
         if epoch_times_utc[0].hour == 0 and epoch_times_utc[0].minute < 45:
             obs_dates = sorted(set(obs_dates) | {epoch_times_utc[0].date() - timedelta(days=1)})
         if epoch_times_utc[-1].hour == 23 and epoch_times_utc[-1].minute >= 15:
             obs_dates = sorted(set(obs_dates) | {epoch_times_utc[-1].date() + timedelta(days=1)})
-        sp3_orbits, sp3_files = _fetch_sp3_for_dates(obs_dates, progress_cb=progress_cb)
+        sp3_orbits, sp3_files = _fetch_sp3_for_dates(obs_dates, need_beidou=need_beidou, progress_cb=progress_cb)
 
-    # Check if SP3 covers at least some of the active constellations
     sp3_filtered = {prn: val for prn, val in sp3_orbits.items() if prn[0] in allowed_prefixes}
 
     if sp3_filtered:
         rec_ecef = geodetic_to_ecef_wgs84(lat, lon, h_ell)
         rot_enu = _ecef_to_enu_matrix(lat, lon)
         sat_az_el: dict[int, dict[str, tuple[float, float]]] = {i: {} for i in range(len(epoch_times_utc))}
+        present_prefixes = {prn[0] for prn in sp3_filtered}
+        missing_consts = [
+            CONST_PREFIX_TO_NAME[p] for p in sorted(allowed_prefixes - present_prefixes) if p in CONST_PREFIX_TO_NAME
+        ]
 
         for prn, (t_nodes, pos_km) in sp3_filtered.items():
             interp_km = interpolate_sp3_lagrange(t_nodes, pos_km, target_times_s, order=9)
             valid = np.all(np.isfinite(interp_km), axis=1)
             if not np.any(valid):
                 continue
-            dx_m = interp_km[valid] * 1000.0 - rec_ecef[None, :]  # (K, 3)
-            enu = dx_m @ rot_enu.T  # (K, 3)
+            dx_m = interp_km[valid] * 1000.0 - rec_ecef[None, :]
+            enu = dx_m @ rot_enu.T
             horiz = np.hypot(enu[:, 0], enu[:, 1])
             el_arr = np.degrees(np.arctan2(enu[:, 2], np.maximum(1e-6, horiz)))
             az_arr = np.degrees(np.arctan2(enu[:, 0], enu[:, 1])) % 360.0
@@ -875,14 +923,17 @@ def compute_orbits_for_rinex_epochs(
                 if el_v > -5.0:
                     sat_az_el[int(ep_i)][prn] = (round(float(az_arr[idx_k]), 2), round(el_v, 2))
 
+        miss_note_sl = f" (opomba: {', '.join(missing_consts)} ni v tej SP3 datoteki)" if missing_consts else ""
+        miss_note_en = f" (note: {', '.join(missing_consts)} not present in this SP3 file)" if missing_consts else ""
         return {
             "sat_az_el": sat_az_el,
-            "orbit_source": "Precizne efemeride SP3 (uradne)",
-            "orbit_source_en": "Official Precise SP3 Orbits",
+            "orbit_source": "Precizne efemeride SP3 (MGEX)" if need_beidou and not missing_consts else "Precizne efemeride SP3 (uradne)",
+            "orbit_source_en": "Official MGEX SP3 Orbits" if need_beidou and not missing_consts else "Official Precise SP3 Orbits",
             "orbit_is_sp3": True,
             "sp3_files": sp3_files,
-            "orbit_note_sl": f"Uporabljene uradne SP3 efemeride ({', '.join(sp3_files)}) z 9. stopnjo Lagrangeove interpolacije.",
-            "orbit_note_en": f"Using official SP3 precise orbits ({', '.join(sp3_files)}) with 9th-order Lagrange interpolation.",
+            "missing_constellations": missing_consts,
+            "orbit_note_sl": f"Uporabljene uradne SP3 efemeride ({', '.join(sp3_files)}) z 9. stopnjo Lagrangeove interpolacije.{miss_note_sl}",
+            "orbit_note_en": f"Using official SP3 precise orbits ({', '.join(sp3_files)}) with 9th-order Lagrange interpolation.{miss_note_en}",
         }
 
     # Fallback to SGP4 CelesTrak TLE
@@ -904,6 +955,7 @@ def compute_orbits_for_rinex_epochs(
         "orbit_source_en": "SGP4 TLE (Predicted Orbits)",
         "orbit_is_sp3": False,
         "sp3_files": [],
+        "missing_constellations": [],
         "orbit_note_sl": note_sl,
         "orbit_note_en": note_en,
     }
@@ -963,6 +1015,8 @@ def compare_prediction_with_rinex(
     horizon_mask_deg: Sequence[float] | np.ndarray,
     *,
     elev_mask_deg: float = 10.0,
+    filter_below_cutoff: bool = True,
+    exclude_unhealthy_prns: bool = True,
     polar_sky_mask: np.ndarray | None = None,
     use_polar_sky_mask: bool = False,
     model_label_sl: str = "3D model ovir",
@@ -972,23 +1026,52 @@ def compare_prediction_with_rinex(
     from gnss_plan import compute_dop_from_az_el
 
     hor_arr = np.asarray(horizon_mask_deg, dtype=np.float64)
-    cutoff = float(elev_mask_deg)
+    cutoff = float(elev_mask_deg) if filter_below_cutoff else 0.0
     epoch_times_utc: list[datetime] = list(rinex_data["epoch_times_utc"])
     obs_by_ep: dict[int, set[str]] = rinex_data["observed_sats_by_epoch"]
     snr_map: dict[tuple[int, str], float] = rinex_data.get("snr_by_sat_epoch") or {}
     sat_az_el: dict[int, dict[str, tuple[float, float]]] = orbits_data["sat_az_el"]
     active_consts = set(rinex_data.get("observed_constellations") or ["GPS", "GLONASS", "Galileo", "BeiDou"])
+    missing_consts = set(orbits_data.get("missing_constellations") or [])
     step_min = float(rinex_data.get("eff_step_s", 30.0)) / 60.0
+
+    # Pre-scan: detect min observed elevation in RINEX + unhealthy/receiver-excluded high-elevation PRNs (0 obs & >=15 min above 45°)
+    obs_els_all: list[float] = []
+    prn_obs_count: dict[str, int] = {}
+    prn_high_el_epochs: dict[str, int] = {}
+    prn_high_el_max: dict[str, float] = {}
+    prn_all_els: dict[str, list[float]] = {}
+    for ep_i in range(len(epoch_times_utc)):
+        obs_s = obs_by_ep.get(ep_i, set())
+        ep_o = sat_az_el.get(ep_i, {})
+        for prn, (_az, el_d) in ep_o.items():
+            if CONST_PREFIX_TO_NAME.get(prn[0]) not in active_consts:
+                continue
+            prn_all_els.setdefault(prn, []).append(el_d)
+            if prn in obs_s:
+                prn_obs_count[prn] = prn_obs_count.get(prn, 0) + 1
+                if el_d > 0.0:
+                    obs_els_all.append(el_d)
+            if el_d >= 45.0:
+                prn_high_el_epochs[prn] = prn_high_el_epochs.get(prn, 0) + 1
+                if el_d > prn_high_el_max.get(prn, 0.0):
+                    prn_high_el_max[prn] = el_d
+
+    min_rinex_el_deg = round(float(np.min(obs_els_all)), 1) if obs_els_all else None
+    min_high_epochs = max(2, int(round(15.0 / max(0.2, step_min)))) if len(epoch_times_utc) >= 6 else 2
+    unhealthy_prns: set[str] = {
+        prn
+        for prn, hi_cnt in prn_high_el_epochs.items()
+        if prn_obs_count.get(prn, 0) == 0 and hi_cnt >= min_high_epochs and prn_high_el_max.get(prn, 0.0) >= 45.0
+    }
+    excluded_prns = unhealthy_prns if exclude_unhealthy_prns else set()
 
     # Counters
     tot_tp = tot_tn = tot_fp = tot_fn = 0
     const_counts: dict[str, list[int]] = {c: [0, 0, 0, 0] for c in ("GPS", "GLONASS", "Galileo", "BeiDou")}
-
-    # 8-sector azimuth buckets (N, NE, E, SE, S, SW, W, NW)
     az_sector_names = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
     az_counts: dict[str, list[int]] = {s: [0, 0, 0, 0] for s in az_sector_names}
 
-    # Per-PRN accumulators
     per_prn: dict[str, dict[str, Any]] = {}
     records: list[dict[str, Any]] = []
     timeline_rows: list[dict[str, Any]] = []
@@ -1004,15 +1087,28 @@ def compare_prediction_with_rinex(
         rnx_az_l: list[float] = []
         rnx_el_l: list[float] = []
 
-        # Evaluate every PRN with computed orbit in active constellations
         for prn, (az_d, el_d) in ep_orbits.items():
             const_name = CONST_PREFIX_TO_NAME.get(prn[0])
             if const_name not in active_consts:
                 continue
             in_rinex = prn in obs_sats
 
-            # Only evaluate satellites above cutoff OR actually observed in RINEX
-            if el_d < cutoff and not in_rinex:
+            # Strictly respect cutoff filter when filter_below_cutoff=True (never count < cutoff RINEX obs as FN!)
+            if filter_below_cutoff:
+                if el_d < cutoff:
+                    continue
+            else:
+                if el_d <= 0.0 and not in_rinex:
+                    continue
+
+            # Track unhealthy/excluded PRNs in per_prn for transparency, but skip from confusion/PDOP stats
+            if prn in excluded_prns:
+                p_ex = per_prn.setdefault(
+                    prn,
+                    {"prn": prn, "constellation": const_name, "tp": 0, "tn": 0, "fp": 0, "fn": 0, "els": [], "snrs": [], "unhealthy": True},
+                )
+                p_ex["fp"] += 1
+                p_ex["els"].append(el_d)
                 continue
 
             hor_el = _horizon_at_azimuth(hor_arr, az_d)
@@ -1071,16 +1167,7 @@ def compare_prediction_with_rinex(
 
             p_acc = per_prn.setdefault(
                 prn,
-                {
-                    "prn": prn,
-                    "constellation": const_name,
-                    "tp": 0,
-                    "tn": 0,
-                    "fp": 0,
-                    "fn": 0,
-                    "els": [],
-                    "snrs": [],
-                },
+                {"prn": prn, "constellation": const_name, "tp": 0, "tn": 0, "fp": 0, "fn": 0, "els": [], "snrs": [], "unhealthy": False},
             )
             p_acc[state.lower()] += 1
             p_acc["els"].append(el_d)
@@ -1116,9 +1203,10 @@ def compare_prediction_with_rinex(
     per_constellation: dict[str, dict[str, Any]] = {}
     for c_name in ("GPS", "GLONASS", "Galileo", "BeiDou"):
         if c_name in active_consts:
-            per_constellation[c_name] = _confusion_metrics(*const_counts[c_name])
+            m_c = _confusion_metrics(*const_counts[c_name])
+            m_c["missing_in_sp3"] = bool(c_name in missing_consts or m_c["total"] == 0)
+            per_constellation[c_name] = m_c
 
-    # Satellite count & PDOP summary statistics
     if not timeline_df.empty:
         diff_cnt = timeline_df["rinex_count"].to_numpy(dtype=np.float64) - timeline_df["pred_count"].to_numpy(dtype=np.float64)
         count_rmse = round(float(np.sqrt(np.mean(diff_cnt * diff_cnt))), 2)
@@ -1139,7 +1227,6 @@ def compare_prediction_with_rinex(
         count_rmse = count_mae = count_bias = mean_pred_cnt = mean_rnx_cnt = 0.0
         mean_pred_pdop = mean_rnx_pdop = pdop_mae = float("nan")
 
-    # Per-satellite breakdown DataFrame
     per_sat_rows: list[dict[str, Any]] = []
     for prn in sorted(per_prn.keys()):
         d = per_prn[prn]
@@ -1153,7 +1240,9 @@ def compare_prediction_with_rinex(
         mean_el = round(float(np.mean(d["els"])), 1) if d["els"] else 0.0
         mean_snr = round(float(np.mean(d["snrs"])), 1) if d["snrs"] else None
 
-        if match_pct >= 90.0:
+        if d.get("unhealthy") or prn in unhealthy_prns:
+            status_lbl = "⚠️ Izklopljen v sprejemniku (0 min pri >45°)"
+        elif match_pct >= 90.0:
             status_lbl = "✅ Popolno ujemanje"
         elif fn_p > fp_p and fn_p >= 2:
             status_lbl = "🔵 Dodaten v RINEX"
@@ -1178,7 +1267,6 @@ def compare_prediction_with_rinex(
         )
     per_sat_df = pd.DataFrame(per_sat_rows)
 
-    # 8-sector Azimuth Discrepancy DataFrame
     az_rows: list[dict[str, Any]] = []
     for sec in az_sector_names:
         m_s = _confusion_metrics(*az_counts[sec])
@@ -1216,6 +1304,12 @@ def compare_prediction_with_rinex(
         "mean_rinex_pdop": mean_rnx_pdop,
         "pdop_mae": pdop_mae,
         "elev_mask_deg": cutoff,
+        "filter_below_cutoff": bool(filter_below_cutoff),
+        "exclude_unhealthy_prns": bool(exclude_unhealthy_prns),
+        "min_rinex_el_deg": min_rinex_el_deg,
+        "unhealthy_prns": sorted(unhealthy_prns),
+        "excluded_prns": sorted(excluded_prns),
+        "missing_constellations": sorted(missing_consts),
         "horizon_mask_deg": hor_arr.tolist(),
         "orbit_source": orbits_data.get("orbit_source", ""),
         "orbit_source_en": orbits_data.get("orbit_source_en", ""),
