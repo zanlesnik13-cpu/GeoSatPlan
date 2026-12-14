@@ -2279,7 +2279,7 @@ def _fetch_meta_canopy_height_grid_uncached(
             .unmask(0)
             .toFloat()
             .setDefaultProjection(native_proj)
-            .reduceResolution(reducer=ee.Reducer.max(), maxPixels=256)
+            .reduceResolution(reducer=ee.Reducer.percentile([75]), maxPixels=256)
             .reproject(crs=crs_str, scale=res_f)
         )
 
@@ -2362,10 +2362,10 @@ def _fetch_meta_canopy_height_grid_uncached(
             else:
                 raise _MetaCanopyFetchFailed("neveljavna oblika matrike GEE")
 
-        # Clean NaN/Inf, filter noise < 2.0 m (grass/low shrubs -> 0.0 m), clamp 2.0–45.0 m
+        # Clean NaN/Inf, filter noise < 2.5 m (grass/low shrubs -> 0.0 m), clamp 2.5–45.0 m
         arr_2d = np.where(np.isfinite(arr_2d), arr_2d, 0.0).astype(np.float32)
-        arr_2d = np.where(arr_2d >= 2.0, np.clip(arr_2d, 2.0, 45.0), 0.0).astype(np.float32)
-        tree_px = int(np.sum(arr_2d >= 2.0))
+        arr_2d = np.where(arr_2d >= 2.5, np.clip(arr_2d, 2.5, 45.0), 0.0).astype(np.float32)
+        tree_px = int(np.sum(arr_2d >= 2.5))
         max_h = float(np.max(arr_2d)) if arr_2d.size else 0.0
         status_str = f"active ({tree_px} px, max {max_h:.1f} m)" if tree_px > 0 else "active (0 tree px)"
         return arr_2d, x_coords, y_coords, status_str

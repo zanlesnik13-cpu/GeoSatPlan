@@ -4506,8 +4506,100 @@ def _build_draw_overlay_feature_group(
     return fg
 
 
-def _build_gnss_station_base_map(lang: str = "sl") -> folium.Map:
-    """Static Folium base map for GNSS station picker (constant JS hash)."""
+def _build_photo_orientations_fg(
+    lat: float,
+    lon: float,
+    photo_orientations: list[dict[str, Any]],
+    lang: str = "sl",
+) -> folium.FeatureGroup:
+    """Toggleable FeatureGroup drawing directional camera FOV wedges, arrows & #1/#2 badges on the station map."""
+    fg_name = "📷 Orientacija fotografij" if lang == "sl" else "📷 Photo orientations"
+    fg = folium.FeatureGroup(name=fg_name, show=True)
+    palette = ["#2563EB", "#0D9488", "#D97706", "#7C3AED", "#DC2626", "#059669", "#0284C7", "#EA580C"]
+    cos_lat = max(0.2, math.cos(math.radians(float(lat))))
+    m_per_deg_lat = 111_132.0
+    m_per_deg_lon = 111_320.0 * cos_lat
+
+    def _offset_ll(dist_m: float, az_deg: float) -> list[float]:
+        rad = math.radians(float(az_deg))
+        dlat = (float(dist_m) * math.cos(rad)) / m_per_deg_lat
+        dlon = (float(dist_m) * math.sin(rad)) / m_per_deg_lon
+        return [float(lat) + dlat, float(lon) + dlon]
+
+    radius_wedge_m = 42.0
+    radius_ray_m = 48.0
+    radius_badge_m = 53.0
+
+    for idx_draw, item in enumerate(photo_orientations):
+        if not isinstance(item, dict) or not item.get("enabled", True):
+            continue
+        az = float(item.get("azimuth_deg", 0.0)) % 360.0
+        hfov = max(15.0, min(130.0, float(item.get("hfov_deg", 68.0))))
+        lbl = str(item.get("label") or f"#{idx_draw + 1}")
+        fname = str(item.get("filename") or lbl)
+        lens_lbl = str(item.get("lens_label") or "")
+        col = palette[int(item.get("index", idx_draw)) % len(palette)]
+
+        # Build FOV wedge polygon
+        half = 0.5 * hfov
+        arc_pts = [[float(lat), float(lon)]]
+        for s in range(9):
+            a_s = (az - half + (hfov * float(s) / 8.0)) % 360.0
+            arc_pts.append(_offset_ll(radius_wedge_m, a_s))
+        arc_pts.append([float(lat), float(lon)])
+
+        tip_lens = f" ({lens_lbl})" if lens_lbl else ""
+        tip_txt = (
+            f"{lbl} — {fname} · Azimut: {az:.0f}° · HFOV: {hfov:.0f}°{tip_lens}"
+            if lang == "sl"
+            else f"{lbl} — {fname} · Azimuth: {az:.0f}° · HFOV: {hfov:.0f}°{tip_lens}"
+        )
+        folium.Polygon(
+            locations=arc_pts,
+            color=col,
+            weight=1.5,
+            opacity=0.85,
+            fill=True,
+            fill_color=col,
+            fill_opacity=0.14,
+            tooltip=tip_txt,
+        ).add_to(fg)
+
+        # Central sightline arrow ray
+        tip_pt = _offset_ll(radius_ray_m, az)
+        folium.PolyLine(
+            locations=[[float(lat), float(lon)], tip_pt],
+            color=col,
+            weight=2.4,
+            opacity=0.92,
+            tooltip=tip_txt,
+        ).add_to(fg)
+
+        # Compact numbered badge (#1, #2, ...)
+        badge_pt = _offset_ll(radius_badge_m, az)
+        folium.Marker(
+            location=badge_pt,
+            tooltip=tip_txt,
+            icon=folium.DivIcon(
+                html=(
+                    f'<div style="background:#FFFFFF;color:{col};border:2px solid {col};'
+                    f'border-radius:999px;font-size:10px;font-weight:800;line-height:18px;'
+                    f'width:22px;height:22px;text-align:center;box-shadow:0 1px 4px rgba(0,0,0,0.35);'
+                    f'transform:translate(-11px,-11px);">{html.escape(lbl)}</div>'
+                )
+            ),
+        ).add_to(fg)
+
+    return fg
+
+
+def _build_gnss_station_base_map(
+    lang: str = "sl",
+    station_lat: float | None = None,
+    station_lon: float | None = None,
+    photo_orientations: list[dict[str, Any]] | None = None,
+) -> folium.Map:
+    """Static Folium base map for GNSS station picker (with optional toggleable photo orientation cones)."""
     fmap = folium.Map(
         location=[SLOVENIA_CENTER_LAT, SLOVENIA_CENTER_LON],
         zoom_start=14,
@@ -4518,6 +4610,13 @@ def _build_gnss_station_base_map(lang: str = "sl") -> folium.Map:
     )
     Fullscreen(position="topleft").add_to(fmap)
     _add_standard_basemaps(fmap, active_key="satellite", lang=lang)
+    if (
+        photo_orientations
+        and station_lat is not None
+        and station_lon is not None
+        and any(isinstance(p, dict) and p.get("enabled", True) for p in photo_orientations)
+    ):
+        _build_photo_orientations_fg(float(station_lat), float(station_lon), photo_orientations, lang=lang).add_to(fmap)
     folium.LayerControl(position="topright", collapsed=True).add_to(fmap)
     return fmap
 
@@ -11753,17 +11852,20 @@ def _run_sky_photo_segmentation_cached(
     north_offset_deg: float = 0.0,
     mirror_east_west: bool = True,
     heading_deg: float | None = None,
+    hfov_deg: float = 68.0,
+    vfov_deg: float = 52.0,
 ) -> dict[str, Any]:
     """Cached automatic sky/obstacle segmentation for 360° & field phone photos."""
-    from sky_photo import load_sky_image, segment_sky_and_obstacles
-
-    img_rgb, meta = load_sky_image(photo_bytes, max_dim=1024)
-    res = segment_sky_and_obstacles(
+    _sp_mod = _load_sky_photo_module()
+    img_rgb, meta = _sp_mod.load_sky_image(photo_bytes, max_dim=1024)
+    res = _sp_mod.segment_sky_and_obstacles(
         img_rgb,
         photo_mode=photo_mode,
         sensitivity=float(sensitivity),
         north_offset_deg=float(north_offset_deg),
         heading_deg=heading_deg,
+        hfov_deg=float(hfov_deg),
+        vfov_deg=float(vfov_deg),
         mirror_east_west=bool(mirror_east_west),
         out_size=640,
         exif=meta,
@@ -11777,7 +11879,11 @@ def _load_sky_photo_module() -> Any:
     import importlib
     import sky_photo as _sp_mod
 
-    if not hasattr(_sp_mod, "average_exif_locations") or not hasattr(_sp_mod, "stitch_multi_sky_photos"):
+    if (
+        not hasattr(_sp_mod, "average_exif_locations")
+        or not hasattr(_sp_mod, "stitch_multi_sky_photos")
+        or not hasattr(_sp_mod, "compute_fov_from_focal_35mm")
+    ):
         _sp_mod = importlib.reload(_sp_mod)
     return _sp_mod
 
@@ -11787,14 +11893,27 @@ def _run_multi_sky_photo_stitch_cached(
     photo_bytes_tuple: tuple[bytes, ...],
     sensitivity: float = 0.0,
     north_offset_deg: float = 0.0,
+    lens_preset: str = "auto",
+    custom_hfov_deg: float | None = None,
+    photo_azimuth_overrides_tuple: tuple[tuple[int, float], ...] = (),
+    enabled_indices_tuple: tuple[int, ...] | None = None,
+    filenames_tuple: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """Cached multi-photo 360° 2D overlap stitching & sky/obstacle segmentation."""
     _sp_mod = _load_sky_photo_module()
+    az_ovr = {int(k): float(v) for k, v in photo_azimuth_overrides_tuple} if photo_azimuth_overrides_tuple else None
+    en_idx = list(enabled_indices_tuple) if enabled_indices_tuple is not None else None
+    fnames = list(filenames_tuple) if filenames_tuple else None
     return _sp_mod.stitch_multi_sky_photos(
         list(photo_bytes_tuple),
         sensitivity=float(sensitivity),
         north_offset_deg=float(north_offset_deg),
         out_size=640,
+        lens_preset=str(lens_preset or "auto"),
+        custom_hfov_deg=custom_hfov_deg,
+        photo_azimuth_overrides=az_ovr,
+        enabled_indices=en_idx,
+        filenames=fnames,
     )
 
 
@@ -21719,7 +21838,13 @@ def main() -> None:
 
         def _render_gnss_station_map(map_height: int = 440, key_suffix: str = "map") -> None:
             gnss_map_key = f"ws5_gnss_station_picker_{key_suffix}"
-            m_gnss_base = _build_gnss_station_base_map(lang=lang)
+            _active_p_orients = st.session_state.get("_ws5_active_photo_orientations")
+            m_gnss_base = _build_gnss_station_base_map(
+                lang=lang,
+                station_lat=g_lat_cur,
+                station_lon=g_lon_cur,
+                photo_orientations=_active_p_orients if isinstance(_active_p_orients, list) else None,
+            )
             gnss_fg = _build_gnss_station_overlay_fg(g_lat_cur, g_lon_cur)
             eff_center, eff_zoom = _resolve_st_folium_camera(
                 gnss_map_key,
@@ -22172,6 +22297,7 @@ def main() -> None:
 
             _photo_sky_res_run: dict[str, Any] | None = None
             _photo_analysis_mode_run: str = "fused"
+            _photo_fusion_strategy_run: str = "photo_priority"
             with st.expander(
                 "📷 360° / terenska fotografija neba (avtomatska maska ovir)"
                 if lang == "sl"
@@ -22198,12 +22324,37 @@ def main() -> None:
                         else "📷 Photo Only (fast — satellite tracks directly on photo)"
                     ),
                 }
+                _lens_labels = {
+                    "auto": "Samodejno iz EXIF (priporočeno)" if lang == "sl" else "Auto from EXIF (recommended)",
+                    "ultrawide_05x": "Ultra-širokokotna (0,5× · ~14 mm · ~104°)" if lang == "sl" else "Ultra-wide (0.5× · ~14 mm · ~104°)",
+                    "wide_1x": "Glavna kamera (1× · ~26 mm · ~70°)" if lang == "sl" else "Main wide camera (1× · ~26 mm · ~70°)",
+                    "manual": "Ročni vidni kot (HFOV)" if lang == "sl" else "Manual FOV (HFOV)",
+                }
+                _fusion_labels = {
+                    "photo_priority": (
+                        "Prednost terenski fotografiji (in-situ)"
+                        if lang == "sl"
+                        else "Prioritize field photo (in-situ)"
+                    ),
+                    "conservative_max": (
+                        "Konzervativni maksimum: max(foto, 3D model)"
+                        if lang == "sl"
+                        else "Conservative max: max(photo, 3D model)"
+                    ),
+                }
 
-                if _sky_photo_files and len(_sky_photo_files) == 1:
+                if not _sky_photo_files:
+                    if st.session_state.get("_ws5_active_photo_orientations"):
+                        st.session_state["_ws5_active_photo_orientations"] = []
+                        st.session_state["_ws5_active_photo_orientations_sig"] = None
+                        st.rerun()
+
+                elif _sky_photo_files and len(_sky_photo_files) == 1:
+                    _sp_mod = _load_sky_photo_module()
                     _sky_photo_file = _sky_photo_files[0]
                     _sp_bytes = bytes(_sky_photo_file.getvalue())
                     _sp_sig = (str(_sky_photo_file.name), int(len(_sp_bytes)))
-                    _sp_exif = extract_photo_exif(_sp_bytes)
+                    _sp_exif = _sp_mod.extract_photo_exif(_sp_bytes)
 
                     # Auto-apply EXIF GPS & compass heading ONCE per newly uploaded photo (never overwrites subsequent manual edits!)
                     _ex_hdg_val: float | None = None
@@ -22275,6 +22426,50 @@ def main() -> None:
                             key="ws5_sky_photo_analysis_mode",
                         )
 
+                    if _photo_analysis_mode_run == "fused":
+                        _photo_fusion_strategy_run = st.radio(
+                            "Združevanje fotografije in 3D modela" if lang == "sl" else "Photo + 3D model fusion rule",
+                            options=["photo_priority", "conservative_max"],
+                            format_func=lambda k: _fusion_labels[k],
+                            index=0,
+                            horizontal=True,
+                            key="ws5_sky_photo_fusion_strategy",
+                        )
+
+                    _ln1, _ln2 = st.columns([1.1, 1.0])
+                    with _ln1:
+                        _sp_lens_sel = st.selectbox(
+                            "Objektiv / Vidni kot (FOV)" if lang == "sl" else "Camera lens / FOV",
+                            options=list(_lens_labels.keys()),
+                            format_func=lambda k: _lens_labels[k],
+                            index=0,
+                            key="ws5_sky_photo_lens_preset",
+                        )
+                    with _ln2:
+                        if _sp_lens_sel == "manual":
+                            _sp_custom_hfov: float | None = float(
+                                st.slider(
+                                    "Horizontalni vidni kot (HFOV) [°]" if lang == "sl" else "Horizontal FOV [°]",
+                                    min_value=40,
+                                    max_value=120,
+                                    value=70,
+                                    step=2,
+                                    key="ws5_sky_photo_custom_hfov",
+                                )
+                            )
+                        else:
+                            _sp_custom_hfov = None
+
+                    # Resolve single-photo HFOV/VFOV from EXIF or preset
+                    _f35_s = _sp_exif.get("focal_35mm")
+                    _eff_hf_s, _eff_vf_s, _, _eff_lens_lbl = _sp_mod.compute_fov_from_focal_35mm(
+                        float(_f35_s) if (_f35_s is not None and math.isfinite(float(_f35_s))) else None,
+                        4000,
+                        3000,
+                        lens_preset="custom" if _sp_lens_sel == "manual" else str(_sp_lens_sel),
+                        custom_hfov_deg=_sp_custom_hfov,
+                    )
+
                     _pt1, _pt2, _pt3 = st.columns([1.1, 1.1, 0.9], vertical_alignment="center")
                     with _pt1:
                         _sp_sens = st.slider(
@@ -22287,7 +22482,7 @@ def main() -> None:
                         )
                     with _pt2:
                         _sp_north = st.slider(
-                            "Poravnava severa [°]" if lang == "sl" else "North alignment [°]",
+                            "Poravnava severa / azimut [°]" if lang == "sl" else "North alignment / azimuth [°]",
                             min_value=0,
                             max_value=359,
                             value=int(st.session_state.get("ws5_sky_photo_north_deg", 0)),
@@ -22317,6 +22512,8 @@ def main() -> None:
                             north_offset_deg=float(_sp_north),
                             mirror_east_west=bool(_sp_mirror),
                             heading_deg=_sp_heading_in,
+                            hfov_deg=float(_eff_hf_s),
+                            vfov_deg=float(_eff_vf_s),
                         )
                         _det_m = str(_photo_sky_res_run.get("photo_mode") or "auto")
                         _det_lbl = _pm_labels.get(_det_m, _det_m)
@@ -22325,6 +22522,33 @@ def main() -> None:
                         _obs_arr = np.asarray(_obs_raw if _obs_raw is not None else np.ones(360), dtype=bool)
                         _hor_arr = np.asarray(_hor_raw if _hor_raw is not None else np.zeros(360), dtype=np.float64)
                         _mean_el_obs = float(np.mean(_hor_arr[_obs_arr])) if np.any(_obs_arr) else 0.0
+
+                        # Sync single-photo directional cone to the main GNSS station picker map
+                        if _det_m == "standard_phone":
+                            _az_view_1 = float(_photo_sky_res_run.get("heading_deg", _sp_north)) % 360.0
+                            _single_orients = [
+                                {
+                                    "index": 0,
+                                    "label": "#1",
+                                    "filename": str(_sky_photo_file.name),
+                                    "enabled": True,
+                                    "azimuth_deg": round(_az_view_1, 1),
+                                    "exif_heading_deg": round(float(_ex_hdg_val) % 360.0, 1) if _ex_hdg_val is not None else None,
+                                    "hfov_deg": round(float(_eff_hf_s), 1),
+                                    "vfov_deg": round(float(_eff_vf_s), 1),
+                                    "focal_35mm": _f35_s,
+                                    "lens_label": _eff_lens_lbl,
+                                }
+                            ]
+                            _or_sig_1 = (("#1", round(_az_view_1, 1), round(float(_eff_hf_s), 1), True),)
+                            if st.session_state.get("_ws5_active_photo_orientations_sig") != _or_sig_1:
+                                st.session_state["_ws5_active_photo_orientations"] = _single_orients
+                                st.session_state["_ws5_active_photo_orientations_sig"] = _or_sig_1
+                                st.rerun()
+                        else:
+                            if st.session_state.get("_ws5_active_photo_orientations"):
+                                st.session_state["_ws5_active_photo_orientations"] = []
+                                st.session_state["_ws5_active_photo_orientations_sig"] = None
 
                         if _det_m == "standard_phone":
                             _pv_l, _pv_r = st.columns([1.35, 1.0], gap="medium", vertical_alignment="center")
@@ -22348,10 +22572,10 @@ def main() -> None:
                                         f'<div style="font-size:12.5px;color:#334155;line-height:1.65;">'
                                         f'• <b>Odprto nebo v kadru:</b> {_open_frame_pct:.1f} %<br>'
                                         f'• <b>Povprečna višina ovir:</b> {_mean_el_obs:.1f}°<br>'
-                                        f'• <b>Azimut pogleda:</b> {_az_view:.0f}° (±34° sektor)'
+                                        f'• <b>Azimut pogleda:</b> {_az_view:.0f}° (±{0.5 * _eff_hf_s:.0f}° sektor · {html.escape(_eff_lens_lbl)})'
                                         f'</div>'
                                         f'<div style="font-size:11.5px;color:#64748B;margin-top:8px;padding-top:8px;border-top:1px dashed #CBD5E1;">'
-                                        f'ℹ️ Polni 360° polarni Skyplot zahteva 360° fotografijo ali več prekrivajočih fotografij okrog obzorja.'
+                                        f'ℹ️ Smer pogleda je prikazana na zemljevidu zgoraj (sloj <b>Orientacija fotografij</b>).'
                                         f'</div></div>'
                                         if lang == "sl"
                                         else f'<div style="background:#F8FAFC;border:1px solid #E2E8F0;border-radius:12px;padding:12px 14px;">'
@@ -22359,10 +22583,10 @@ def main() -> None:
                                         f'<div style="font-size:12.5px;color:#334155;line-height:1.65;">'
                                         f'• <b>Open sky in frame:</b> {_open_frame_pct:.1f}%<br>'
                                         f'• <b>Mean obstacle elevation:</b> {_mean_el_obs:.1f}°<br>'
-                                        f'• <b>View azimuth:</b> {_az_view:.0f}° (±34° sector)'
+                                        f'• <b>View azimuth:</b> {_az_view:.0f}° (±{0.5 * _eff_hf_s:.0f}° sector · {html.escape(_eff_lens_lbl)})'
                                         f'</div>'
                                         f'<div style="font-size:11.5px;color:#64748B;margin-top:8px;padding-top:8px;border-top:1px dashed #CBD5E1;">'
-                                        f'ℹ️ A full 360° polar Skyplot requires a 360° sky photo or multiple overlapping photos around the horizon.'
+                                        f'ℹ️ View cone is shown on the map above (layer <b>Photo orientations</b>).'
                                         f'</div></div>'
                                     ),
                                     unsafe_allow_html=True,
@@ -22414,6 +22638,7 @@ def main() -> None:
                     try:
                         _sp_mod = _load_sky_photo_module()
                         _mp_bytes_tuple = tuple(bytes(f.getvalue()) for f in _sky_photo_files)
+                        _mp_names_tuple = tuple(str(f.name) for f in _sky_photo_files)
                         _mp_sig = tuple((str(f.name), int(len(b))) for f, b in zip(_sky_photo_files, _mp_bytes_tuple))
                         _gps_avg = _sp_mod.average_exif_locations(_mp_bytes_tuple)
                     except Exception as _mp_init_exc:
@@ -22423,8 +22648,15 @@ def main() -> None:
                             else f"Error reading uploaded photos: {_mp_init_exc}"
                         )
                         _mp_bytes_tuple = ()
+                        _mp_names_tuple = ()
                         _mp_sig = ()
                         _gps_avg = {"has_gps": False}
+
+                    # Reset per-photo manual azimuth overrides when a NEW set of photos is uploaded
+                    if _mp_sig and st.session_state.get("_ws5_photo_ovr_sig") != _mp_sig:
+                        st.session_state["_ws5_photo_ovr_sig"] = _mp_sig
+                        st.session_state["_ws5_photo_az_overrides"] = {}
+                        st.session_state["_ws5_photo_enabled_indices"] = None
 
                     # Auto-apply averaged EXIF GPS ONCE per upload set (manual tweaks afterwards remain intact!)
                     if _mp_sig and st.session_state.get("_ws5_sky_photo_applied_sig") != _mp_sig:
@@ -22464,6 +22696,39 @@ def main() -> None:
                         horizontal=True,
                         key="ws5_sky_photo_analysis_mode",
                     )
+                    if _photo_analysis_mode_run == "fused":
+                        _photo_fusion_strategy_run = st.radio(
+                            "Združevanje fotografije in 3D modela" if lang == "sl" else "Photo + 3D model fusion rule",
+                            options=["photo_priority", "conservative_max"],
+                            format_func=lambda k: _fusion_labels[k],
+                            index=0,
+                            horizontal=True,
+                            key="ws5_sky_photo_fusion_strategy",
+                        )
+
+                    _ml1, _ml2 = st.columns([1.15, 1.0])
+                    with _ml1:
+                        _mp_lens_sel = st.selectbox(
+                            "Objektiv / Vidni kot (FOV)" if lang == "sl" else "Camera lens / FOV",
+                            options=list(_lens_labels.keys()),
+                            format_func=lambda k: _lens_labels[k],
+                            index=0,
+                            key="ws5_sky_photo_lens_preset",
+                        )
+                    with _ml2:
+                        if _mp_lens_sel == "manual":
+                            _mp_custom_hfov: float | None = float(
+                                st.slider(
+                                    "Horizontalni vidni kot (HFOV) [°]" if lang == "sl" else "Horizontal FOV [°]",
+                                    min_value=40,
+                                    max_value=120,
+                                    value=70,
+                                    step=2,
+                                    key="ws5_sky_photo_custom_hfov",
+                                )
+                            )
+                        else:
+                            _mp_custom_hfov = None
 
                     _mt1, _mt2 = st.columns(2)
                     with _mt1:
@@ -22477,7 +22742,7 @@ def main() -> None:
                         )
                     with _mt2:
                         _sp_north = st.slider(
-                            "Poravnava severa [°]" if lang == "sl" else "North alignment [°]",
+                            "Skupna poravnava severa [°]" if lang == "sl" else "Global north offset [°]",
                             min_value=0,
                             max_value=359,
                             value=int(st.session_state.get("ws5_sky_photo_north_deg", 0)),
@@ -22487,11 +22752,33 @@ def main() -> None:
 
                     if _mp_bytes_tuple:
                         try:
+                            _az_ov_dict = dict(st.session_state.get("_ws5_photo_az_overrides") or {})
+                            _az_ov_tup = tuple(sorted((int(k), round(float(v), 1)) for k, v in _az_ov_dict.items()))
+                            _en_raw = st.session_state.get("_ws5_photo_enabled_indices")
+                            _en_tup = tuple(sorted(int(x) for x in _en_raw)) if _en_raw is not None else None
+
                             _photo_sky_res_run = _run_multi_sky_photo_stitch_cached(
                                 photo_bytes_tuple=_mp_bytes_tuple,
                                 sensitivity=float(_sp_sens),
                                 north_offset_deg=float(_sp_north),
+                                lens_preset=str(_mp_lens_sel),
+                                custom_hfov_deg=_mp_custom_hfov,
+                                photo_azimuth_overrides_tuple=_az_ov_tup,
+                                enabled_indices_tuple=_en_tup,
+                                filenames_tuple=_mp_names_tuple,
                             )
+
+                            # Sync photo orientation cones to the main GNSS station picker map
+                            _p_orients = list(_photo_sky_res_run.get("photo_orientations") or [])
+                            _or_sig = tuple(
+                                (p.get("label"), round(float(p.get("azimuth_deg", 0.0)), 1), round(float(p.get("hfov_deg", 68.0)), 1), bool(p.get("enabled", True)))
+                                for p in _p_orients
+                            )
+                            if _p_orients and st.session_state.get("_ws5_active_photo_orientations_sig") != _or_sig:
+                                st.session_state["_ws5_active_photo_orientations"] = _p_orients
+                                st.session_state["_ws5_active_photo_orientations_sig"] = _or_sig
+                                st.rerun()
+
                             _hor_raw_m = _photo_sky_res_run.get("horizon_deg")
                             _obs_raw_m = _photo_sky_res_run.get("observed_sector_mask")
                             _hor_m = np.asarray(_hor_raw_m if _hor_raw_m is not None else np.zeros(360), dtype=np.float64)
@@ -22503,14 +22790,16 @@ def main() -> None:
                                 or _photo_sky_res_run.get("alignment_method")
                                 or ""
                             )
+                            _det_hfov_m = float(_photo_sky_res_run.get("detected_hfov_deg", 68.0))
+                            _det_lens_m = str(_photo_sky_res_run.get("detected_lens_label") or "")
 
                             if _photo_sky_res_run.get("stitched_panorama_overlay_jpeg"):
                                 st.image(
                                     _photo_sky_res_run["stitched_panorama_overlay_jpeg"],
                                     caption=(
-                                        f"Sestavljeni panoramski predogled zaznanih ovir ({_cov_deg:.0f}° pokritost · rdeča = ovire, zelena = nebo, rumena = horizont)"
+                                        f"Sestavljeni panoramski predogled zaznanih ovir ({_cov_deg:.0f}° pokritost · HFOV {_det_hfov_m:.0f}° · rdeča = ovire, zelena = nebo, rumena = horizont)"
                                         if lang == "sl"
-                                        else f"Stitched panorama obstacle verification ({_cov_deg:.0f}° coverage · red = obstacles, green = sky, yellow = horizon)"
+                                        else f"Stitched panorama obstacle verification ({_cov_deg:.0f}° coverage · HFOV {_det_hfov_m:.0f}° · red = obstacles, green = sky, yellow = horizon)"
                                     ),
                                     width="stretch",
                                 )
@@ -22544,9 +22833,86 @@ def main() -> None:
                                     "Pokritost obzorja" if lang == "sl" else "Azimuth coverage",
                                     f"{_cov_deg:.0f}°",
                                 )
+                                _lens_cap = f" · **{'Objektiv' if lang == 'sl' else 'Lens'}:** {_det_lens_m}" if _det_lens_m else ""
                                 st.caption(
-                                    f"🧭 **{'Poravnava' if lang == 'sl' else 'Alignment'}:** {_align_lbl}"
+                                    f"🧭 **{'Poravnava' if lang == 'sl' else 'Alignment'}:** {_align_lbl}{_lens_cap}"
                                 )
+                                st.caption(
+                                    "🗺️ Smeri posameznih fotografij (#1, #2, …) so prikazane na zemljevidu lokacije zgoraj."
+                                    if lang == "sl"
+                                    else "🗺️ Individual photo directions (#1, #2, …) are shown on the location map above."
+                                )
+
+                            # Compact per-photo orientation & manual azimuth editor
+                            if _p_orients:
+                                with st.expander(
+                                    "🧭 Orientacija posameznih posnetkov (ročni popravek azimuta)"
+                                    if lang == "sl"
+                                    else "🧭 Per-photo orientation (manual azimuth adjustment)",
+                                    expanded=False,
+                                ):
+                                    _ed_rows = [
+                                        {
+                                            "Vključi": bool(p.get("enabled", True)),
+                                            "Oznaka": str(p.get("label", "")),
+                                            "Datoteka": str(p.get("filename", "")),
+                                            "Azimut [°]": round(float(p.get("azimuth_deg", 0.0)), 1),
+                                            "EXIF [°]": (
+                                                f"{float(p['exif_heading_deg']):.0f}°"
+                                                if p.get("exif_heading_deg") is not None
+                                                else "—"
+                                            ),
+                                            "Objektiv": f"{p.get('lens_label', '')} · {float(p.get('hfov_deg', 68.0)):.0f}°",
+                                        }
+                                        for p in _p_orients
+                                    ]
+                                    _ed_df = pd.DataFrame(_ed_rows)
+                                    _edited_df = st.data_editor(
+                                        _ed_df,
+                                        hide_index=True,
+                                        width="stretch",
+                                        disabled=["Oznaka", "Datoteka", "EXIF [°]", "Objektiv"],
+                                        column_config={
+                                            "Vključi": st.column_config.CheckboxColumn("Vključi" if lang == "sl" else "Include"),
+                                            "Azimut [°]": st.column_config.NumberColumn(
+                                                "Azimut [°]" if lang == "sl" else "Azimuth [°]",
+                                                min_value=0.0,
+                                                max_value=359.9,
+                                                step=1.0,
+                                                format="%.1f°",
+                                            ),
+                                        },
+                                        key=f"ws5_photo_orient_editor_{len(_p_orients)}_{hash(_mp_sig) % 100000}",
+                                    )
+                                    _eb1, _eb2 = st.columns(2)
+                                    if _eb1.button(
+                                        "💾 Uporabi popravljene azimute" if lang == "sl" else "💾 Apply adjusted azimuths",
+                                        key="ws5_apply_photo_az_btn",
+                                        width="stretch",
+                                    ):
+                                        _new_ov: dict[int, float] = dict(_az_ov_dict)
+                                        _new_en: list[int] = []
+                                        for r_i, p_orig in enumerate(_p_orients):
+                                            oi = int(p_orig["index"])
+                                            en_v = bool(_edited_df.iloc[r_i]["Vključi"])
+                                            az_v = round(float(_edited_df.iloc[r_i]["Azimut [°]"]) % 360.0, 1)
+                                            if en_v:
+                                                _new_en.append(oi)
+                                            if abs(az_v - float(p_orig["azimuth_deg"])) >= 0.2 or oi in _new_ov:
+                                                _new_ov[oi] = az_v
+                                        if not _new_en:
+                                            _new_en = [0]
+                                        st.session_state["_ws5_photo_az_overrides"] = _new_ov
+                                        st.session_state["_ws5_photo_enabled_indices"] = _new_en
+                                        st.rerun()
+                                    if _eb2.button(
+                                        "↺ Ponastavi samodejno poravnavo" if lang == "sl" else "↺ Reset auto alignment",
+                                        key="ws5_reset_photo_az_btn",
+                                        width="stretch",
+                                    ):
+                                        st.session_state["_ws5_photo_az_overrides"] = {}
+                                        st.session_state["_ws5_photo_enabled_indices"] = None
+                                        st.rerun()
                         except Exception as _mp_exc:
                             st.warning(
                                 f"Napaka pri sestavljanju panorame iz fotografij (preverite, da datoteke niso poškodovane): {_mp_exc}"
@@ -22677,6 +23043,7 @@ def main() -> None:
                         target_epsg=g_crs_run,
                         photo_sky_result=_photo_sky_res_run,
                         photo_analysis_mode=str(_photo_analysis_mode_run),
+                        photo_fusion_strategy=str(_photo_fusion_strategy_run),
                         lidar_data=_lidar_data_run,
                         lidar_dynamic_update=bool(_lidar_dyn_toggle),
                         auto_fetch_lidar=bool(_lidar_auto_toggle and not _lidar_files),

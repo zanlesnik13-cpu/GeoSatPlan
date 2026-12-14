@@ -38,6 +38,8 @@ PHOTO_MODES: tuple[str, ...] = ("auto", "fisheye_upward", "equirectangular_360",
 
 __all__ = [
     "PHOTO_MODES",
+    "LENS_PRESETS",
+    "compute_fov_from_focal_35mm",
     "load_sky_image",
     "detect_photo_mode",
     "reproject_to_polar_skyplot",
@@ -45,8 +47,11 @@ __all__ = [
     "segment_sky_and_obstacles",
     "fuse_and_compare_horizons",
     "average_exif_locations",
+    "extract_photo_exif",
     "stitch_multi_sky_photos",
 ]
+
+LENS_PRESETS: tuple[str, ...] = ("auto", "ultrawide_05x", "wide_1x", "custom")
 
 
 # ---------------------------------------------------------------------------
@@ -72,11 +77,68 @@ def _safe_int(val: Any, default: int = 0) -> int:
         return int(default)
 
 
+def compute_fov_from_focal_35mm(
+    focal_35mm: float | None,
+    width: int,
+    height: int,
+    *,
+    lens_preset: str = "auto",
+    custom_hfov_deg: float | None = None,
+    custom_vfov_deg: float | None = None,
+) -> tuple[float, float, float | None, str]:
+    """Compute rectilinear (hfov_deg, vfov_deg, eff_focal_35mm, lens_label) accounting for portrait/landscape orientation."""
+    preset = str(lens_preset or "auto").strip().lower()
+    w = max(1, int(width))
+    h = max(1, int(height))
+
+    if preset == "custom" and custom_hfov_deg is not None:
+        hfov = float(np.clip(_safe_finite_float(custom_hfov_deg, 68.0), 35.0, 125.0))
+        if custom_vfov_deg is not None:
+            vfov = float(np.clip(_safe_finite_float(custom_vfov_deg, 52.0), 30.0, 110.0))
+        else:
+            # Derive vertical FOV from aspect ratio
+            vfov = float(
+                np.clip(
+                    2.0 * math.degrees(math.atan(math.tan(math.radians(hfov * 0.5)) * (float(h) / float(w)))),
+                    30.0,
+                    110.0,
+                )
+            )
+        return round(hfov, 1), round(vfov, 1), None, f"Ročni ({hfov:.0f}°)"
+
+    eff_f35: float | None = None
+    if preset == "ultrawide_05x":
+        eff_f35 = 14.0
+    elif preset == "wide_1x":
+        eff_f35 = 26.0
+    else:
+        if focal_35mm is not None and math.isfinite(_safe_finite_float(focal_35mm, float("nan"))):
+            f_val = float(focal_35mm)
+            if 8.0 <= f_val <= 300.0:
+                eff_f35 = f_val
+
+    f_use = eff_f35 if eff_f35 is not None else 26.0
+    # Full-frame 35mm sensor: 36x24 mm in landscape, 24x36 mm in portrait
+    sensor_w, sensor_h = (36.0, 24.0) if w >= h else (24.0, 36.0)
+    hfov = float(np.clip(2.0 * math.degrees(math.atan((sensor_w * 0.5) / f_use)), 35.0, 125.0))
+    vfov = float(np.clip(2.0 * math.degrees(math.atan((sensor_h * 0.5) / f_use)), 30.0, 110.0))
+
+    if f_use <= 18.0:
+        lbl = f"{f_use:.0f} mm (0,5×)"
+    elif f_use <= 32.0:
+        lbl = f"{f_use:.0f} mm (1×)"
+    else:
+        lbl = f"{f_use:.0f} mm (tele)"
+    return round(hfov, 1), round(vfov, 1), eff_f35, lbl
+
+
 def _extract_exif_and_xmp(img: Image.Image, raw_bytes: bytes) -> dict[str, Any]:
-    """Extract lightweight EXIF compass heading and XMP GPano projection hints."""
+    """Extract lightweight EXIF compass heading, 35mm-eq focal length, and XMP GPano projection hints."""
     meta: dict[str, Any] = {
         "is_equirectangular": False,
         "heading_deg": None,
+        "focal_35mm": None,
+        "focal_mm": None,
         "width_orig": _safe_int(getattr(img, "width", 0), 0),
         "height_orig": _safe_int(getattr(img, "height", 0), 0),
     }
@@ -94,7 +156,6 @@ def _extract_exif_and_xmp(img: Image.Image, raw_bytes: bytes) -> dict[str, Any]:
             if gps_tag is not None and gps_tag in exif:
                 gps_ifd = exif.get_ifd(gps_tag)
                 if isinstance(gps_ifd, dict):
-                    # 17 = GPSImgDirection
                     raw_dir = gps_ifd.get(17)
                     if raw_dir is not None:
                         try:
@@ -103,7 +164,31 @@ def _extract_exif_and_xmp(img: Image.Image, raw_bytes: bytes) -> dict[str, Any]:
                                 meta["heading_deg"] = round(hdg_f % 360.0, 1)
                         except Exception:
                             pass
-            # Check ImageDescription / Software for 360 camera hints
+            # Read FocalLengthIn35mmFilm (41989) & FocalLength (37386) from Exif sub-IFD (0x8769) or top-level
+            exif_sub: dict[Any, Any] = {}
+            try:
+                sub_cand = exif.get_ifd(0x8769)
+                if isinstance(sub_cand, dict):
+                    exif_sub = sub_cand
+            except Exception:
+                exif_sub = {}
+            raw_f35 = exif_sub.get(41989) or exif.get(41989)
+            if raw_f35 is not None:
+                f35 = _safe_finite_float(raw_f35, float("nan"))
+                if math.isfinite(f35) and 8.0 <= f35 <= 300.0:
+                    meta["focal_35mm"] = round(f35, 1)
+            raw_fl = exif_sub.get(37386) or exif.get(37386)
+            if raw_fl is not None:
+                fl = _safe_finite_float(raw_fl, float("nan"))
+                if math.isfinite(fl) and 0.5 <= fl <= 200.0:
+                    meta["focal_mm"] = round(fl, 2)
+                    if meta["focal_35mm"] is None:
+                        # Smartphone focal-length heuristic when FocalLengthIn35mmFilm is absent
+                        if fl <= 2.6:
+                            meta["focal_35mm"] = 14.0
+                        elif fl <= 8.5:
+                            meta["focal_35mm"] = 26.0
+            # Check ImageDescription / Software / Model for 360 camera hints
             for tname in ("ImageDescription", "Software", "Model"):
                 tid = tag_map.get(tname)
                 if tid is not None and tid in exif:
@@ -113,6 +198,47 @@ def _extract_exif_and_xmp(img: Image.Image, raw_bytes: bytes) -> dict[str, Any]:
     except Exception:
         pass
     return meta
+
+
+def extract_photo_exif(image_bytes: bytes) -> dict[str, Any]:
+    """Extract GPS (lat, lon, alt, heading_deg) + lens focal length (focal_35mm, focal_mm) from photo bytes."""
+    out: dict[str, Any] = {
+        "has_gps": False,
+        "lat": None,
+        "lon": None,
+        "alt": None,
+        "heading_deg": None,
+        "focal_35mm": None,
+        "focal_mm": None,
+        "width_orig": 0,
+        "height_orig": 0,
+    }
+    if not image_bytes:
+        return out
+    try:
+        from ai_pomocnik import extract_photo_exif as _ai_exif
+
+        ai_d = _ai_exif(image_bytes)
+        if isinstance(ai_d, dict):
+            out.update(ai_d)
+    except Exception:
+        pass
+    try:
+        with Image.open(io.BytesIO(image_bytes)) as raw_im:
+            meta = _extract_exif_and_xmp(raw_im, image_bytes)
+            if out.get("heading_deg") is None and meta.get("heading_deg") is not None:
+                out["heading_deg"] = meta["heading_deg"]
+            if meta.get("focal_35mm") is not None:
+                out["focal_35mm"] = meta["focal_35mm"]
+            if meta.get("focal_mm") is not None:
+                out["focal_mm"] = meta["focal_mm"]
+            out["width_orig"] = meta.get("width_orig", 0)
+            out["height_orig"] = meta.get("height_orig", 0)
+            out["is_equirectangular"] = bool(meta.get("is_equirectangular", False))
+            out["camera_360_hint"] = bool(meta.get("camera_360_hint", False))
+    except Exception:
+        pass
+    return out
 
 
 def load_sky_image(
@@ -904,18 +1030,24 @@ def fuse_and_compare_horizons(
     *,
     observed_sector_mask: Sequence[bool] | np.ndarray | None = None,
     mode: str = "fused",
+    fusion_strategy: str = "photo_priority",
+    dem_horizon_deg: Sequence[float] | np.ndarray | None = None,
     elev_mask_deg: float = 15.0,
 ) -> dict[str, Any]:
     """Fuse photo-derived horizon with 3D model horizon and compute MAE, RMSE, bias & ΔSVF metrics.
 
     Modes:
     - ``"photo_only"``: uses ``photo_horizon_deg`` (outside ``observed_sector_mask``, uses ``elev_mask_deg``).
-    - ``"fused"``: for 360° photos uses conservative ``max(photo, model)`` (capturing both near-field trees/roofs
-      from the photo and distant mountain terrain from DEM); for partial ``standard_phone`` sectors, replaces
-      the photographed azimuth sector with ``photo_horizon_deg`` while preserving ``model_horizon_deg`` elsewhere.
+    - ``"fused"``:
+      * ``fusion_strategy="photo_priority"`` (default): treats the real in-situ field photo as authoritative
+        across all photographed azimuths (optionally respecting distant mountain ``dem_horizon_deg`` via
+        ``max(photo, dem)``, NEVER letting coarse WorldCover/Meta trees overwrite clear photographed sky),
+        while filling unobserved azimuths seamlessly with ``model_horizon_deg``.
+      * ``fusion_strategy="conservative_max"``: worst-case ``max(photo, model)`` on observed azimuths.
     """
     ph = _resample_horizon_to_360(photo_horizon_deg)
     md = _resample_horizon_to_360(model_horizon_deg)
+    dem_h = _resample_horizon_to_360(dem_horizon_deg) if dem_horizon_deg is not None else None
     if observed_sector_mask is None:
         obs_m = np.ones(360, dtype=bool)
     else:
@@ -925,14 +1057,19 @@ def fuse_and_compare_horizons(
 
     is_full_360 = bool(np.all(obs_m))
     eff_mode = str(mode or "fused").strip().lower()
+    eff_strat = str(fusion_strategy or "photo_priority").strip().lower()
+    if eff_strat not in ("photo_priority", "conservative_max"):
+        eff_strat = "photo_priority"
 
     if eff_mode == "photo_only":
         fused = np.where(obs_m, ph, float(elev_mask_deg))
     else:
-        if is_full_360:
-            fused = np.maximum(ph, md)
+        if eff_strat == "conservative_max":
+            fused = np.where(obs_m, np.maximum(ph, md), md)
         else:
-            fused = np.where(obs_m, ph, md)
+            # In-situ photo priority: trust photographed sky/obstacles (preserving distant mountain DEM if supplied)
+            ph_auth = np.maximum(ph, dem_h) if dem_h is not None else ph
+            fused = np.where(obs_m, ph_auth, md)
 
     # Quantitative comparison strictly across observed azimuths
     if np.any(obs_m):
@@ -952,6 +1089,7 @@ def fuse_and_compare_horizons(
 
     return {
         "mode": eff_mode,
+        "fusion_strategy": eff_strat,
         "is_full_360": is_full_360,
         "observed_azimuth_count": int(np.count_nonzero(obs_m)),
         "fused_horizon_deg": np.round(fused, 1),
@@ -1365,6 +1503,109 @@ def _compute_exposure_gains(
     return gains
 
 
+def _remove_narrow_horizon_spikes(
+    horizon_360: np.ndarray,
+    obs_mask: np.ndarray | None = None,
+    *,
+    max_width_deg: int = 6,
+    jump_thresh_deg: float = 18.0,
+) -> np.ndarray:
+    """Eliminate narrow vertical seam/exposure spikes on a 360° horizon curve.
+
+    If a contiguous azimuth run of width <= ``max_width_deg`` jumps at least
+    ``jump_thresh_deg`` above BOTH its immediate left and right neighbors,
+    linearly interpolate across the spike. Real buildings/trees are wider than
+    a few degrees or rise smoothly from their neighbors; narrow vertical seam
+    artifacts shoot sharply to the top edge and drop right back down.
+    """
+    hor = np.asarray(horizon_360, dtype=np.float64).copy()
+    if hor.size != 360:
+        return hor
+    mask = np.ones(360, dtype=bool) if obs_mask is None else np.asarray(obs_mask, dtype=bool)
+    max_w = max(1, min(12, int(max_width_deg)))
+
+    # Two passes handle slightly stepped 1-2° shoulders around a seam spike
+    for _pass in range(2):
+        changed = False
+        # Build circularly padded view
+        pad = max_w + 3
+        h_pad = np.concatenate([hor[-pad:], hor, hor[:pad]])
+        m_pad = np.concatenate([mask[-pad:], mask, mask[:pad]])
+        out = hor.copy()
+        az = 0
+        while az < 360:
+            if not mask[az]:
+                az += 1
+                continue
+            # Check if az is the start of a sudden upward jump
+            left_idx = pad + az - 1
+            if not m_pad[left_idx]:
+                az += 1
+                continue
+            left_val = float(h_pad[left_idx])
+            if float(hor[az]) - left_val < float(jump_thresh_deg):
+                az += 1
+                continue
+            # Search forward up to max_w for a sharp drop back down
+            found_w = 0
+            right_val = left_val
+            for w in range(1, max_w + 1):
+                r_idx = pad + az + w
+                if not m_pad[r_idx]:
+                    break
+                rv = float(h_pad[r_idx])
+                # Peak of the spike compared to both shoulders
+                seg_peak = float(np.max(h_pad[pad + az : r_idx]))
+                if seg_peak - rv >= float(jump_thresh_deg) and abs(rv - left_val) < float(jump_thresh_deg) * 1.4:
+                    found_w = w
+                    right_val = rv
+                    break
+            if found_w > 0:
+                for k in range(found_w):
+                    t = float(k + 1) / float(found_w + 1)
+                    out[(az + k) % 360] = (1.0 - t) * left_val + t * right_val
+                changed = True
+                az += found_w
+            else:
+                az += 1
+        hor = out
+        if not changed:
+            break
+    return np.clip(hor, 0.0, 90.0)
+
+
+def _equalize_upper_sky_brightness(
+    imgs: Sequence[np.ndarray],
+    gains: Sequence[float],
+) -> list[float]:
+    """Refine per-photo exposure gains using upper-sky luminance medians so stitched sky seams stay uniform."""
+    n = len(imgs)
+    if n < 2:
+        return [float(g) for g in gains]
+    sky_lums: list[float] = []
+    for im, g in zip(imgs, gains):
+        h = int(im.shape[0])
+        top = im[: max(4, int(round(h * 0.25))), :, :].astype(np.float32) * float(g)
+        lum = 0.299 * top[:, :, 0] + 0.587 * top[:, :, 1] + 0.114 * top[:, :, 2]
+        # Brightest 40% of upper strip represents sky
+        q60 = float(np.percentile(lum, 60)) if lum.size else 150.0
+        bright = lum[lum >= q60]
+        sky_lums.append(float(np.median(bright)) if bright.size else 150.0)
+    valid_lums = [v for v in sky_lums if v > 30.0]
+    if len(valid_lums) < 2:
+        return [float(g) for g in gains]
+    target = float(np.median(valid_lums))
+    refined: list[float] = []
+    for g, sl in zip(gains, sky_lums):
+        if sl > 30.0:
+            # Gentle 50% pull toward common sky luminance (clamped so buildings don't clip)
+            corr = math.sqrt(max(0.75, min(1.33, target / sl)))
+            refined.append(float(np.clip(float(g) * corr, 0.78, 1.28)))
+        else:
+            refined.append(float(g))
+    return refined
+
+
 def stitch_multi_sky_photos(
     photo_bytes_list: Sequence[bytes],
     *,
@@ -1375,55 +1616,170 @@ def stitch_multi_sky_photos(
     pitch_deg: float = 15.0,
     out_size: int = 640,
     exif_overrides: Sequence[dict[str, Any]] | None = None,
+    lens_preset: str = "auto",
+    custom_hfov_deg: float | None = None,
+    custom_vfov_deg: float | None = None,
+    photo_azimuth_overrides: dict[int, float] | None = None,
+    enabled_indices: Sequence[int] | None = None,
+    filenames: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Stitch multiple overlapping regular smartphone photos into a seamless 360° (or partial-arc) sky panorama & polar Skyplot.
 
     Features:
     - Memory-safe 1-by-1 streaming pre-downscale (max_width=420 px) + gc.collect() (< 40 MB RAM for 15x 10 MB JPEGs).
     - EXIF GPS averaging across all uploaded photos (rejecting > 50 m outliers).
+    - Automatic EXIF focal-length FOV detection (supports 0.5x ultra-wide ~13–16 mm eq. and 1x wide ~24–28 mm eq.)
+      plus manual lens preset / custom FOV override.
+    - Per-photo manual azimuth overrides (`photo_azimuth_overrides`) and enable/disable toggles (`enabled_indices`).
     - True 2D visual overlap matching (horizontal azimuth + vertical pitch alignment) with automatic left-to-right
       ordering (handles forward, reverse, and shuffled photo uploads cleanly).
-    - Exposure gain matching + smooth cosine feather blending (zero hard vertical seam lines).
-    - Truthful partial-arc support (marks ``observed_sector_mask`` accurately when photos cover < 310°).
+    - Rectilinear-to-cylindrical projection (`tan(d_az)`, `tan(el - pitch) / cos(d_az)`) for wide/ultra-wide lenses,
+      upper-sky brightness equalization, smooth cosine feather blending, and narrow seam-spike filtering.
+    - Returns `photo_orientations` list for rendering camera FOV wedges on the GNSS location map and editing azimuths.
     """
     if not photo_bytes_list:
         raise ValueError("Ni naloženih fotografij za sestavljanje 360° panorame.")
 
-    if len(photo_bytes_list) == 1:
-        rgb_single, meta_single = load_sky_image(photo_bytes_list[0], max_dim=1024)
+    n_total = len(photo_bytes_list)
+    names_all = [
+        str(filenames[i]) if (filenames is not None and i < len(filenames) and filenames[i]) else f"Foto #{i + 1}"
+        for i in range(n_total)
+    ]
+    enabled_set = (
+        {int(i) for i in enabled_indices if 0 <= int(i) < n_total}
+        if enabled_indices is not None
+        else set(range(n_total))
+    )
+    if not enabled_set:
+        enabled_set = {0}
+    az_ovr_map: dict[int, float] = {}
+    if photo_azimuth_overrides:
+        for k_i, v_az in photo_azimuth_overrides.items():
+            try:
+                ki = int(k_i)
+                va = float(v_az)
+                if 0 <= ki < n_total and math.isfinite(va):
+                    az_ovr_map[ki] = va % 360.0
+            except Exception:
+                continue
+
+    preset_key = str(lens_preset or "auto").strip().lower()
+    if preset_key == "manual":
+        preset_key = "custom"
+
+    def _resolve_photo_fov(exif_d: dict[str, Any], w_px: int, h_px: int) -> tuple[float, float, float | None, str]:
+        f35_ex = exif_d.get("focal_35mm")
+        ch, cv, eff_f35, lbl = compute_fov_from_focal_35mm(
+            float(f35_ex) if (f35_ex is not None and math.isfinite(float(f35_ex))) else None,
+            w_px,
+            h_px,
+            lens_preset=preset_key,
+            custom_hfov_deg=custom_hfov_deg if preset_key == "custom" else None,
+            custom_vfov_deg=custom_vfov_deg if preset_key == "custom" else None,
+        )
+        return round(float(ch), 1), round(float(cv), 1), eff_f35, str(lbl)
+
+    # Extract per-photo EXIF metadata once (reuse exif_overrides if provided)
+    per_exif: list[dict[str, Any]] = []
+    for idx in range(n_total):
+        if exif_overrides is not None and idx < len(exif_overrides) and isinstance(exif_overrides[idx], dict):
+            per_exif.append(dict(exif_overrides[idx]))
+        else:
+            per_exif.append(extract_photo_exif(photo_bytes_list[idx]))
+
+    gps_summary = average_exif_locations(per_exif)
+    safe_north = _safe_finite_float(north_offset_deg, 0.0) % 360.0
+    safe_out = max(128, _safe_int(out_size, 640))
+    pitch = _safe_finite_float(pitch_deg, 15.0)
+
+    # Single-photo shortcut (or only 1 enabled photo)
+    active_orig_indices = [i for i in range(n_total) if i in enabled_set]
+    if len(active_orig_indices) == 1:
+        only_i = active_orig_indices[0]
+        rgb_single, meta_single = load_sky_image(photo_bytes_list[only_i], max_dim=1024)
+        h_s, w_s = int(rgb_single.shape[0]), int(rgb_single.shape[1])
+        ex_s = per_exif[only_i]
+        hf_s, vf_s, f35_s, lbl_s = _resolve_photo_fov(ex_s, w_s, h_s)
+        ex_hdg_s = ex_s.get("heading_deg")
+        if only_i in az_ovr_map:
+            eff_az_s = az_ovr_map[only_i]
+        elif ex_hdg_s is not None and math.isfinite(float(ex_hdg_s)):
+            eff_az_s = (float(ex_hdg_s) + safe_north) % 360.0
+        else:
+            eff_az_s = safe_north
         res_single = segment_sky_and_obstacles(
             rgb_single,
             photo_mode="auto",
             sensitivity=sensitivity,
-            north_offset_deg=north_offset_deg,
-            hfov_deg=hfov_deg,
-            vfov_deg=vfov_deg,
-            pitch_deg=pitch_deg,
-            out_size=out_size,
+            north_offset_deg=eff_az_s,
+            hfov_deg=hf_s,
+            vfov_deg=vf_s,
+            pitch_deg=pitch,
+            out_size=safe_out,
             exif=meta_single,
         )
-        res_single["gps_summary"] = average_exif_locations(exif_overrides if exif_overrides is not None else photo_bytes_list)
-        res_single["photo_count"] = 1
+        photo_orients_1 = []
+        for idx in range(n_total):
+            ex_i = per_exif[idx]
+            eh_i = ex_i.get("heading_deg")
+            f35_i = ex_i.get("focal_35mm")
+            hf_i, vf_i, f35_r, lbl_i = _resolve_photo_fov(ex_i, w_s, h_s)
+            az_i = az_ovr_map.get(idx, eff_az_s if idx == only_i else (float(eh_i) % 360.0 if eh_i is not None else 0.0))
+            photo_orients_1.append(
+                {
+                    "index": idx,
+                    "label": f"#{idx + 1}",
+                    "filename": names_all[idx],
+                    "enabled": idx in enabled_set,
+                    "azimuth_deg": round(float(az_i) % 360.0, 1),
+                    "exif_heading_deg": round(float(eh_i) % 360.0, 1) if (eh_i is not None and math.isfinite(float(eh_i))) else None,
+                    "hfov_deg": hf_i,
+                    "vfov_deg": vf_i,
+                    "focal_35mm": f35_r if f35_r is not None else f35_i,
+                    "lens_label": lbl_i,
+                }
+            )
+        res_single["gps_summary"] = gps_summary
+        res_single["photo_count"] = len(active_orig_indices)
+        res_single["photo_orientations"] = photo_orients_1
+        res_single["detected_hfov_deg"] = hf_s
+        res_single["detected_vfov_deg"] = vf_s
+        res_single["detected_lens_label"] = lbl_s
         return res_single
 
-    # 1. Streaming 1-by-1 EXIF extraction + pre-downscale to max_width=420 px (1 GB RAM safe)
-    gps_summary = average_exif_locations(exif_overrides if exif_overrides is not None else photo_bytes_list)
-    raw_headings: list[float | None] = list(gps_summary.get("headings_deg") or [None] * len(photo_bytes_list))
-
+    # 1. Streaming 1-by-1 pre-downscale to max_width=420 px (1 GB RAM safe) for enabled photos
     imgs: list[np.ndarray] = []
+    orig_indices: list[int] = []
     headings: list[float | None] = []
-    for idx, pb in enumerate(photo_bytes_list):
+    hfovs: list[float] = []
+    vfovs: list[float] = []
+    f35_list: list[float | None] = []
+    lens_labels: list[str] = []
+    all_dims: dict[int, tuple[int, int]] = {}
+
+    for idx in range(n_total):
+        if idx not in enabled_set:
+            continue
+        pb = photo_bytes_list[idx]
         try:
             with Image.open(io.BytesIO(pb)) as raw_im:
                 im_t = ImageOps.exif_transpose(raw_im)
                 if im_t.mode != "RGB":
                     im_t = im_t.convert("RGB")
                 w0, h0 = im_t.size
+                all_dims[idx] = (w0, h0)
                 if w0 > 420:
                     sc = 420.0 / float(w0)
                     im_t = im_t.resize((420, max(64, int(round(h0 * sc)))), resample=Image.Resampling.LANCZOS)
                 imgs.append(np.asarray(im_t, dtype=np.uint8).copy())
-            headings.append(raw_headings[idx] if idx < len(raw_headings) else None)
+            ex_i = per_exif[idx]
+            hf_i, vf_i, f35_i, lbl_i = _resolve_photo_fov(ex_i, w0, h0)
+            orig_indices.append(idx)
+            headings.append(ex_i.get("heading_deg"))
+            hfovs.append(hf_i)
+            vfovs.append(vf_i)
+            f35_list.append(f35_i)
+            lens_labels.append(lbl_i)
         except Exception:
             continue
     gc.collect()
@@ -1433,20 +1789,24 @@ def stitch_multi_sky_photos(
         raise ValueError("Nobene fotografije ni bilo mogoče prebrati.")
     if n_photos == 1:
         return stitch_multi_sky_photos(
-            [photo_bytes_list[0]],
+            photo_bytes_list,
             sensitivity=sensitivity,
             north_offset_deg=north_offset_deg,
             hfov_deg=hfov_deg,
             vfov_deg=vfov_deg,
             pitch_deg=pitch_deg,
             out_size=out_size,
+            exif_overrides=per_exif,
+            lens_preset=lens_preset,
+            custom_hfov_deg=custom_hfov_deg,
+            custom_vfov_deg=custom_vfov_deg,
+            photo_azimuth_overrides=photo_azimuth_overrides,
+            enabled_indices=[orig_indices[0]],
+            filenames=names_all,
         )
 
-    hfov = max(25.0, min(130.0, _safe_finite_float(hfov_deg, 68.0)))
-    vfov = max(20.0, min(100.0, _safe_finite_float(vfov_deg, 52.0)))
-    pitch = _safe_finite_float(pitch_deg, 15.0)
-    safe_north = _safe_finite_float(north_offset_deg, 0.0) % 360.0
-    safe_out = max(128, _safe_int(out_size, 640))
+    hfov_med = float(np.median(hfovs))
+    vfov_med = float(np.median(vfovs))
 
     # 2. Compute compact 2D structure descriptors for fast coarse N×N matching (72 px width)
     descs = [_photo_2d_structure_descriptor(im, desc_w=72) for im in imgs]
@@ -1458,30 +1818,64 @@ def stitch_multi_sky_photos(
 
     chain_ov_dy_ncc: list[tuple[float, float, float]] = []
     wrap_ov_dy_ncc: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    order = list(range(n_photos))
 
-    # --- 2D Alignment & Ordering Strategy ---
-    if len(valid_hdg_idx) >= max(2, int(math.ceil(0.5 * n_photos))):
-        # Sort cyclically by EXIF compass heading
-        with_h = sorted(valid_hdg_idx, key=lambda i: float(headings[i]))  # type: ignore[arg-type]
+    # Check if user explicitly overrode ALL active photo azimuths -> use manual azimuths directly
+    all_manual_az = all(orig_indices[i] in az_ovr_map for i in range(n_photos))
+
+    if all_manual_az:
+        order = sorted(range(n_photos), key=lambda i: az_ovr_map[orig_indices[i]])
+        imgs = [imgs[i] for i in order]
+        descs = [descs[i] for i in order]
+        orig_indices = [orig_indices[i] for i in order]
+        headings = [headings[i] for i in order]
+        hfovs = [hfovs[i] for i in order]
+        vfovs = [vfovs[i] for i in order]
+        f35_list = [f35_list[i] for i in order]
+        lens_labels = [lens_labels[i] for i in order]
+        for i in range(n_photos - 1):
+            step_m = (az_ovr_map[orig_indices[i + 1]] - az_ovr_map[orig_indices[i]]) % 360.0
+            exp_ov = max(0.0, min(0.80, 1.0 - step_m / max(20.0, hfovs[i])))
+            chain_ov_dy_ncc.append((exp_ov, 0.0, 0.50 if exp_ov > 0.05 else 0.0))
+        alignment_method = "manual_azimuth"
+    elif len(valid_hdg_idx) >= max(2, int(math.ceil(0.5 * n_photos))):
+        # Sort cyclically by EXIF compass heading (respecting any individual overrides)
+        def _sort_hdg(i: int) -> float:
+            oi = orig_indices[i]
+            if oi in az_ovr_map:
+                return az_ovr_map[oi]
+            return float(headings[i]) % 360.0  # type: ignore[arg-type]
+
+        with_h = sorted(valid_hdg_idx, key=_sort_hdg)
         without_h = [i for i in range(n_photos) if i not in set(with_h)]
         order = list(with_h) + without_h
         imgs = [imgs[i] for i in order]
         descs = [descs[i] for i in order]
+        orig_indices = [orig_indices[i] for i in order]
+        headings = [headings[i] for i in order]
+        hfovs = [hfovs[i] for i in order]
+        vfovs = [vfovs[i] for i in order]
+        f35_list = [f35_list[i] for i in order]
+        lens_labels = [lens_labels[i] for i in order]
+
         sorted_hdgs = [
-            float(headings[orig_i]) % 360.0 if headings[orig_i] is not None else (idx_o * 360.0 / float(n_photos))
-            for idx_o, orig_i in enumerate(order)
+            az_ovr_map[orig_indices[i]]
+            if orig_indices[i] in az_ovr_map
+            else (float(headings[i]) % 360.0 if headings[i] is not None else (i * 360.0 / float(n_photos)))
+            for i in range(n_photos)
         ]
 
         # Run 2D overlap matching (horizontal + vertical pitch) on every adjacent EXIF pair
         for i in range(n_photos - 1):
             step_ex = (sorted_hdgs[i + 1] - sorted_hdgs[i]) % 360.0
-            if 5.0 < step_ex < hfov * 0.94:
-                exp_ov = max(0.08, min(0.80, 1.0 - step_ex / hfov))
+            hf_pair = 0.5 * (hfovs[i] + hfovs[i + 1])
+            if 5.0 < step_ex < hf_pair * 0.94:
+                exp_ov = max(0.08, min(0.80, 1.0 - step_ex / hf_pair))
                 ov_c, dy_c, ncc_c = _match_2d_overlap(
                     descs[i],
                     descs[i + 1],
                     expected_ov_frac=exp_ov,
-                    search_half_frac=min(0.24, 15.0 / hfov),
+                    search_half_frac=min(0.24, 15.0 / hf_pair),
                     max_dy_frac=0.12,
                     k_step=2,
                     dy_step=2,
@@ -1492,14 +1886,15 @@ def stitch_multi_sky_photos(
                 else:
                     chain_ov_dy_ncc.append((exp_ov, 0.0, ncc_c))
             else:
-                chain_ov_dy_ncc.append((max(0.0, 1.0 - step_ex / hfov), 0.0, 0.0))
+                chain_ov_dy_ncc.append((max(0.0, 1.0 - step_ex / hf_pair), 0.0, 0.0))
 
         # Check wrap-around pair (last -> first)
         step_wrap = (sorted_hdgs[0] - sorted_hdgs[-1]) % 360.0
-        if 5.0 < step_wrap < hfov * 0.94:
-            exp_w = max(0.08, min(0.80, 1.0 - step_wrap / hfov))
+        hf_wrap = 0.5 * (hfovs[-1] + hfovs[0])
+        if 5.0 < step_wrap < hf_wrap * 0.94:
+            exp_w = max(0.08, min(0.80, 1.0 - step_wrap / hf_wrap))
             ov_wc, dy_wc, ncc_wc = _match_2d_overlap(
-                descs[-1], descs[0], expected_ov_frac=exp_w, search_half_frac=min(0.24, 15.0 / hfov), max_dy_frac=0.12, k_step=2, dy_step=2
+                descs[-1], descs[0], expected_ov_frac=exp_w, search_half_frac=min(0.24, 15.0 / hf_wrap), max_dy_frac=0.12, k_step=2, dy_step=2
             )
             if ncc_wc >= 0.25:
                 wrap_ov_dy_ncc = _refine_2d_overlap_fine(imgs[-1], imgs[0], ov_wc, dy_wc)
@@ -1526,8 +1921,13 @@ def stitch_multi_sky_photos(
         order, coarse_edges = _reconstruct_chain_from_pairwise(n_photos, pair_scores)
         imgs = [imgs[i] for i in order]
         descs = [descs[i] for i in order]
+        orig_indices = [orig_indices[i] for i in order]
+        headings = [headings[i] for i in order]
+        hfovs = [hfovs[i] for i in order]
+        vfovs = [vfovs[i] for i in order]
+        f35_list = [f35_list[i] for i in order]
+        lens_labels = [lens_labels[i] for i in order]
 
-        # Fine 2D refinement at ~320 px on chained edges + wrap-around (last -> first)
         for idx_e, (ov_c, dy_c, ncc_c) in enumerate(coarse_edges):
             if ncc_c >= 0.25:
                 chain_ov_dy_ncc.append(_refine_2d_overlap_fine(imgs[idx_e], imgs[idx_e + 1], ov_c, dy_c))
@@ -1554,7 +1954,14 @@ def stitch_multi_sky_photos(
         else 0.0
     )
 
-    if alignment_method == "uniform_ring":
+    if alignment_method == "manual_azimuth":
+        az_list = [az_ovr_map[orig_indices[i]] for i in range(n_photos)]
+        dy_deg_list = [0.0] * n_photos
+        is_closed_ring = False  # evaluated truthfully from covered_az_360 below
+        covered_azimuth_deg = 0.0
+        alignment_label_sl = f"Ročno nastavljeni azimuti ({n_photos} posnetkov)"
+        alignment_label_en = f"Manually adjusted azimuths ({n_photos} photos)"
+    elif alignment_method == "uniform_ring":
         az_list = [(i * 360.0 / float(n_photos)) % 360.0 for i in range(n_photos)]
         dy_deg_list = [0.0] * n_photos
         is_closed_ring = True
@@ -1562,40 +1969,50 @@ def stitch_multi_sky_photos(
         alignment_label_sl = "Enakomerna 360° razporeditev (šibko prekrivanje)"
         alignment_label_en = "Uniform 360° ring placement (weak overlap)"
     else:
-        step_degs = [max(8.0, (1.0 - ov) * hfov) for ov, _dy, _ncc in chain_ov_dy_ncc]
-        dy_steps_deg = [dy * vfov for _ov, dy, _ncc in chain_ov_dy_ncc]
-        wrap_step_deg = max(8.0, (1.0 - wrap_ov_dy_ncc[0]) * hfov) if wrap_ov_dy_ncc[2] >= 0.25 else (sum(step_degs) / max(1, len(step_degs)))
+        step_degs = [
+            max(8.0, (1.0 - ov) * (0.5 * (hfovs[i] + hfovs[i + 1])))
+            for i, (ov, _dy, _ncc) in enumerate(chain_ov_dy_ncc)
+        ]
+        dy_steps_deg = [
+            dy * (0.5 * (vfovs[i] + vfovs[i + 1]))
+            for i, (_ov, dy, _ncc) in enumerate(chain_ov_dy_ncc)
+        ]
+        hf_w = 0.5 * (hfovs[-1] + hfovs[0])
+        wrap_step_deg = max(8.0, (1.0 - wrap_ov_dy_ncc[0]) * hf_w) if wrap_ov_dy_ncc[2] >= 0.25 else (sum(step_degs) / max(1, len(step_degs)))
 
         raw_ring_sum = float(sum(step_degs)) + float(wrap_step_deg)
-        raw_arc_span = float(sum(step_degs)) + hfov
+        raw_arc_span = float(sum(step_degs)) + hfov_med
         is_closed_ring = bool(wrap_ov_dy_ncc[2] >= 0.30 or raw_ring_sum >= 310.0)
 
+        # Anchor starting azimuth to first photo's EXIF heading if available
+        anchor_az0 = (
+            float(headings[0]) % 360.0
+            if (alignment_method == "exif_compass_2d_refined" and headings[0] is not None and math.isfinite(float(headings[0])))
+            else 0.0
+        )
+
         if is_closed_ring:
-            # Distribute residual 360° closure error smoothly across all steps
             scale_360 = 360.0 / max(1e-3, raw_ring_sum)
-            az_list = [0.0]
-            acc_az = 0.0
+            az_list = [anchor_az0]
+            acc_az = anchor_az0
             for sd in step_degs:
                 acc_az += sd * scale_360
                 az_list.append(acc_az % 360.0)
 
-            # Accumulate vertical pitch offsets and remove linear drift so 0°/360° meets seamlessly
             dy_cum = [0.0]
             for d_y in dy_steps_deg:
                 dy_cum.append(dy_cum[-1] + d_y)
-            dy_closure = dy_cum[-1] + (wrap_ov_dy_ncc[1] * vfov if wrap_ov_dy_ncc[2] >= 0.25 else 0.0)
+            dy_closure = dy_cum[-1] + (wrap_ov_dy_ncc[1] * vfov_med if wrap_ov_dy_ncc[2] >= 0.25 else 0.0)
             dy_deg_list = [
-                float(np.clip(dy_cum[i] - (dy_closure * float(i) / float(n_photos)), -0.15 * vfov, 0.15 * vfov))
+                float(np.clip(dy_cum[i] - (dy_closure * float(i) / float(n_photos)), -0.15 * vfov_med, 0.15 * vfov_med))
                 for i in range(n_photos)
             ]
-            # Zero-center pitch offsets around 0°
             mean_dy = float(np.mean(dy_deg_list))
             dy_deg_list = [d - mean_dy for d in dy_deg_list]
             covered_azimuth_deg = 360.0
         else:
-            # Partial arc (< 310°, e.g., 3–4 photos covering ~180°) -> preserve true angular span without stretching!
-            az_list = [0.0]
-            acc_az = 0.0
+            az_list = [anchor_az0]
+            acc_az = anchor_az0
             for sd in step_degs:
                 acc_az += sd
                 az_list.append(acc_az % 360.0)
@@ -1603,7 +2020,7 @@ def stitch_multi_sky_photos(
             for d_y in dy_steps_deg:
                 dy_cum.append(dy_cum[-1] + d_y)
             mean_dy = float(np.mean(dy_cum))
-            dy_deg_list = [float(np.clip(d - mean_dy, -0.15 * vfov, 0.15 * vfov)) for d in dy_cum]
+            dy_deg_list = [float(np.clip(d - mean_dy, -0.15 * vfov_med, 0.15 * vfov_med)) for d in dy_cum]
             covered_azimuth_deg = round(min(360.0, raw_arc_span), 1)
 
         if alignment_method == "exif_compass_2d_refined":
@@ -1625,8 +2042,18 @@ def stitch_multi_sky_photos(
                 f"overlap {mean_overlap_pct:.0f}%, NCC {mean_match_score:.2f})"
             )
 
-    # 4. Exposure Gain Matching & Smooth Cosine Feather-Blended 360° Canvas (1440 x 360)
+    # Apply individual per-photo azimuth overrides (takes precedence over auto-computed azimuth)
+    final_az_list: list[float] = []
+    for i in range(n_photos):
+        oi = orig_indices[i]
+        if oi in az_ovr_map:
+            final_az_list.append(float(az_ovr_map[oi]) % 360.0)
+        else:
+            final_az_list.append((float(az_list[i]) + safe_north) % 360.0)
+
+    # 4. Exposure Gain Matching + Upper-Sky Brightness Equalization + Rectilinear-to-Cylindrical Projection
     gains = _compute_exposure_gains(imgs, chain_ov_dy_ncc)
+    gains = _equalize_upper_sky_brightness(imgs, gains)
     pano_w = 1440
     pano_h = 360  # row 0 = zenith 90°, row 359 = horizon 0° (0.25°/px)
     accum_rgb = np.zeros((pano_h, pano_w, 3), dtype=np.float32)
@@ -1636,42 +2063,72 @@ def stitch_multi_sky_photos(
     az_cols = np.arange(pano_w, dtype=np.float32) * (360.0 / float(pano_w))  # 0 -> 360
     covered_az_360 = np.zeros(360, dtype=bool)
 
-    for im_k, az_k_raw, dy_k_deg, gain_k in zip(imgs, az_list, dy_deg_list, gains):
+    for im_k, az_k, dy_k_deg, gain_k, hf_k, vf_k in zip(imgs, final_az_list, dy_deg_list, gains, hfovs, vfovs):
         h_k, w_k = int(im_k.shape[0]), int(im_k.shape[1])
-        az_k = (float(az_k_raw) + safe_north) % 360.0
         pitch_k = pitch + float(dy_k_deg)
-        el_top_k = min(90.0, pitch_k + 0.5 * vfov)
-        el_bot_k = max(0.0, pitch_k - 0.5 * vfov)
+        half_hf = 0.5 * float(hf_k)
+        half_vf = 0.5 * float(vf_k)
+        # Rectilinear focal lengths in normalized sensor coordinates
+        tan_hx = math.tan(math.radians(min(82.0, half_hf)))
+        tan_hy = math.tan(math.radians(min(78.0, half_vf)))
 
+        d_az = ((az_cols - float(az_k) + 180.0) % 360.0) - 180.0
+        col_idx = np.nonzero(np.abs(d_az) <= half_hf)[0]
+        if col_idx.size == 0:
+            continue
+
+        # Vertical bounds expand slightly at wide-angle corners under cylindrical projection
+        el_top_k = min(89.5, pitch_k + half_vf * 1.15)
+        el_bot_k = max(0.0, pitch_k - half_vf * 1.15)
         row_idx = np.nonzero((el_rows >= el_bot_k) & (el_rows <= el_top_k))[0]
-        d_az = ((az_cols - az_k + 180.0) % 360.0) - 180.0
-        col_idx = np.nonzero(np.abs(d_az) <= 0.5 * hfov)[0]
-        if col_idx.size == 0 or row_idx.size == 0:
+        if row_idx.size == 0:
+            continue
+
+        d_az_rad = np.radians(d_az[col_idx])
+        el_rad = np.radians(el_rows[row_idx])
+        pitch_rad = math.radians(pitch_k)
+
+        # True rectilinear-to-cylindrical mapping (keeps vertical building walls straight even on 0.5x ultra-wide!)
+        u_col = 0.5 + 0.5 * (np.tan(d_az_rad) / max(1e-4, tan_hx))  # [0, 1]
+        cos_daz = np.maximum(0.15, np.cos(d_az_rad))
+        v_2d = 0.5 - 0.5 * (np.tan(el_rad[:, None] - pitch_rad) / (cos_daz[None, :] * max(1e-4, tan_hy)))
+        u_2d = np.broadcast_to(u_col[None, :], v_2d.shape)
+
+        in_frame = (u_2d >= 0.0) & (u_2d <= 1.0) & (v_2d >= 0.0) & (v_2d <= 1.0)
+        if not np.any(in_frame):
             continue
 
         # Mark observed azimuths truthfully
-        covered_az_360[np.floor(az_cols[col_idx]).astype(np.int32) % 360] = True
+        col_has_px = np.any(in_frame, axis=0)
+        covered_az_360[np.floor(az_cols[col_idx[col_has_px]]).astype(np.int32) % 360] = True
 
-        u = (d_az[col_idx] / hfov) + 0.5  # [0, 1]
-        v = 0.5 - ((el_rows[row_idx] - pitch_k) / vfov)  # [0, 1]
-        src_x = np.broadcast_to((u * float(w_k - 1))[None, :], (row_idx.size, col_idx.size))
-        src_y = np.broadcast_to((v * float(h_k - 1))[:, None], (row_idx.size, col_idx.size))
-        sampled = _bilinear_sample_rgb(im_k, src_x, src_y, np.ones(src_x.shape, dtype=bool)).astype(np.float32)
+        src_x = np.clip(u_2d, 0.0, 1.0) * float(w_k - 1)
+        src_y = np.clip(v_2d, 0.0, 1.0) * float(h_k - 1)
+        sampled = _bilinear_sample_rgb(im_k, src_x, src_y, in_frame).astype(np.float32)
         if abs(gain_k - 1.0) > 1e-3:
             sampled = np.clip(sampled * float(gain_k), 0.0, 255.0)
 
-        # Smooth cosine feathering ramp across overlap zone (zero hard vertical seams!)
-        w_horiz = np.clip(0.5 * (1.0 - np.cos(2.0 * math.pi * u)), 0.03, 1.0).astype(np.float32)
-        w_2d = np.broadcast_to(w_horiz[None, :], (row_idx.size, col_idx.size))
+        # Smooth cosine feathering ramp horizontally AND gently at top/bottom frame border
+        w_horiz = np.clip(0.5 * (1.0 - np.cos(2.0 * math.pi * np.clip(u_2d, 0.0, 1.0))), 0.03, 1.0)
+        w_vert = np.clip(np.minimum(v_2d, 1.0 - v_2d) / 0.06, 0.15, 1.0)
+        w_2d = np.where(in_frame, w_horiz * w_vert, 0.0).astype(np.float32)
 
         sub_rgb = accum_rgb[np.ix_(row_idx, col_idx)]
         sub_w = accum_w[np.ix_(row_idx, col_idx)]
         accum_rgb[np.ix_(row_idx, col_idx)] = sub_rgb + sampled * w_2d[:, :, None]
         accum_w[np.ix_(row_idx, col_idx)] = sub_w + w_2d
 
+    # Update covered arc & closed-ring status truthfully from covered_az_360
+    cov_deg_actual = float(np.sum(covered_az_360))
+    if alignment_method == "manual_azimuth" or az_ovr_map:
+        is_closed_ring = cov_deg_actual >= 330.0
+        covered_azimuth_deg = round(cov_deg_actual, 1)
+    elif not is_closed_ring:
+        covered_azimuth_deg = round(cov_deg_actual, 1)
+
     covered = accum_w > 1e-4
     pano_rgb = np.zeros((pano_h, pano_w, 3), dtype=np.uint8)
-    el_bot_global = max(0.0, pitch - 0.5 * vfov)
+    el_bot_global = max(0.0, pitch - 0.5 * vfov_med)
     if np.any(covered):
         blended = np.zeros((pano_h, pano_w, 3), dtype=np.float32)
         blended[covered] = accum_rgb[covered] / accum_w[covered, None]
@@ -1713,13 +2170,35 @@ def stitch_multi_sky_photos(
 
     obs_mask_final = np.ones(360, dtype=bool) if is_closed_ring else covered_az_360
     hor_360 = np.asarray(seg_res["horizon_deg"], dtype=np.float64)
+    # Remove narrow vertical seam spikes shooting up to the top edge of the stitched panorama
+    hor_360 = _remove_narrow_horizon_spikes(hor_360, obs_mask=obs_mask_final, max_width_deg=6, jump_thresh_deg=18.0)
     if not is_closed_ring:
         hor_360 = np.where(obs_mask_final, hor_360, 0.0)
-        seg_res["horizon_deg"] = hor_360
-        seg_res["observed_sector_mask"] = obs_mask_final
-        if np.any(obs_mask_final):
-            seg_res["svf_pct"] = _svf_from_horizon_360(hor_360[obs_mask_final])
-            seg_res["obstruction_pct"] = round(100.0 - float(seg_res["svf_pct"]), 1)
+    seg_res["horizon_deg"] = hor_360
+    seg_res["observed_sector_mask"] = obs_mask_final
+    if np.any(obs_mask_final):
+        seg_res["svf_pct"] = _svf_from_horizon_360(hor_360[obs_mask_final])
+        seg_res["obstruction_pct"] = round(100.0 - float(seg_res["svf_pct"]), 1)
+
+    # Sync polar_sky_mask with spike-cleaned horizon so polar overlay has zero vertical seam spikes
+    if isinstance(seg_res.get("polar_rgb"), np.ndarray) and seg_res["polar_rgb"].ndim == 3:
+        ps = int(seg_res["polar_rgb"].shape[0])
+        c_p = (ps - 1) * 0.5
+        r_p = ps * 0.48
+        yy_p, xx_p = np.mgrid[0:ps, 0:ps]
+        dx_p = xx_p.astype(np.float32) - c_p
+        dy_p = c_p - yy_p.astype(np.float32)
+        rr_p = np.hypot(dx_p, dy_p)
+        el_p = 90.0 * (1.0 - rr_p / max(1.0, r_p))
+        az_p = (np.degrees(np.arctan2(dx_p, dy_p)) % 360.0).astype(np.int32) % 360
+        in_c = rr_p <= r_p
+        clean_polar_sky = in_c & (el_p > hor_360[az_p])
+        clean_polar_valid = in_c & obs_mask_final[az_p]
+        seg_res["polar_sky_mask"] = clean_polar_sky
+        seg_res["polar_valid_mask"] = clean_polar_valid
+        p_ov_rgb, p_ov_jpeg = render_obstacle_overlay(seg_res["polar_rgb"], clean_polar_sky, clean_polar_valid)
+        seg_res["polar_overlay_rgb"] = p_ov_rgb
+        seg_res["polar_overlay_jpeg"] = p_ov_jpeg
 
     # Render crisp wide 360° panorama obstacle verification banner (1440 x 360)
     col_az_idx = np.clip(np.floor(az_cols).astype(np.int32), 0, 359)
@@ -1727,6 +2206,56 @@ def stitch_multi_sky_photos(
     pano_sky_mask = el_rows[:, None] > col_hor_el[None, :]
     pano_valid_mask = np.broadcast_to(obs_mask_final[col_az_idx][None, :], (pano_h, pano_w))
     pano_ov_rgb, pano_ov_jpeg = render_obstacle_overlay(pano_rgb, pano_sky_mask, pano_valid_mask)
+
+    # Build per-photo orientation table in original upload order (0..n_total-1)
+    active_by_orig: dict[int, dict[str, Any]] = {}
+    for pos_i, oi in enumerate(orig_indices):
+        active_by_orig[oi] = {
+            "azimuth_deg": round(float(final_az_list[pos_i]) % 360.0, 1),
+            "hfov_deg": round(float(hfovs[pos_i]), 1),
+            "vfov_deg": round(float(vfovs[pos_i]), 1),
+            "focal_35mm": f35_list[pos_i],
+            "lens_label": lens_labels[pos_i],
+        }
+    photo_orientations: list[dict[str, Any]] = []
+    for idx in range(n_total):
+        ex_i = per_exif[idx]
+        eh_i = ex_i.get("heading_deg")
+        eh_clean = round(float(eh_i) % 360.0, 1) if (eh_i is not None and math.isfinite(float(eh_i))) else None
+        if idx in active_by_orig:
+            info = active_by_orig[idx]
+            photo_orientations.append(
+                {
+                    "index": idx,
+                    "label": f"#{idx + 1}",
+                    "filename": names_all[idx],
+                    "enabled": True,
+                    "azimuth_deg": info["azimuth_deg"],
+                    "exif_heading_deg": eh_clean,
+                    "hfov_deg": info["hfov_deg"],
+                    "vfov_deg": info["vfov_deg"],
+                    "focal_35mm": info["focal_35mm"],
+                    "lens_label": info["lens_label"],
+                }
+            )
+        else:
+            w_d, h_d = all_dims.get(idx, (4000, 3000))
+            hf_d, vf_d, f35_d, lbl_d = _resolve_photo_fov(ex_i, w_d, h_d)
+            az_d = az_ovr_map.get(idx, eh_clean if eh_clean is not None else round(idx * 360.0 / float(max(1, n_total)), 1))
+            photo_orientations.append(
+                {
+                    "index": idx,
+                    "label": f"#{idx + 1}",
+                    "filename": names_all[idx],
+                    "enabled": False,
+                    "azimuth_deg": round(float(az_d) % 360.0, 1),
+                    "exif_heading_deg": eh_clean,
+                    "hfov_deg": hf_d,
+                    "vfov_deg": vf_d,
+                    "focal_35mm": f35_d,
+                    "lens_label": lbl_d,
+                }
+            )
 
     seg_res.update(
         {
@@ -1742,11 +2271,16 @@ def stitch_multi_sky_photos(
             "mean_overlap_pct": mean_overlap_pct,
             "mean_match_score": mean_match_score,
             "covered_azimuth_deg": covered_azimuth_deg,
-            "placed_azimuths_deg": [round(float(a), 1) for a in az_list],
+            "placed_azimuths_deg": [round(float(a), 1) for a in final_az_list],
+            "photo_orientations": photo_orientations,
+            "detected_hfov_deg": round(hfov_med, 1),
+            "detected_vfov_deg": round(vfov_med, 1),
+            "detected_lens_label": lens_labels[0] if lens_labels else "",
             "stitched_panorama_rgb": pano_rgb,
             "stitched_panorama_overlay_rgb": pano_ov_rgb,
             "stitched_panorama_overlay_jpeg": pano_ov_jpeg,
         }
     )
     return seg_res
+
 

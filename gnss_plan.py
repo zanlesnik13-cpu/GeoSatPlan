@@ -2001,8 +2001,12 @@ def classify_surface_obstruction_heights(
                     base_tree_h = 13.5 if abs(float(canopy_h_m) - 20.0) < 0.05 else float(canopy_h_m)
                     wc_tree_grid[is_tree_sp] = base_tree_h
 
-        # Combine canopy sources cleanly: Meta/WRI 1 m + OSM trees/tree_rows + WorldCover Class 10
-        tree_height_grid = np.maximum.reduce([meta_grid, osm_tree_grid, wc_tree_grid]).astype(np.float32)
+        # Combine canopy sources: when high-res Meta/WRI 1 m Canopy Height is active, it AUTHORITATIVELY
+        # replaces coarse 10 m WorldCover Class 10 (prevents 14 m fake forest on open grassy parks!).
+        if has_meta:
+            tree_height_grid = np.maximum(meta_grid, osm_tree_grid).astype(np.float32)
+        else:
+            tree_height_grid = np.maximum(osm_tree_grid, wc_tree_grid).astype(np.float32)
         if cleared_m is not None and np.any(cleared_m):
             tree_height_grid[cleared_m] = np.float32(0.0)
 
@@ -2020,7 +2024,7 @@ def classify_surface_obstruction_heights(
             obs_cls[is_osm_bldg] = 2
 
         lc_lbl = (
-            "OSM stavbe & drevesa (5 m) + Meta/WRI Canopy 1 m + WorldCover"
+            "OSM stavbe & drevesa (5 m) + Meta/WRI Canopy 1 m"
             if has_meta
             else "OSM stavbe & drevesa (5 m) + ESA WorldCover 10 m"
         )
@@ -2053,7 +2057,10 @@ def classify_surface_obstruction_heights(
                 density_scale = np.clip(0.85 + 0.40 * (ndvi_clean - 0.35), 0.85, 1.15).astype(np.float32)
                 wc_tree_grid[is_tree] = float(canopy_h_m) * density_scale[is_tree]
 
-            tree_height_grid = np.maximum.reduce([meta_grid, osm_tree_grid, wc_tree_grid]).astype(np.float32)
+            if has_meta:
+                tree_height_grid = np.maximum(meta_grid, osm_tree_grid).astype(np.float32)
+            else:
+                tree_height_grid = np.maximum(osm_tree_grid, wc_tree_grid).astype(np.float32)
             if cleared_m is not None and np.any(cleared_m):
                 tree_height_grid[cleared_m] = np.float32(0.0)
 
@@ -2200,6 +2207,12 @@ def compute_obstacle_mask_from_s2_indices(
         if not np.any(in_b):
             continue
         h_s = obs_h[iy[in_b], ix[in_b]].astype(np.float64)
+        # Attenuate non-building (vegetation) cells within <= 6 m of station so 5 m grid quantization
+        # doesn't turn a nearby single branch into an artificial 75° vertical cliff.
+        if float(r_m) <= 6.0 and obs_cls is not None and obs_cls.shape == obs_h.shape:
+            cls_s = obs_cls[iy[in_b], ix[in_b]]
+            veg_scale = float(np.clip(float(r_m) / 6.0, 0.35, 1.0))
+            h_s = np.where(cls_s == 2, h_s, h_s * veg_scale)
         dh_s = np.maximum(0.0, h_s - float(ant_height_m))
         el_s = np.degrees(np.arctan2(dh_s, float(r_m)))
         mask_deg[in_b] = np.maximum(mask_deg[in_b], el_s)
@@ -2212,8 +2225,15 @@ def compute_obstacle_mask_from_s2_indices(
 
     active = (obs_h > float(ant_height_m)) & (dist >= min_direct_dist) & (dist <= float(max_dist_m))
     if np.any(active):
-        dh = obs_h[active].astype(np.float64) - float(ant_height_m)
-        eff_dist = np.maximum(dist[active], eff_dist_floor)
+        h_act = obs_h[active].astype(np.float64)
+        d_act = dist[active]
+        if obs_cls is not None and obs_cls.shape == obs_h.shape:
+            c_act = obs_cls[active]
+            near_veg = (c_act != 2) & (d_act <= 6.0)
+            if np.any(near_veg):
+                h_act = np.where(near_veg, h_act * np.clip(d_act / 6.0, 0.35, 1.0), h_act)
+        dh = np.maximum(0.0, h_act - float(ant_height_m))
+        eff_dist = np.maximum(d_act, eff_dist_floor)
         el_deg = np.degrees(np.arctan2(dh, eff_dist))
         az_deg = (np.degrees(np.arctan2(de[active], dn[active])) + 360.0) % 360.0
         sectors = (az_deg // SECTOR_WIDTH_DEG).astype(np.int32) % N_AZ_SECTORS
@@ -3559,6 +3579,7 @@ def run_gnss_mission_plan(
     photo_obstruction: dict[str, Any] | None = None,
     photo_sky_result: dict[str, Any] | None = None,
     photo_analysis_mode: str = "fused",
+    photo_fusion_strategy: str = "photo_priority",
     lidar_data: dict[str, Any] | None = None,
     lidar_dynamic_update: bool = True,
     auto_fetch_lidar: bool = False,
@@ -3869,6 +3890,8 @@ def run_gnss_mission_plan(
                     observed_sector_mask=_photo_obs_360,
                     mode="fused",
                     elev_mask_deg=float(cutoff_deg),
+                    fusion_strategy=str(photo_fusion_strategy or "photo_priority"),
+                    dem_horizon_deg=terrain_mask,
                 )
                 fused_360 = np.asarray(photo_vs_model_comparison["fused_horizon_deg"], dtype=np.float64)
                 combined_phys_mask = np.mean(fused_360.reshape(N_AZ_SECTORS, 5), axis=1)

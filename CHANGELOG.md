@@ -26,6 +26,25 @@ Kronološki pregled razvoja geodetske spletne platforme **GeoSat Plan**, urejen 
 
 ---
 
+## [2026-12-14] — Orientacijski stožci fotografij na zemljevidu, ultra-širokokotni EXIF FOV (0,5×), popravki krošenj Meta/WRI in prednost terenski fotografiji
+
+### Dodano (`Added`)
+- **Prikaz orientacije fotografij na zemljevidu lokacije GNSS (`_build_photo_orientations_fg` v `app.py`):** v Delovnem okolju 4 na glavnem zemljevidu lokacije izriše polprosojne vidne stožce (FOV), smerne puščice in oštevilčene oznake (`#1`, `#2`, …) z opisom datoteke, azimuta in vidnega kota v preklopnem sloju `📷 Orientacija fotografij`.
+- **Urejevalnik azimuta posameznih posnetkov (`app.py`, `sky_photo.py`):** zložljiva tabela `🧭 Orientacija posameznih posnetkov (ročni popravek azimuta)` omogoča ročno fino nastavitev azimuta (`0–359°`) ali izključitev posamezne fotografije s takojšnjo posodobitvijo stožcev na karti in sestavljene 360° panorame.
+- **Podpora za ultra-širokokotne (0,5×) in širokokotne (1×) objektive (`compute_fov_from_focal_35mm`, `LENS_PRESETS` v `sky_photo.py`, `app.py`):** samodejno branje `FocalLengthIn35mmFilm` / `FocalLength` iz EXIF ter izračun rektilinearnega `HFOV`/`VFOV` (upoštevajoč pokončno/ležečo orientacijo), skupaj z izbirnikom objektiva (`Samodejno iz EXIF`, `0,5× ~14 mm`, `1× ~26 mm`, `Ročni FOV`).
+- **Rektilinearno-valjna projekcija in odprava navpičnih šivnih špic (`_remove_narrow_horizon_spikes`, `_equalize_upper_sky_brightness` v `sky_photo.py`):** pravilna projekcija širokokotnih posnetkov brez ukrivljanja robov, izenačevanje svetlosti zgornjega neba in morfološko glajenje ozkih (`≤ 6°`) navpičnih artefaktov šivov na 360° horizontu.
+
+### Izboljšano (`Changed / Improved`)
+- **Prednost terenski fotografiji v združenem načinu (`fuse_and_compare_horizons` v `sky_photo.py`, `run_gnss_mission_plan` v `gnss_plan.py`):** v načinu *Združeno* je privzeto pravilo `Prednost terenski fotografiji (in-situ)` (`photo_priority`), ki v vseh fotografiranih azimutih zaupa dejanski terenski fotografiji (ob ohranjanju daljnega reliefa DEM), z opcijskim preklopom na konzervativni maksimum `max(foto, 3D model)`.
+
+### Popravljeno (`Fixed`)
+- **Lažna visoka drevesa na odprtih travnikih in parkih (`gee_engine.py`, `gnss_plan.py`):** agregacija **Meta/WRI Global Canopy Height (1 m → 5 m)** zdaj uporablja 75. percentil (`ee.Reducer.percentile([75])`) namesto `max` z višjim pragom šuma (`< 2,5 m → 0 m`), ko pa je Meta/WRI 1 m aktiven, avtoritativno nadomesti grobi razred dreves `ESA WorldCover 10 m` (namesto `np.maximum`), ter omili robne artefakte vegetacije znotraj `≤ 6 m` od stojišča.
+
+### Prizadeti moduli (`Modules`)
+- `sky_photo.py`, `gee_engine.py`, `gnss_plan.py`, `app.py`, `CHANGELOG.md`, `README.md`
+
+---
+
 ## [2026-12-14] — Popravek uvoza `average_exif_locations` in nadgradnja 2D vizualnega sestavljanja 360° panoram (`sky_photo.py`, `app.py`)
 
 ### Dodano (`Added`)
