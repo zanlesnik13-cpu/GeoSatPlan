@@ -26,6 +26,25 @@ Kronološki pregled razvoja geodetske spletne platforme **GeoSat Plan**, urejen 
 
 ---
 
+## [2026-12-14] — Popravki validacije RINEX (`combined_phys_mask`), ocene stojišča pri visokem SVF, samodejne povečave EXIF in zenitnega prelivanja panorame
+
+### Dodano (`Added`)
+- **Gumb za 1-klik brisanje vseh fotografij (`🗑️ Počisti vse fotografije` v `app.py`):** dinamični ključ nalagalnika (`gnss_photo_uploader_nonce`) omogoča takojšnje brisanje 10+ naloženih fotografij in stožcev z enim klikom.
+- **Samodejna povečava zemljevida na EXIF GPS (`app.py`):** ob nalaganju enojne ali več fotografij z EXIF GPS se glavni zemljevid lokacije samodejno premakne in poveča na **zoom 18**, tako da so takoj jasno vidni stojišče in orientacijski stožci (`#1`, `#2`, …).
+
+### Izboljšano (`Changed / Improved`)
+- **Gladko radialno zenitno prelivanje in močnejše čiščenje šivnih špic (`sky_photo.py`):** v `stitch_multi_sky_photos` je oster enobarvni zenitni krog zamenjan z radialnim kosinusnim prelivom od dejanske zgornje barve neba po azimutu proti zenitu (+ 10 px vertikalno prelivanje), ozke navpične šivne stolpce pa odstrani kombinacija `_remove_narrow_horizon_spikes` (`≤ 9°`) in krožnega 1D morfološkega odpiranja (`7°`).
+- **Čistejši vmesnik (`app.py`):** odstranjena podvojena oznaka nalagalnika RINEX v Zavihku 4 ter skrito polje `Zrcali V/Z (leča navzgor)` pri običajnih telefonskih fotografijah.
+
+### Popravljeno (`Fixed`)
+- **Odpravljena napaka `KeyError: 'combined_phys_mask'` v validaciji RINEX (`gnss_plan.py`, `app.py`):** `run_gnss_mission_plan` zdaj neposredno vrača `combined_phys_mask` / `combined_phys_mask_deg`, Zavihek 4 pa uporablja varni večstopenjski fallback (`_extract_sim_horizon`) brez možnosti `KeyError`.
+- **Pravilna ocena stojišča (`85–98/100`) in nizka večpotnost pri visokem `SVF` v foto/združenem načinu (`gnss_plan.py`):** kadar sta aktivna način *Samo fotografija* ali *Združeno (prednost fotografiji)*, se za oceno stojišča in tveganje večpotnosti uporabita dejanski aktivni `SVF` in `PDOP` (namesto povoženega grobega satelitskega `station_svf_pct` in bližinskih penalov); pri `SVF ≥ 82 %` in `PDOP ≤ 2,0` se pravilno priporoči **RTK / hitra statika** z nizkim tveganjem večpotnosti.
+
+### Prizadeti moduli (`Modules`)
+- `gnss_plan.py`, `sky_photo.py`, `app.py`, `CHANGELOG.md`
+
+---
+
 ## [2026-12-14] — Empirična validacija napovedi GNSS proti dejanskim meritvam RINEX (`rinex_validation.py`, Zavihek 4 v Delovnem okolju 4)
 
 ### Dodano (`Added`)

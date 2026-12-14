@@ -4162,19 +4162,34 @@ def run_gnss_mission_plan(
 
     # Fetch NOAA Kp & compute smart geodetic method/session strategy
     kp_info = fetch_noaa_kp_index()
+    is_photo_authoritative = bool(
+        has_photo_sky
+        and (
+            is_photo_only
+            or str(photo_fusion_strategy or "photo_priority").strip().lower() == "photo_priority"
+        )
+    )
     eff_svf_for_strat = (
-        float(photo_conservative_summary["svf_pct"])
-        if isinstance(photo_conservative_summary, dict)
+        float(svf_pct)
+        if is_photo_authoritative
         else (
-            float(open_sky_info["station_svf_pct"])
-            if isinstance(open_sky_info, dict) and open_sky_info.get("station_svf_pct") is not None
-            else float(svf_pct)
+            float(photo_conservative_summary["svf_pct"])
+            if isinstance(photo_conservative_summary, dict)
+            else (
+                float(open_sky_info["station_svf_pct"])
+                if isinstance(open_sky_info, dict) and open_sky_info.get("station_svf_pct") is not None
+                else float(svf_pct)
+            )
         )
     )
     eff_pdop_for_strat = (
-        float(photo_conservative_summary["mean_pdop_real"])
-        if isinstance(photo_conservative_summary, dict) and math.isfinite(float(photo_conservative_summary.get("mean_pdop_real", float("nan"))))
-        else (float(mean_pdop_val) if math.isfinite(mean_pdop_val) else 6.0)
+        float(mean_pdop_val)
+        if is_photo_authoritative and math.isfinite(mean_pdop_val)
+        else (
+            float(photo_conservative_summary["mean_pdop_real"])
+            if isinstance(photo_conservative_summary, dict) and math.isfinite(float(photo_conservative_summary.get("mean_pdop_real", float("nan"))))
+            else (float(mean_pdop_val) if math.isfinite(mean_pdop_val) else 6.0)
+        )
     )
     mp_risk_in = "auto"
     if isinstance(photo_obstruction, dict) and photo_obstruction.get("available") and photo_obstruction.get("multipath_risk"):
@@ -4188,8 +4203,8 @@ def run_gnss_mission_plan(
         in_slovenia=is_in_slovenia(lat_deg, lon_deg),
         method_hint=method_hint,
         avg_vis_sats=avg_vis_real_val,
-        dist_to_building_m=dist_to_building_m,
-        dist_to_forest_m=dist_to_forest_m,
+        dist_to_building_m=None if is_photo_authoritative else dist_to_building_m,
+        dist_to_forest_m=None if is_photo_authoritative else dist_to_forest_m,
         max_horizon_deg=max_horizon_deg,
         pct_azimuth_above_30deg=pct_az_above_30,
     )
@@ -4278,6 +4293,8 @@ def run_gnss_mission_plan(
         "terrain_mask_deg": terrain_mask,
         "obstacle_mask_deg": obstacle_mask,
         "photo_mask_deg": photo_mask,
+        "combined_phys_mask": combined_phys_mask,
+        "combined_phys_mask_deg": combined_phys_mask,
         "total_mask_deg": total_mask,
         "photo_obstruction": photo_obstruction if isinstance(photo_obstruction, dict) else None,
         "photo_analysis_mode": eff_photo_mode,
@@ -4914,10 +4931,15 @@ def recommend_gnss_survey_strategy(
 
     # 1. Realistic proximity + horizon + SVF Multipath Risk
     mp_rank = 0  # 0=Nizko, 1=Zmerno, 2=Visoko
-    if d_bldg <= 15.0 or d_for <= 12.0 or svf < 55.0 or pct_az30 >= 35.0:
+    has_tall_near_bldg = (d_bldg <= 15.0) and (max_hor > 35.0 or svf < 80.0)
+    if has_tall_near_bldg or (d_for <= 12.0 and svf < 80.0) or svf < 55.0 or pct_az30 >= 35.0:
         mp_rank = 2
-    elif d_bldg <= 30.0 or d_for <= 25.0 or svf < 80.0 or pct_az30 >= 15.0:
+    elif (d_bldg <= 30.0 and svf < 82.0) or (d_for <= 25.0 and svf < 82.0) or svf < 80.0 or pct_az30 >= 15.0:
         mp_rank = 1
+
+    # High-SVF open clearing with excellent geometry -> Low multipath unless a tall building is right beside the antenna
+    if svf >= 82.0 and pdop <= 2.0 and vis >= 16.0 and not has_tall_near_bldg and pct_az30 < 15.0:
+        mp_rank = 0
 
     mp_norm = str(multipath_risk or "auto").strip().lower()
     if mp_norm in ("visoko", "high", "severe"):
@@ -4940,9 +4962,9 @@ def recommend_gnss_survey_strategy(
     kp_pen = min(15.0, (kp - 4.0) * 5.0) if kp >= 5.0 else (5.0 if kp >= 4.0 else 0.0)
     env_pts = max(0.0, 20.0 - sat_pen - kp_pen)
 
-    bldg_pen = 12.0 if d_bldg <= 15.0 else (6.0 if d_bldg <= 30.0 else 0.0)
-    for_pen = 10.0 if d_for <= 12.0 else (5.0 if d_for <= 25.0 else 0.0)
-    hor_pen = 5.0 if max_hor >= 45.0 else (2.5 if max_hor >= 30.0 else 0.0)
+    bldg_pen = 12.0 if has_tall_near_bldg else (6.0 if (d_bldg <= 30.0 and svf < 82.0) else 0.0)
+    for_pen = 10.0 if (d_for <= 12.0 and svf < 80.0) else (5.0 if (d_for <= 25.0 and svf < 82.0) else 0.0)
+    hor_pen = (5.0 if max_hor >= 45.0 else (2.5 if max_hor >= 30.0 else 0.0)) if svf < 85.0 else (1.5 if max_hor >= 55.0 else 0.0)
     near_pen = max(bldg_pen, for_pen) + hor_pen
 
     score = svf_pts + pdop_pts + env_pts - near_pen

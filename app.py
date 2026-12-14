@@ -12403,11 +12403,11 @@ def _render_gnss_rinex_validation_tab(
 
     st.markdown(
         (
-            "Naložite dejansko **RINEX opazovalno datoteko** (`.obs`, `.24o`/`.25o`/`.26o`, `.rnx`, `.gz`, `.zip`) "
-            "in primerjajte napovedano vidnost satelitov (3D model ovir in/ali terenska fotografija neba) z dejansko sprejetimi sateliti sprejemnika."
+            "Primerjajte napovedano vidnost GNSS satelitov (3D model ovir in/ali terenska fotografija neba) "
+            "z dejansko sprejetimi sateliti iz vaše **RINEX opazovalne datoteke**."
             if lang == "sl"
-            else "Upload an actual **RINEX observation file** (`.obs`, `.24o`/`.25o`/`.26o`, `.rnx`, `.gz`, `.zip`) "
-            "to validate predicted satellite visibility (3D obstacle model and/or field sky photo) against actual receiver observations."
+            else "Validate predicted GNSS satellite visibility (3D obstacle model and/or field sky photo) "
+            "against actual receiver observations from your **RINEX observation file**."
         )
     )
 
@@ -12506,6 +12506,26 @@ def _render_gnss_rinex_validation_tab(
         )
 
         if btn_run_val:
+            def _extract_sim_horizon(sim_d: dict[str, Any] | None) -> np.ndarray:
+                if not isinstance(sim_d, dict):
+                    return np.zeros(72, dtype=np.float64)
+                for k_m in ("combined_phys_mask", "combined_phys_mask_deg", "horizon_deg", "combined_horizon_deg"):
+                    val_m = sim_d.get(k_m)
+                    if val_m is not None and len(val_m) > 0:
+                        return np.asarray(val_m, dtype=np.float64)
+                t_m = sim_d.get("terrain_mask_deg")
+                o_m = sim_d.get("obstacle_mask_deg")
+                p_m = sim_d.get("photo_mask_deg")
+                if t_m is not None and o_m is not None:
+                    base_m = np.maximum(np.asarray(t_m, dtype=np.float64), np.asarray(o_m, dtype=np.float64))
+                    if p_m is not None and len(p_m) == len(base_m):
+                        base_m = np.maximum(base_m, np.asarray(p_m, dtype=np.float64))
+                    return base_m
+                tot_m = sim_d.get("total_mask_deg")
+                if tot_m is not None and len(tot_m) > 0:
+                    return np.asarray(tot_m, dtype=np.float64)
+                return np.zeros(72, dtype=np.float64)
+
             with st.status(
                 "Izvajam validacijo napovedi GNSS proti dejanskim RINEX meritvam..."
                 if lang == "sl"
@@ -12539,14 +12559,18 @@ def _render_gnss_rinex_validation_tab(
                     reuse_existing = (
                         not use_rinex_loc
                         and isinstance(gnss_res, dict)
-                        and gnss_res.get("combined_phys_mask") is not None
+                        and (
+                            gnss_res.get("combined_phys_mask") is not None
+                            or gnss_res.get("total_mask_deg") is not None
+                            or gnss_res.get("obstacle_mask_deg") is not None
+                        )
                         and math.hypot(float(gnss_res["lat"]) - val_lat, float(gnss_res["lon"]) - val_lon) < 0.0003
                     )
 
                     polar_mask_arr: np.ndarray | None = None
                     use_polar_2d = False
                     if reuse_existing and gnss_res is not None:
-                        hor_mask = np.asarray(gnss_res["combined_phys_mask"], dtype=np.float64)
+                        hor_mask = _extract_sim_horizon(gnss_res)
                         model_lbl_sl = str(gnss_res.get("obstacle_model_label") or "3D model ovir")
                         model_lbl_en = model_lbl_sl
                         if eff_photo is not None and eff_p_mode == "photo_only" and eff_photo.get("polar_sky_mask") is not None:
@@ -12581,7 +12605,7 @@ def _render_gnss_rinex_validation_tab(
                             photo_fusion_strategy=eff_p_strat,
                             auto_fetch_lidar=bool(auto_fetch_lidar),
                         )
-                        hor_mask = np.asarray(sim_val["combined_phys_mask"], dtype=np.float64)
+                        hor_mask = _extract_sim_horizon(sim_val)
                         s2_inf_v = sim_val.get("s2_info") or {}
                         base_m_lbl = str(s2_inf_v.get("landcover_source") or "3D model ovir (OSM/Meta/DEM)")
                         if eff_photo is not None and eff_p_mode == "photo_only":
@@ -22471,7 +22495,7 @@ def main() -> None:
                 gnss_map_key,
                 target_lat=g_lat_cur,
                 target_lon=g_lon_cur,
-                target_zoom=14,
+                target_zoom=int(st.session_state.get("gnss_map_zoom_target", 14)),
                 camera_epoch=int(st.session_state.get("gnss_camera_epoch", 1)),
             )
             gnss_map_evt = st_folium(
@@ -22925,14 +22949,31 @@ def main() -> None:
                 else "📷 360° / field sky photo (automatic obstacle mask)",
                 expanded=False,
             ):
+                _photo_up_nonce = int(st.session_state.get("gnss_photo_uploader_nonce", 0))
                 _sky_photo_files = st.file_uploader(
                     "Naložite 360° fotografijo, eno fotografijo ali več prekrivajočih fotografij okrog in okrog (JPG, PNG, WEBP, HEIC)"
                     if lang == "sl"
                     else "Upload a 360° photo, a single photo, or multiple overlapping photos around the horizon (JPG, PNG, WEBP, HEIC)",
                     type=["jpg", "jpeg", "png", "webp", "heic", "heif"],
                     accept_multiple_files=True,
-                    key="ws5_sky_photo_upload",
+                    key=f"ws5_sky_photo_upload_{_photo_up_nonce}",
                 )
+                if _sky_photo_files:
+                    if st.button(
+                        f"🗑️ Počisti vse fotografije ({len(_sky_photo_files)})"
+                        if lang == "sl"
+                        else f"🗑️ Clear all photos ({len(_sky_photo_files)})",
+                        key="ws5_clear_all_sky_photos_btn",
+                        type="secondary",
+                    ):
+                        st.session_state["gnss_photo_uploader_nonce"] = _photo_up_nonce + 1
+                        st.session_state["_ws5_active_photo_orientations"] = []
+                        st.session_state["_ws5_active_photo_orientations_sig"] = None
+                        st.session_state["_ws5_sky_photo_applied_sig"] = None
+                        st.session_state["_ws5_photo_ovr_sig"] = None
+                        st.session_state["_ws5_photo_az_overrides"] = {}
+                        st.session_state["_ws5_photo_enabled_indices"] = None
+                        st.rerun()
                 _am_labels = {
                     "fused": (
                         "🛰️ Združeno: Fotografija + satelitski 3D model (OSM/Meta/LiDAR/DEM)"
@@ -22996,6 +23037,8 @@ def main() -> None:
                                 st.session_state["gnss_sta_lat"] = _ex_lat
                                 st.session_state["gnss_sta_lon"] = _ex_lon
                                 st.session_state["gnss_location_name"] = f"EXIF ({_ex_lat:.5f}°, {_ex_lon:.5f}°)"
+                                st.session_state["gnss_map_zoom_target"] = 18
+                                _request_gnss_map_recenter()
                                 if _ex_hdg_val is not None:
                                     st.session_state["ws5_sky_photo_north_deg"] = int(round(_ex_hdg_val)) % 360
                                 st.rerun()
@@ -23091,7 +23134,16 @@ def main() -> None:
                         custom_hfov_deg=_sp_custom_hfov,
                     )
 
-                    _pt1, _pt2, _pt3 = st.columns([1.1, 1.1, 0.9], vertical_alignment="center")
+                    _w_orig_s = int(_sp_exif.get("width_orig") or 0)
+                    _h_orig_s = int(_sp_exif.get("height_orig") or 0)
+                    _is_square_fisheye = (_w_orig_s > 0 and _h_orig_s > 0 and 0.88 <= (_w_orig_s / float(_h_orig_s)) <= 1.15)
+                    _show_mirror_cb = (_sp_mode_sel == "fisheye_upward") or (_sp_mode_sel == "auto" and _is_square_fisheye)
+
+                    if _show_mirror_cb:
+                        _pt1, _pt2, _pt3 = st.columns([1.1, 1.1, 0.9], vertical_alignment="center")
+                    else:
+                        _pt1, _pt2 = st.columns(2, vertical_alignment="center")
+                        _pt3 = None
                     with _pt1:
                         _sp_sens = st.slider(
                             "Občutljivost zaznave ovir" if lang == "sl" else "Obstacle sensitivity",
@@ -23110,15 +23162,15 @@ def main() -> None:
                             step=1,
                             key="ws5_sky_photo_north_deg",
                         )
-                    with _pt3:
-                        if _sp_mode_sel != "standard_phone":
+                    if _pt3 is not None:
+                        with _pt3:
                             _sp_mirror = st.checkbox(
                                 "Zrcali V/Z (leča navzgor)" if lang == "sl" else "Mirror E/W (upward lens)",
                                 value=True,
                                 key="ws5_sky_photo_mirror_ew",
                             )
-                        else:
-                            _sp_mirror = False
+                    else:
+                        _sp_mirror = False
 
                     try:
                         _sp_heading_in = (
@@ -23289,6 +23341,8 @@ def main() -> None:
                                 st.session_state["gnss_sta_lat"] = _avg_lat
                                 st.session_state["gnss_sta_lon"] = _avg_lon
                                 st.session_state["gnss_location_name"] = f"EXIF avg ({_avg_lat:.5f}°, {_avg_lon:.5f}°)"
+                                st.session_state["gnss_map_zoom_target"] = 18
+                                _request_gnss_map_recenter()
                                 st.rerun()
 
                     if _gps_avg.get("has_gps") and _gps_avg.get("mean_lat") is not None:

@@ -2133,7 +2133,7 @@ def stitch_multi_sky_photos(
         blended = np.zeros((pano_h, pano_w, 3), dtype=np.float32)
         blended[covered] = accum_rgb[covered] / accum_w[covered, None]
 
-        # Fill zenith dome smoothly with median bright upper-sky color sampled from covered top band
+        # Fill zenith dome smoothly by radially blending each column's top covered sky edge into zenith_col
         cov_rows = np.nonzero(np.any(covered, axis=1))[0]
         top_band_y = int(cov_rows[0]) if cov_rows.size else 0
         sky_sample_band = covered & (np.arange(pano_h)[:, None] <= min(pano_h - 1, top_band_y + 24))
@@ -2145,8 +2145,45 @@ def stitch_multi_sky_photos(
         else:
             zenith_col = np.array([150.0, 190.0, 235.0], dtype=np.float32)
 
+        # Sample top-most covered sky color per column and smooth circularly along azimuth
+        first_cov_y = np.argmax(covered, axis=0)  # (pano_w,)
+        col_has_cov = np.any(covered, axis=0)
+        edge_rgb = np.broadcast_to(zenith_col[None, :], (pano_w, 3)).copy()
+        for cx in range(pano_w):
+            if col_has_cov[cx]:
+                y0 = int(first_cov_y[cx])
+                y1 = min(pano_h, y0 + 12)
+                strip = blended[y0:y1, cx, :]
+                strip_c = covered[y0:y1, cx]
+                if np.any(strip_c):
+                    edge_rgb[cx] = np.median(strip[strip_c], axis=0)
+        # Circular box-smooth edge_rgb along azimuth (window 45 px ~ 11°) for seamless radial gradient
+        k_az = 45
+        pad_az = k_az // 2
+        edge_pad = np.concatenate([edge_rgb[-pad_az:], edge_rgb, edge_rgb[:pad_az]], axis=0)
+        csum = np.cumsum(np.vstack([np.zeros((1, 3), dtype=np.float32), edge_pad]), axis=0)
+        edge_smooth = (csum[k_az:] - csum[:-k_az]) / float(k_az)  # (pano_w, 3)
+
+        # Radially blend uncovered upper rows from edge_smooth (at y=first_cov_y) -> zenith_col (at y=0)
+        yy_grid = np.arange(pano_h, dtype=np.float32)[:, None]
+        denom_y = np.maximum(1.0, first_cov_y.astype(np.float32))[None, :]
+        t_rad = np.clip(yy_grid / denom_y, 0.0, 1.0)  # 0 at zenith, 1 at top edge of photo
+        w_edge = 0.5 * (1.0 - np.cos(math.pi * t_rad))  # smooth cosine transition
+        zenith_grad = zenith_col[None, None, :] * (1.0 - w_edge[:, :, None]) + edge_smooth[None, :, :] * w_edge[:, :, None]
+
         uncovered_upper = (~covered) & (el_rows[:, None] > el_bot_global)
-        blended[uncovered_upper] = zenith_col
+        blended[uncovered_upper] = zenith_grad[uncovered_upper]
+
+        # Soft 10 px vertical feather across the upper covered boundary so zero hard ring seam remains
+        feather_band = covered & (yy_grid <= (first_cov_y[None, :].astype(np.float32) + 10.0)) & (first_cov_y[None, :] > 4)
+        if np.any(feather_band):
+            dist_in = np.clip((yy_grid - first_cov_y[None, :].astype(np.float32)) / 10.0, 0.0, 1.0)
+            w_f = 0.5 * (1.0 - np.cos(math.pi * dist_in))
+            blended[feather_band] = (
+                blended[feather_band] * w_f[feather_band, None]
+                + zenith_grad[feather_band] * (1.0 - w_f[feather_band, None])
+            )
+
         uncovered_lower = (~covered) & (el_rows[:, None] <= el_bot_global)
         blended[uncovered_lower] = np.array([45.0, 48.0, 52.0], dtype=np.float32)
         pano_rgb = np.clip(np.rint(blended), 0.0, 255.0).astype(np.uint8)
@@ -2170,8 +2207,18 @@ def stitch_multi_sky_photos(
 
     obs_mask_final = np.ones(360, dtype=bool) if is_closed_ring else covered_az_360
     hor_360 = np.asarray(seg_res["horizon_deg"], dtype=np.float64)
-    # Remove narrow vertical seam spikes shooting up to the top edge of the stitched panorama
-    hor_360 = _remove_narrow_horizon_spikes(hor_360, obs_mask=obs_mask_final, max_width_deg=6, jump_thresh_deg=18.0)
+    # 1. Remove narrow vertical seam spikes (<= 9° wide) shooting abruptly above neighboring sky
+    hor_360 = _remove_narrow_horizon_spikes(hor_360, obs_mask=obs_mask_final, max_width_deg=9, jump_thresh_deg=14.0)
+    # 2. Circular 1D morphological opening (width 7°) to eliminate residual narrow rectangular seam towers
+    if is_closed_ring:
+        half_o = 3
+        h_pad = np.concatenate([hor_360[-half_o:], hor_360, hor_360[:half_o]])
+        # Erosion (rolling min) then dilation (rolling max)
+        eroded = np.array([float(np.min(h_pad[i : i + 2 * half_o + 1])) for i in range(360)], dtype=np.float64)
+        e_pad = np.concatenate([eroded[-half_o:], eroded, eroded[:half_o]])
+        opened = np.array([float(np.max(e_pad[i : i + 2 * half_o + 1])) for i in range(360)], dtype=np.float64)
+        # Apply opening wherever hor_360 exceeds opened by > 10° (narrow vertical seam tower), preserving smooth slopes
+        hor_360 = np.where((hor_360 - opened) > 10.0, opened, hor_360)
     if not is_closed_ring:
         hor_360 = np.where(obs_mask_final, hor_360, 0.0)
     seg_res["horizon_deg"] = hor_360
@@ -2199,6 +2246,7 @@ def stitch_multi_sky_photos(
         p_ov_rgb, p_ov_jpeg = render_obstacle_overlay(seg_res["polar_rgb"], clean_polar_sky, clean_polar_valid)
         seg_res["polar_overlay_rgb"] = p_ov_rgb
         seg_res["polar_overlay_jpeg"] = p_ov_jpeg
+        seg_res["polar_jpeg_bytes"] = p_ov_jpeg
 
     # Render crisp wide 360° panorama obstacle verification banner (1440 x 360)
     col_az_idx = np.clip(np.floor(az_cols).astype(np.int32), 0, 359)
