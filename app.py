@@ -12372,6 +12372,627 @@ def _render_gnss_dop_tab(
         )
 
 
+@st.cache_data(show_spinner=False, max_entries=4)
+def _parse_rinex_obs_cached(file_bytes: bytes, filename: str) -> dict[str, Any]:
+    """Cached streaming RINEX 2/3/4 observation parser."""
+    from rinex_validation import parse_rinex_obs
+
+    return parse_rinex_obs(file_bytes, filename=filename, max_epochs=360)
+
+
+def _render_gnss_rinex_validation_tab(
+    *,
+    gnss_res: dict[str, Any] | None,
+    station_lat: float,
+    station_lon: float,
+    cutoff_deg: float,
+    ant_height_m: float,
+    canopy_h_m: float,
+    building_h_m: float,
+    auto_fetch_lidar: bool,
+    tz_name: str,
+    photo_sky_res: dict[str, Any] | None,
+    photo_analysis_mode: str,
+    photo_fusion_strategy: str,
+    lang: str,
+) -> None:
+    """Tab 4: Empirična validacija napovedi GNSS proti dejanskim opazovanjem RINEX (2/3/4)."""
+    import json
+    from plotly.subplots import make_subplots
+    from rinex_validation import compare_prediction_with_rinex, compute_orbits_for_rinex_epochs
+
+    st.markdown(
+        (
+            "Naložite dejansko **RINEX opazovalno datoteko** (`.obs`, `.24o`/`.25o`/`.26o`, `.rnx`, `.gz`, `.zip`) "
+            "in primerjajte napovedano vidnost satelitov (3D model ovir in/ali terenska fotografija neba) z dejansko sprejetimi sateliti sprejemnika."
+            if lang == "sl"
+            else "Upload an actual **RINEX observation file** (`.obs`, `.24o`/`.25o`/`.26o`, `.rnx`, `.gz`, `.zip`) "
+            "to validate predicted satellite visibility (3D obstacle model and/or field sky photo) against actual receiver observations."
+        )
+    )
+
+    rnx_file = st.file_uploader(
+        "Naložite dejansko RINEX opazovalno datoteko (.obs, .24o/.25o/.26o, .rnx, .gz, .zip)"
+        if lang == "sl"
+        else "Upload actual RINEX observation file (.obs, .24o/.25o/.26o, .rnx, .gz, .zip)",
+        type=None,
+        key="ws5_rinex_val_upload",
+    )
+
+    rinex_data: dict[str, Any] | None = None
+    if rnx_file is not None:
+        try:
+            rnx_bytes = bytes(rnx_file.getvalue())
+            rinex_data = _parse_rinex_obs_cached(rnx_bytes, str(rnx_file.name))
+        except Exception as exc:
+            st.error(
+                f"Napaka pri branju RINEX datoteke: {exc}"
+                if lang == "sl"
+                else f"RINEX parsing error: {exc}"
+            )
+            rinex_data = None
+
+    if rinex_data is not None:
+        hdr = rinex_data["header"]
+        t0_utc = rinex_data["t_start_utc"]
+        t1_utc = rinex_data["t_end_utc"]
+        try:
+            from zoneinfo import ZoneInfo
+
+            tz_obj = ZoneInfo(str(tz_name or "Europe/Ljubljana"))
+            t0_loc_s = t0_utc.astimezone(tz_obj).strftime("%H:%M")
+            t1_loc_s = t1_utc.astimezone(tz_obj).strftime("%H:%M")
+            loc_span = f" ({t0_loc_s}–{t1_loc_s} lokalno)" if lang == "sl" else f" ({t0_loc_s}–{t1_loc_s} local)"
+        except Exception:
+            loc_span = ""
+
+        loc_txt = (
+            f"D96/TM E {rinex_data['e_d96']:.1f} m, N {rinex_data['n_d96']:.1f} m · "
+            f"WGS84 ({rinex_data['lat']:.5f}°, {rinex_data['lon']:.5f}°, h={rinex_data['h_ell']:.1f} m)"
+            if (rinex_data.get("lat") is not None and rinex_data.get("e_d96") is not None)
+            else (
+                f"WGS84 ({rinex_data['lat']:.5f}°, {rinex_data['lon']:.5f}°)"
+                if rinex_data.get("lat") is not None
+                else ("Ni APPROX POSITION XYZ — uporabljena aktivna točka z zemljevida" if lang == "sl" else "No APPROX POSITION XYZ — using active map point")
+            )
+        )
+        rec_ant = " / ".join(x for x in (hdr.get("receiver_type"), hdr.get("antenna_type")) if x) or "—"
+        consts_txt = ", ".join(rinex_data.get("observed_constellations") or []) or "—"
+
+        st.markdown(
+            f'<div style="background:#F8FAFC;border:1px solid #CBD5E1;border-radius:12px;'
+            f'padding:10px 14px;margin:6px 0 10px 0;font-size:12.5px;color:#0F172A;line-height:1.6;">'
+            f'<b>📄 {html.escape(str(hdr.get("filename") or rnx_file.name))}</b> · '
+            f'RINEX <b>v{float(hdr.get("version", 0.0)):.2f}</b> · '
+            f'<b>{"Sprejemnik / Antena" if lang == "sl" else "Receiver / Antenna"}:</b> {html.escape(rec_ant)}<br>'
+            f'<b>⏱️ {"Čas meritev" if lang == "sl" else "Observation span"}:</b> '
+            f'{t0_utc.strftime("%Y-%m-%d %H:%M")}–{t1_utc.strftime("%H:%M")} UTC{html.escape(loc_span)} · '
+            f'<b>{rinex_data["duration_min"]:.1f} min</b> ({rinex_data["sampled_epochs"]} epoh, korak ~{rinex_data["eff_step_s"]:.0f} s) · '
+            f'<b>{"Konstelacije" if lang == "sl" else "Constellations"}:</b> {html.escape(consts_txt)} ({len(rinex_data["unique_sats"])} PRN)<br>'
+            f'<b>📍 {"Lokacija iz RINEX" if lang == "sl" else "RINEX Position"}:</b> {html.escape(loc_txt)}'
+            f'</div>',
+            unsafe_allow_html=True,
+        )
+
+        has_photo_loaded = bool(isinstance(photo_sky_res, dict) and photo_sky_res.get("horizon_deg") is not None)
+        opt_c1, opt_c2 = st.columns([1.35, 1.0])
+        with opt_c1:
+            use_rinex_loc = st.checkbox(
+                "Uporabi lokacijo in čas iz RINEX datoteke ter samodejno zgradi 3D model ovir"
+                if lang == "sl"
+                else "Use location & time from RINEX file and auto-build 3D obstacle model",
+                value=True,
+                key="ws5_rinex_val_use_rnx_loc",
+            )
+        with opt_c2:
+            use_photo_val = st.checkbox(
+                "Upoštevaj naloženo 360° / terensko fotografijo"
+                if lang == "sl"
+                else "Include loaded 360° / field sky photo",
+                value=has_photo_loaded,
+                disabled=not has_photo_loaded,
+                key="ws5_rinex_val_use_photo",
+            )
+            if has_photo_loaded and use_photo_val:
+                st.caption("📷 Vključena terenska fotografija neba" if lang == "sl" else "📷 Field sky photo included")
+
+        btn_run_val = st.button(
+            "📡 Zaženi validacijo napovedi proti RINEX meritvam"
+            if lang == "sl"
+            else "📡 Run Prediction vs. RINEX Validation",
+            type="primary",
+            width="stretch",
+            key="ws5_rinex_val_run_btn",
+        )
+
+        if btn_run_val:
+            with st.status(
+                "Izvajam validacijo napovedi GNSS proti dejanskim RINEX meritvam..."
+                if lang == "sl"
+                else "Running GNSS prediction vs. RINEX observation validation...",
+                expanded=True,
+            ) as val_st:
+                try:
+                    val_lat = float(rinex_data["lat"]) if (use_rinex_loc and rinex_data.get("lat") is not None) else float(station_lat)
+                    val_lon = float(rinex_data["lon"]) if (use_rinex_loc and rinex_data.get("lon") is not None) else float(station_lon)
+                    val_h = float(rinex_data["h_ell"]) if (use_rinex_loc and rinex_data.get("h_ell") is not None) else None
+
+                    val_st.write(
+                        "1/3 Pridobivanje uradnih zgodovinskih SP3 orbit (ali SGP4 TLE) za epoke RINEX..."
+                        if lang == "sl"
+                        else "1/3 Fetching official historical SP3 orbits (or SGP4 TLE) for RINEX epochs..."
+                    )
+                    orbits_data = compute_orbits_for_rinex_epochs(
+                        rinex_data,
+                        lat_deg=val_lat,
+                        lon_deg=val_lon,
+                        h_ell_m=val_h,
+                        constellations=rinex_data.get("observed_constellations") or ["GPS", "GLONASS", "Galileo", "BeiDou"],
+                        progress_cb=lambda m: val_st.write(f"• {m}"),
+                    )
+
+                    # Build or reuse 3D obstacle horizon mask (+ optional field sky photo)
+                    eff_photo = photo_sky_res if (use_photo_val and has_photo_loaded) else None
+                    eff_p_mode = str(photo_analysis_mode or "fused") if eff_photo is not None else "none"
+                    eff_p_strat = str(photo_fusion_strategy or "photo_priority")
+
+                    reuse_existing = (
+                        not use_rinex_loc
+                        and isinstance(gnss_res, dict)
+                        and gnss_res.get("combined_phys_mask") is not None
+                        and math.hypot(float(gnss_res["lat"]) - val_lat, float(gnss_res["lon"]) - val_lon) < 0.0003
+                    )
+
+                    polar_mask_arr: np.ndarray | None = None
+                    use_polar_2d = False
+                    if reuse_existing and gnss_res is not None:
+                        hor_mask = np.asarray(gnss_res["combined_phys_mask"], dtype=np.float64)
+                        model_lbl_sl = str(gnss_res.get("obstacle_model_label") or "3D model ovir")
+                        model_lbl_en = model_lbl_sl
+                        if eff_photo is not None and eff_p_mode == "photo_only" and eff_photo.get("polar_sky_mask") is not None:
+                            polar_mask_arr = np.asarray(eff_photo["polar_sky_mask"], dtype=bool)
+                            use_polar_2d = True
+                    else:
+                        val_st.write(
+                            "2/3 Gradnja 3D modela ovir na lokaciji RINEX (GURS LiDAR / OSM + Meta 1 m + Sentinel-2 + DEM)..."
+                            if lang == "sl"
+                            else "2/3 Building 3D obstacle model at RINEX station (GURS LiDAR / OSM + Meta 1 m + Sentinel-2 + DEM)..."
+                        )
+                        val_crs, _ = get_best_metric_crs(val_lat, val_lon, mode="auto")
+                        sim_val = run_gnss_mission_plan(
+                            lat_deg=val_lat,
+                            lon_deg=val_lon,
+                            plan_date=rinex_data["t_start_utc"].date(),
+                            constellations=rinex_data.get("observed_constellations") or list(GNSS_CONSTELLATIONS),
+                            cutoff_deg=float(cutoff_deg),
+                            ant_height_m=float(ant_height_m),
+                            station_height_override_m=val_h,
+                            canopy_h_m=float(canopy_h_m),
+                            building_h_m=float(building_h_m),
+                            use_dem=True,
+                            use_s2_obstacles=True,
+                            tz_name=str(tz_name or "Europe/Ljubljana"),
+                            step_minutes=30,
+                            session_start_hour=0,
+                            session_end_hour=23,
+                            target_epsg=val_crs,
+                            photo_sky_result=eff_photo,
+                            photo_analysis_mode=eff_p_mode,
+                            photo_fusion_strategy=eff_p_strat,
+                            auto_fetch_lidar=bool(auto_fetch_lidar),
+                        )
+                        hor_mask = np.asarray(sim_val["combined_phys_mask"], dtype=np.float64)
+                        s2_inf_v = sim_val.get("s2_info") or {}
+                        base_m_lbl = str(s2_inf_v.get("landcover_source") or "3D model ovir (OSM/Meta/DEM)")
+                        if eff_photo is not None and eff_p_mode == "photo_only":
+                            model_lbl_sl = "Terenska fotografija neba (Samo foto)"
+                            model_lbl_en = "Field Sky Photo (Photo-Only)"
+                            if eff_photo.get("polar_sky_mask") is not None:
+                                polar_mask_arr = np.asarray(eff_photo["polar_sky_mask"], dtype=bool)
+                                use_polar_2d = True
+                        elif eff_photo is not None:
+                            model_lbl_sl = f"3D model ({base_m_lbl}) + Fotografija neba"
+                            model_lbl_en = f"3D model ({base_m_lbl}) + Sky Photo"
+                        else:
+                            model_lbl_sl = base_m_lbl
+                            model_lbl_en = base_m_lbl
+
+                    val_st.write(
+                        "3/3 Izračun matrike zmede (TP/TN/FP/FN), RMSE števila satelitov in PDOP primerjave..."
+                        if lang == "sl"
+                        else "3/3 Computing confusion matrix (TP/TN/FP/FN), satellite count RMSE & PDOP comparison..."
+                    )
+                    val_res = compare_prediction_with_rinex(
+                        rinex_data,
+                        orbits_data,
+                        hor_mask,
+                        elev_mask_deg=float(cutoff_deg),
+                        polar_sky_mask=polar_mask_arr,
+                        use_polar_sky_mask=use_polar_2d,
+                        model_label_sl=model_lbl_sl,
+                        model_label_en=model_lbl_en,
+                    )
+                    val_res["rinex_meta"] = {
+                        "filename": hdr.get("filename"),
+                        "version": hdr.get("version"),
+                        "receiver_type": hdr.get("receiver_type"),
+                        "antenna_type": hdr.get("antenna_type"),
+                        "lat": val_lat,
+                        "lon": val_lon,
+                        "e_d96": rinex_data.get("e_d96"),
+                        "n_d96": rinex_data.get("n_d96"),
+                        "t_start_utc": rinex_data["t_start_utc"].isoformat(),
+                        "t_end_utc": rinex_data["t_end_utc"].isoformat(),
+                        "duration_min": rinex_data["duration_min"],
+                        "constellations": rinex_data.get("observed_constellations") or [],
+                    }
+                    st.session_state["ws5_rinex_val_result"] = val_res
+                    val_st.update(
+                        label="Validacija z RINEX meritvami uspešno zaključena!"
+                        if lang == "sl"
+                        else "RINEX observation validation completed!",
+                        state="complete",
+                        expanded=False,
+                    )
+                except Exception as exc:
+                    val_st.update(
+                        label=f"Napaka pri RINEX validaciji: {exc}" if lang == "sl" else f"RINEX validation error: {exc}",
+                        state="error",
+                        expanded=True,
+                    )
+                    st.error(str(exc))
+
+    # --- Render Validation Results ---
+    val_res_cur: dict[str, Any] | None = st.session_state.get("ws5_rinex_val_result")
+    if not isinstance(val_res_cur, dict) or val_res_cur.get("overall") is None:
+        return
+
+    ov = val_res_cur["overall"]
+    tl_v: pd.DataFrame = val_res_cur["timeline_df"]
+    per_sat_df: pd.DataFrame = val_res_cur["per_sat_df"]
+    az_df: pd.DataFrame = val_res_cur["azimuth_summary_df"]
+    recs: list[dict[str, Any]] = val_res_cur.get("records") or []
+    rmeta = val_res_cur.get("rinex_meta") or {}
+
+    orbit_note = val_res_cur.get("orbit_note_sl" if lang == "sl" else "orbit_note_en") or ""
+    if orbit_note:
+        st.caption(f"🛰️ {orbit_note}")
+
+    # 5 Top KPI Cards
+    k1, k2, k3, k4, k5 = st.columns(5)
+    k1.metric(
+        "Točnost napovedi" if lang == "sl" else "Prediction Accuracy",
+        f"{ov['accuracy_pct']:.1f} %",
+        delta=f"F1 = {ov['f1_pct']:.1f} %",
+        delta_color="off",
+    )
+    k2.metric(
+        "TP / FN / FP",
+        f"{ov['tp']} / {ov['fn']} / {ov['fp']}",
+        delta=f"TN = {ov['tn']} ({'pravilno zakriti' if lang == 'sl' else 'correct occluded'})",
+        delta_color="off",
+    )
+    k3.metric(
+        "Povp. sat. (Nap. vs. RINEX)" if lang == "sl" else "Avg Sats (Pred vs RINEX)",
+        f"{val_res_cur['mean_pred_count']:.1f} vs. {val_res_cur['mean_rinex_count']:.1f}",
+        delta=f"RMSE = {val_res_cur['count_rmse']:.2f} sat.",
+        delta_color="off",
+    )
+    p_pd_s = f"{val_res_cur['mean_pred_pdop']:.2f}" if math.isfinite(float(val_res_cur.get("mean_pred_pdop", float("nan")))) else "—"
+    r_pd_s = f"{val_res_cur['mean_rinex_pdop']:.2f}" if math.isfinite(float(val_res_cur.get("mean_rinex_pdop", float("nan")))) else "—"
+    mae_pd_s = f"MAE = {val_res_cur['pdop_mae']:.2f}" if math.isfinite(float(val_res_cur.get("pdop_mae", float("nan")))) else "—"
+    k4.metric(
+        "Povp. PDOP (Nap. vs. RINEX)" if lang == "sl" else "Avg PDOP (Pred vs RINEX)",
+        f"{p_pd_s} vs. {r_pd_s}",
+        delta=mae_pd_s,
+        delta_color="off",
+    )
+    k5.metric(
+        "Vir orbit" if lang == "sl" else "Orbit Source",
+        "SP3 precizne" if "SP3" in str(val_res_cur.get("orbit_source", "")) else "SGP4 TLE",
+        delta=str(val_res_cur.get("model_label_sl" if lang == "sl" else "model_label_en") or "")[:34],
+        delta_color="off",
+    )
+
+    # Chart 1 — 4-State Validation Polar Skyplot
+    st.markdown(
+        f"#### 🧭 {'Validacijski polarni Skyplot (Napoved vs. Dejanski RINEX)' if lang == 'sl' else 'Validation Polar Skyplot (Prediction vs. Actual RINEX)'}"
+    )
+    state_cfg = [
+        ("TP", "🟢 Viden v napovedi IN v RINEX (TP)" if lang == "sl" else "🟢 Both Predicted & RINEX (TP)", "#16A34A", 6),
+        ("FN", "🔵 Dodaten v RINEX (FN — kljub oviri)" if lang == "sl" else "🔵 Extra in RINEX (FN — despite obstacle)", "#2563EB", 7),
+        ("FP", "🟠 Manjka v RINEX (FP — napovedan viden)" if lang == "sl" else "🟠 Missing in RINEX (FP — predicted visible)", "#EA580C", 7),
+        ("TN", "⬛ Pravilno zakrit (TN)" if lang == "sl" else "⬛ Correctly Occluded (TN)", "#94A3B8", 5),
+    ]
+    fig_sky = go.Figure()
+
+    # Draw obstacle horizon mask polygon
+    hor_vals = np.asarray(val_res_cur.get("horizon_mask_deg") or [], dtype=np.float64)
+    if hor_vals.size > 0:
+        n_h = hor_vals.size
+        az_h = np.linspace(0.0, 360.0, n_h, endpoint=False)
+        az_closed = np.append(az_h, az_h[0])
+        r_hor = 90.0 - np.clip(np.append(hor_vals, hor_vals[0]), 0.0, 90.0)
+        fig_sky.add_trace(
+            go.Scatterpolar(
+                r=np.concatenate([np.full_like(r_hor, 90.0), r_hor[::-1]]),
+                theta=np.concatenate([az_closed, az_closed[::-1]]),
+                fill="toself",
+                fillcolor="rgba(220, 38, 38, 0.14)",
+                line=dict(color="rgba(220, 38, 38, 0.65)", width=1.5),
+                name="Maska ovir (horizont)" if lang == "sl" else "Obstacle horizon mask",
+                hoverinfo="skip",
+            )
+        )
+
+    for st_code, st_lbl, st_col, st_sz in state_cfg:
+        pts = [r for r in recs if r["state"] == st_code]
+        if not pts:
+            continue
+        r_vals = [max(0.0, 90.0 - float(p["el_deg"])) for p in pts]
+        th_vals = [float(p["az_deg"]) for p in pts]
+        hovers = [
+            f"<b>{p['prn']}</b> ({p['constellation']})<br>"
+            f"Čas: {p['time_str']} UTC<br>"
+            f"Az: {p['az_deg']:.1f}° · El: {p['el_deg']:.1f}° (maska {p['horizon_deg']:.1f}°)<br>"
+            f"Status: {st_code}" + (f"<br>SNR: {p['snr_dbhz']:.1f} dB-Hz" if p.get("snr_dbhz") is not None else "")
+            for p in pts
+        ]
+        fig_sky.add_trace(
+            go.Scatterpolar(
+                r=r_vals,
+                theta=th_vals,
+                mode="markers",
+                name=f"{st_lbl} ({len(pts)})",
+                marker=dict(color=st_col, size=st_sz, opacity=0.88),
+                hovertext=hovers,
+                hoverinfo="text",
+            )
+        )
+
+    fig_sky.update_layout(
+        height=520,
+        margin=dict(l=30, r=30, t=30, b=40),
+        polar=dict(
+            angularaxis=dict(direction="clockwise", rotation=90, dtick=45),
+            radialaxis=dict(
+                range=[0, 90],
+                tickvals=[0, 15, 30, 45, 60, 75, 90],
+                ticktext=["90°", "75°", "60°", "45°", "30°", "15°", "0°"],
+                angle=45,
+            ),
+            bgcolor="#FFFFFF",
+        ),
+        legend=dict(orientation="h", yanchor="bottom", y=-0.18, xanchor="center", x=0.5, font=dict(size=11)),
+        paper_bgcolor="#FFFFFF",
+    )
+    st.plotly_chart(fig_sky, width="stretch", key="ws5_rinex_val_skyplot_chart")
+
+    # Chart 2 — Per-Satellite Visibility Timeline Matrix (Gantt Chart)
+    st.markdown(
+        f"#### 📊 {'Časovna matrika vidnosti po satelitih (Gantt)' if lang == 'sl' else 'Per-Satellite Visibility Timeline Matrix (Gantt)'}"
+    )
+    if recs:
+        rec_df = pd.DataFrame(recs)
+        prn_order = sorted(rec_df["prn"].unique().tolist(), reverse=True)
+        fig_gantt = go.Figure()
+        for st_code, st_lbl, st_col, _ in state_cfg:
+            sub = rec_df[rec_df["state"] == st_code]
+            if sub.empty:
+                continue
+            fig_gantt.add_trace(
+                go.Scatter(
+                    x=sub["time_utc"],
+                    y=sub["prn"],
+                    mode="markers",
+                    name=st_lbl,
+                    marker=dict(color=st_col, symbol="square", size=8, opacity=0.9),
+                    customdata=np.stack(
+                        [
+                            sub["az_deg"].round(1),
+                            sub["el_deg"].round(1),
+                            sub["snr_dbhz"].fillna(-1.0).round(1),
+                        ],
+                        axis=-1,
+                    ),
+                    hovertemplate=(
+                        "<b>%{y}</b> · %{x|%H:%M} UTC<br>"
+                        "Az: %{customdata[0]}° · El: %{customdata[1]}°<br>"
+                        f"Status: {st_code}<extra></extra>"
+                    ),
+                )
+            )
+        fig_gantt.update_layout(
+            height=max(320, min(720, 22 * len(prn_order) + 110)),
+            margin=dict(l=55, r=20, t=20, b=40),
+            xaxis=dict(title="Čas (UTC)" if lang == "sl" else "Time (UTC)", showgrid=True, gridcolor="#E2E8F0"),
+            yaxis=dict(categoryorder="array", categoryarray=prn_order, title="PRN", showgrid=True, gridcolor="#F1F5F9"),
+            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="center", x=0.5, font=dict(size=11)),
+            plot_bgcolor="#FFFFFF",
+            paper_bgcolor="#FFFFFF",
+        )
+        st.plotly_chart(fig_gantt, width="stretch", key="ws5_rinex_val_gantt_chart")
+
+    # Chart 3 — Dual-Panel Satellite Count & PDOP Comparison Over Time
+    st.markdown(
+        f"#### 📈 {'Število satelitov in PDOP skozi čas (Napoved vs. Dejanski RINEX)' if lang == 'sl' else 'Satellite Count & PDOP Over Time (Prediction vs. Actual RINEX)'}"
+    )
+    if not tl_v.empty:
+        fig_ts = make_subplots(
+            rows=2,
+            cols=1,
+            shared_xaxes=True,
+            vertical_spacing=0.10,
+            subplot_titles=(
+                "Število vidnih satelitov" if lang == "sl" else "Visible Satellite Count",
+                "PDOP (Napoved vs. dejanski RINEX)" if lang == "sl" else "PDOP (Predicted vs. Actual RINEX)",
+            ),
+        )
+        fig_ts.add_trace(
+            go.Scatter(
+                x=tl_v["time_utc"],
+                y=tl_v["pred_count"],
+                mode="lines",
+                name="Napovedano št. satelitov" if lang == "sl" else "Predicted Sats",
+                line=dict(color="#2563EB", width=2.2),
+            ),
+            row=1,
+            col=1,
+        )
+        fig_ts.add_trace(
+            go.Scatter(
+                x=tl_v["time_utc"],
+                y=tl_v["rinex_count"],
+                mode="lines",
+                name="Dejansko RINEX št. satelitov" if lang == "sl" else "Actual RINEX Sats",
+                line=dict(color="#16A34A", width=2.2, dash="dot"),
+            ),
+            row=1,
+            col=1,
+        )
+        fig_ts.add_trace(
+            go.Scatter(
+                x=tl_v["time_utc"],
+                y=tl_v["pred_pdop"],
+                mode="lines",
+                name="Napovedani PDOP" if lang == "sl" else "Predicted PDOP",
+                line=dict(color="#D97706", width=2.0),
+            ),
+            row=2,
+            col=1,
+        )
+        fig_ts.add_trace(
+            go.Scatter(
+                x=tl_v["time_utc"],
+                y=tl_v["rinex_pdop"],
+                mode="lines",
+                name="Dejanski RINEX PDOP" if lang == "sl" else "Actual RINEX PDOP",
+                line=dict(color="#DC2626", width=2.0, dash="dot"),
+            ),
+            row=2,
+            col=1,
+        )
+        fig_ts.update_layout(
+            height=460,
+            margin=dict(l=50, r=20, t=40, b=35),
+            legend=dict(orientation="h", yanchor="bottom", y=1.06, xanchor="center", x=0.5, font=dict(size=11)),
+            plot_bgcolor="#FFFFFF",
+            paper_bgcolor="#FFFFFF",
+        )
+        fig_ts.update_yaxes(title_text="Sateliti" if lang == "sl" else "Sats", row=1, col=1, gridcolor="#E2E8F0")
+        fig_ts.update_yaxes(title_text="PDOP", row=2, col=1, gridcolor="#E2E8F0")
+        fig_ts.update_xaxes(title_text="Čas (UTC)" if lang == "sl" else "Time (UTC)", row=2, col=1, gridcolor="#E2E8F0")
+        st.plotly_chart(fig_ts, width="stretch", key="ws5_rinex_val_ts_chart")
+
+    # Per-Constellation Summary + Per-Satellite Table + Azimuth Discrepancy
+    pc_map = val_res_cur.get("per_constellation") or {}
+    if pc_map:
+        st.markdown(f"#### 🛰️ {'Točnost po konstelacijah' if lang == 'sl' else 'Accuracy by Constellation'}")
+        pc_rows = [
+            {
+                "Konstelacija": c_k,
+                "TP": d["tp"],
+                "TN": d["tn"],
+                "Dodatni RINEX (FN)": d["fn"],
+                "Manjkajoči (FP)": d["fp"],
+                "Točnost [%]": d["accuracy_pct"],
+                "Natančnost [%]": d["precision_pct"],
+                "Priklic [%]": d["recall_pct"],
+                "F1 [%]": d["f1_pct"],
+            }
+            for c_k, d in pc_map.items()
+        ]
+        st.dataframe(pd.DataFrame(pc_rows), hide_index=True, width="stretch")
+
+    tb1, tb2 = st.columns([1.45, 1.0], gap="medium")
+    with tb1:
+        st.markdown(f"#### 📋 {'Podrobna tabela po satelitih (PRN)' if lang == 'sl' else 'Per-Satellite Breakdown (PRN)'}")
+        if not per_sat_df.empty:
+            st.dataframe(per_sat_df, hide_index=True, width="stretch", height=320)
+    with tb2:
+        st.markdown(f"#### 🧭 {'Odstopanja po azimutnih sektorjih' if lang == 'sl' else 'Azimuthal Discrepancy Profile'}")
+        if not az_df.empty:
+            st.dataframe(az_df, hide_index=True, width="stretch", height=320)
+
+    # Exports + AI Assistant Integration
+    ex_c1, ex_c2, ex_c3 = st.columns([1.0, 1.0, 1.3])
+    csv_bytes = per_sat_df.to_csv(index=False).encode("utf-8-sig") if not per_sat_df.empty else b""
+    summary_payload = {
+        "rinex_meta": rmeta,
+        "overall": ov,
+        "per_constellation": pc_map,
+        "count_rmse": val_res_cur["count_rmse"],
+        "count_mae": val_res_cur["count_mae"],
+        "count_bias": val_res_cur["count_bias"],
+        "mean_pred_count": val_res_cur["mean_pred_count"],
+        "mean_rinex_count": val_res_cur["mean_rinex_count"],
+        "mean_pred_pdop": None if not math.isfinite(float(val_res_cur["mean_pred_pdop"])) else val_res_cur["mean_pred_pdop"],
+        "mean_rinex_pdop": None if not math.isfinite(float(val_res_cur["mean_rinex_pdop"])) else val_res_cur["mean_rinex_pdop"],
+        "pdop_mae": None if not math.isfinite(float(val_res_cur["pdop_mae"])) else val_res_cur["pdop_mae"],
+        "orbit_source": val_res_cur.get("orbit_source"),
+        "model_label": val_res_cur.get("model_label_sl"),
+        "azimuth_summary": az_df.to_dict(orient="records") if not az_df.empty else [],
+    }
+    json_bytes = json.dumps(summary_payload, ensure_ascii=False, indent=2).encode("utf-8")
+    base_fn = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(rmeta.get("filename") or "rinex"))
+
+    with ex_c1:
+        st.download_button(
+            "💾 Prenesi validacijsko tabelo (.csv)" if lang == "sl" else "💾 Download Validation Table (.csv)",
+            data=csv_bytes,
+            file_name=f"RINEX_Validacija_{base_fn}.csv",
+            mime="text/csv",
+            width="stretch",
+            key="ws5_rinex_val_dl_csv",
+        )
+    with ex_c2:
+        st.download_button(
+            "📦 Prenesi povzetek validacije (.json)" if lang == "sl" else "📦 Download Validation Summary (.json)",
+            data=json_bytes,
+            file_name=f"RINEX_Validacija_{base_fn}.json",
+            mime="application/json",
+            width="stretch",
+            key="ws5_rinex_val_dl_json",
+        )
+    with ex_c3:
+        if st.button(
+            "🤖 Vprašaj AI Pomočnika o rezultatih RINEX validacije"
+            if lang == "sl"
+            else "🤖 Ask AI Assistant about RINEX Validation",
+            type="secondary",
+            width="stretch",
+            key="ws5_rinex_val_ask_ai_btn",
+        ):
+            top_fn = per_sat_df.sort_values("Dodatno v RINEX [min]", ascending=False).head(5)["PRN"].tolist() if not per_sat_df.empty else []
+            top_fp = per_sat_df.sort_values("Manjkalo v RINEX [min]", ascending=False).head(5)["PRN"].tolist() if not per_sat_df.empty else []
+            az_issues = (
+                az_df[az_df["Interpretacija"] != "Dobro ujemanje"][["Sektor", "Dodatni RINEX (FN)", "Manjkajoči (FP)", "Interpretacija"]].to_dict(orient="records")
+                if not az_df.empty
+                else []
+            )
+            st.session_state["ai_pending_chat_prompt"] = (
+                f"Pripravi strokovno geodetsko in znanstveno interpretacijo rezultatov validacije GNSS napovedi proti dejanskim RINEX meritvam "
+                f"(datoteka `{rmeta.get('filename')}`, lokacija WGS84 {rmeta.get('lat')}, {rmeta.get('lon')}, trajanje {rmeta.get('duration_min')} min, "
+                f"orbite: {val_res_cur.get('orbit_source')}, model ovir: {val_res_cur.get('model_label_sl')}):\n"
+                f"- Matrika zmede: TP={ov['tp']}, TN={ov['tn']}, FN (dodatni v RINEX)={ov['fn']}, FP (manjkajoči v RINEX)={ov['fp']}\n"
+                f"- Točnost = {ov['accuracy_pct']} %, Natančnost = {ov['precision_pct']} %, Priklic = {ov['recall_pct']} %, F1 = {ov['f1_pct']} %\n"
+                f"- Število satelitov: napoved {val_res_cur['mean_pred_count']} vs. RINEX {val_res_cur['mean_rinex_count']} (RMSE={val_res_cur['count_rmse']}, bias={val_res_cur['count_bias']})\n"
+                f"- Povp. PDOP: napoved {p_pd_s} vs. RINEX {r_pd_s} (MAE={mae_pd_s})\n"
+                f"- Najpogostejši dodatni sateliti v RINEX (FN): {top_fn}; manjkajoči (FP): {top_fp}\n"
+                f"- Azimutni sektorji z odstopanji: {az_issues}\n"
+                f"Oceni zanesljivost 3D modela ovir, vzroke za FN/FP (npr. difrakcija, večpotnost, krošnje, lokalne ovire) in podaj priporočila za izboljšavo."
+                if lang == "sl"
+                else f"Provide a geodetic academic interpretation of the GNSS prediction vs. actual RINEX validation "
+                f"(file `{rmeta.get('filename')}`, WGS84 {rmeta.get('lat')}, {rmeta.get('lon')}, duration {rmeta.get('duration_min')} min, "
+                f"orbits: {val_res_cur.get('orbit_source_en')}, obstacle model: {val_res_cur.get('model_label_en')}): "
+                f"TP={ov['tp']}, TN={ov['tn']}, FN={ov['fn']}, FP={ov['fp']}, Accuracy={ov['accuracy_pct']}%, F1={ov['f1_pct']}%, "
+                f"Avg Sats {val_res_cur['mean_pred_count']} vs {val_res_cur['mean_rinex_count']} (RMSE={val_res_cur['count_rmse']}), "
+                f"Avg PDOP {p_pd_s} vs {r_pd_s}. Extra PRNs (FN): {top_fn}; Missing PRNs (FP): {top_fp}; Azimuth anomalies: {az_issues}."
+            )
+            st.session_state["pending_workspace"] = "ws_ai"
+            st.rerun()
+
+
 @st.fragment
 def _render_gnss_ephemerides_tab_fragment(default_date: date, lang: str) -> None:
     """Fragment za večdnevni prenos GNSS efemerid (RINEX v3 BRDC & SP3 ULT/RAP/FIN) + ANTEX in preverjanje razpoložljivosti."""
@@ -23184,7 +23805,7 @@ def main() -> None:
                 st.rerun()
 
         _is_po_tab = bool(has_gnss_sim and str(gnss_res.get("photo_analysis_mode") or "") == "photo_only")
-        gnss_tab_map, gnss_tab_sky, gnss_tab_dop, gnss_tab_ephem = st.tabs(
+        gnss_tab_map, gnss_tab_sky, gnss_tab_dop, gnss_tab_rinex_val, gnss_tab_ephem = st.tabs(
             [
                 (
                     ("📷 Maska ovir in pregled fotografije" if lang == "sl" else "📷 Photo Obstacle Mask & Overview")
@@ -23201,6 +23822,7 @@ def main() -> None:
                 "📈 DOP grafi, optimalna okna in izvoz"
                 if lang == "sl"
                 else "📈 DOP Charts, Optimal Windows & Export",
+                t("gnss_tab_rinex_val"),
                 t("gnss_tab_ephem"),
             ]
         )
@@ -23208,10 +23830,10 @@ def main() -> None:
         if not has_gnss_sim:
             _no_sim_msg = (
                 "ℹ️ Kliknite **Izračunaj GNSS načrt izmere** zgoraj za satelitsko karto odprtega neba, animirani Skyplot in DOP grafe. "
-                "Zavihek **📥 Prenos efemerid (RINEX v3 & SP3)** deluje takoj tudi brez simulacije."
+                "Zavihka **📡 Validacija z RINEX meritvami** in **📥 Prenos GNSS produktov in kvazigeoida** delujeta takoj tudi brez predhodne simulacije."
                 if lang == "sl"
                 else "ℹ️ Click **Run GNSS Mission Plan** above for the Open-Sky map, animated Skyplot, and DOP charts. "
-                "The **📥 Ephemeris Downloader (RINEX v3 & SP3)** tab works immediately."
+                "The **📡 RINEX Validation** and **📥 GNSS Products & Quasigeoid Downloader** tabs work immediately."
             )
             with gnss_tab_map:
                 st.info(_no_sim_msg)
@@ -23257,7 +23879,32 @@ def main() -> None:
                         else f"Failed to render DOP charts and export: {exc}"
                     )
 
-        # --- TAB 4: Multi-Day Ephemeris Downloader (RINEX v3 BRDC & SP3 ULT/RAP/FIN + ANTEX) ---
+        # --- TAB 4: Empirical RINEX 2/3/4 Observation vs. Prediction Validation ---
+        with gnss_tab_rinex_val:
+            try:
+                _render_gnss_rinex_validation_tab(
+                    gnss_res=gnss_res if has_gnss_sim else None,
+                    station_lat=float(st.session_state["gnss_sta_lat"]),
+                    station_lon=float(st.session_state["gnss_sta_lon"]),
+                    cutoff_deg=float(gnss_cutoff),
+                    ant_height_m=float(gnss_ant_h),
+                    canopy_h_m=float(gnss_canopy_h),
+                    building_h_m=float(gnss_bldg_h),
+                    auto_fetch_lidar=bool(_lidar_auto_toggle and not _lidar_files),
+                    tz_name=str(gnss_tz),
+                    photo_sky_res=_photo_sky_res_run,
+                    photo_analysis_mode=str(_photo_analysis_mode_run),
+                    photo_fusion_strategy=str(_photo_fusion_strategy_run),
+                    lang=lang,
+                )
+            except Exception as exc:
+                st.error(
+                    f"Napaka pri prikazu validacije z RINEX meritvami: {exc}"
+                    if lang == "sl"
+                    else f"Failed to render RINEX validation tab: {exc}"
+                )
+
+        # --- TAB 5: Multi-Day Ephemeris Downloader (RINEX v3 BRDC & SP3 ULT/RAP/FIN + ANTEX) ---
         with gnss_tab_ephem:
             try:
                 _render_gnss_ephemerides_tab_fragment(default_date=gnss_date, lang=lang)

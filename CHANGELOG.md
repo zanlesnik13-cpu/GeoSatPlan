@@ -26,6 +26,22 @@ Kronološki pregled razvoja geodetske spletne platforme **GeoSat Plan**, urejen 
 
 ---
 
+## [2026-12-14] — Empirična validacija napovedi GNSS proti dejanskim meritvam RINEX (`rinex_validation.py`, Zavihek 4 v Delovnem okolju 4)
+
+### Dodano (`Added`)
+- **Nov modul [`rinex_validation.py`](rinex_validation.py) za validacijo RINEX 2/3/4 proti napovedi GNSS:**
+  - Pretočni razčlenjevalnik opazovalnih datotek **RINEX 2.xx / 3.xx / 4.xx** (`parse_rinex_obs`) s samodejnim razpakiranjem `.gz`/`.zip`, pretvorbo `APPROX POSITION XYZ` → `WGS84` in `D96/TM`, branjem `SNR (C/N0)` po konstelacijah (`GPS`, `GLONASS`, `Galileo`, `BeiDou`), prijaznim zaznavanjem stisnjenega Hatanaka formata (`.crx`) in samodejnim redčenjem visokofrekvenčnih (1 Hz) datotek do `360` epoh.
+  - Samodejni prenos uradnih zgodovinskih **preciznih SP3 orbit** (`CODE`/`GFZ`/`ESOC` preko `gnss_ephemerides.py`) z **9. stopnjo Lagrangeove interpolacije** (`interpolate_sp3_lagrange`) ter samodejnim nadomestnim preklopom na **SGP4 CelesTrak TLE** (`compute_orbits_for_rinex_epochs`).
+  - Celovit validacijski motor (`compare_prediction_with_rinex`), ki izračuna matriko zmede (**TP / TN / FP / FN**), točnost, natančnost, priklic in **F1** skupno in po konstelacijah, **RMSE/MAE/pristranskost** števila satelitov, primerjavo napovedanega in dejanskega **RINEX PDOP**, tabelo po satelitih (`PRN`) ter 8-sektorski azimutni profil odstopanj (`N..NW`).
+- **Nov Zavihek 4 v Delovnem okolju 4 (`📡 Validacija z RINEX meritvami` v `app.py`, `i18n.py`):**
+  - Postavljen med *DOP grafi* (Zavihek 3) in *Prenos GNSS produktov* (zdaj Zavihek 5), deluje takoj samostojno ali z že izračunano simulacijo ter samodejno zgradi 3D model ovir (`GURS LiDAR / OSM + Meta/WRI 1 m + Sentinel-2 + DEM`) in vključi naloženo 360°/terensko fotografijo neba na točni lokaciji iz RINEX glave.
+  - Interaktivni 4-barvni **Validacijski polarni Skyplot** (`🟢 TP`, `🔵 FN`, `🟠 FP`, `⬛ TN`), **Ganttova časovna matrika vidnosti po PRN**, dvodelni graf **Število satelitov & PDOP skozi čas**, izvoz `.csv`/`.json` ter gumb **`🤖 Vprašaj AI Pomočnika o rezultatih RINEX validacije`**.
+
+### Prizadeti moduli (`Modules`)
+- `rinex_validation.py`, `app.py`, `i18n.py`, `CHANGELOG.md`, `README.md`
+
+---
+
 ## [2026-12-14] — Orientacijski stožci fotografij na zemljevidu, ultra-širokokotni EXIF FOV (0,5×), popravki krošenj Meta/WRI in prednost terenski fotografiji
 
 ### Dodano (`Added`)
