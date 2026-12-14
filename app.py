@@ -11772,16 +11772,25 @@ def _run_sky_photo_segmentation_cached(
     return res
 
 
+def _load_sky_photo_module() -> Any:
+    """Import sky_photo safely, reloading if Streamlit Cloud cached an older module version during hot deploy."""
+    import importlib
+    import sky_photo as _sp_mod
+
+    if not hasattr(_sp_mod, "average_exif_locations") or not hasattr(_sp_mod, "stitch_multi_sky_photos"):
+        _sp_mod = importlib.reload(_sp_mod)
+    return _sp_mod
+
+
 @st.cache_data(show_spinner=False, max_entries=4)
 def _run_multi_sky_photo_stitch_cached(
     photo_bytes_tuple: tuple[bytes, ...],
     sensitivity: float = 0.0,
     north_offset_deg: float = 0.0,
 ) -> dict[str, Any]:
-    """Cached multi-photo 360° overlap stitching & sky/obstacle segmentation."""
-    from sky_photo import stitch_multi_sky_photos
-
-    return stitch_multi_sky_photos(
+    """Cached multi-photo 360° 2D overlap stitching & sky/obstacle segmentation."""
+    _sp_mod = _load_sky_photo_module()
+    return _sp_mod.stitch_multi_sky_photos(
         list(photo_bytes_tuple),
         sensitivity=float(sensitivity),
         north_offset_deg=float(north_offset_deg),
@@ -22402,14 +22411,23 @@ def main() -> None:
                         _photo_sky_res_run = None
 
                 elif _sky_photo_files and len(_sky_photo_files) >= 2:
-                    from sky_photo import average_exif_locations
-
-                    _mp_bytes_tuple = tuple(bytes(f.getvalue()) for f in _sky_photo_files)
-                    _mp_sig = tuple((str(f.name), int(len(b))) for f, b in zip(_sky_photo_files, _mp_bytes_tuple))
-                    _gps_avg = average_exif_locations(_mp_bytes_tuple)
+                    try:
+                        _sp_mod = _load_sky_photo_module()
+                        _mp_bytes_tuple = tuple(bytes(f.getvalue()) for f in _sky_photo_files)
+                        _mp_sig = tuple((str(f.name), int(len(b))) for f, b in zip(_sky_photo_files, _mp_bytes_tuple))
+                        _gps_avg = _sp_mod.average_exif_locations(_mp_bytes_tuple)
+                    except Exception as _mp_init_exc:
+                        st.warning(
+                            f"Napaka pri branju naloženih fotografij: {_mp_init_exc}"
+                            if lang == "sl"
+                            else f"Error reading uploaded photos: {_mp_init_exc}"
+                        )
+                        _mp_bytes_tuple = ()
+                        _mp_sig = ()
+                        _gps_avg = {"has_gps": False}
 
                     # Auto-apply averaged EXIF GPS ONCE per upload set (manual tweaks afterwards remain intact!)
-                    if st.session_state.get("_ws5_sky_photo_applied_sig") != _mp_sig:
+                    if _mp_sig and st.session_state.get("_ws5_sky_photo_applied_sig") != _mp_sig:
                         st.session_state["_ws5_sky_photo_applied_sig"] = _mp_sig
                         if _gps_avg.get("has_gps") and _gps_avg.get("mean_lat") is not None and _gps_avg.get("mean_lon") is not None:
                             _avg_lat = float(_gps_avg["mean_lat"])
@@ -22431,7 +22449,7 @@ def main() -> None:
                             else f"📍 Location averaged from EXIF GPS ({_g_cnt}/{_g_tot} photos, scatter ±{_g_std:.1f} m) — "
                             "you can fine-tune it manually above."
                         )
-                    else:
+                    elif _mp_bytes_tuple:
                         st.info(
                             "ℹ️ Naložene fotografije nimajo EXIF GPS — uporabljena je aktivna točka z zemljevida zgoraj."
                             if lang == "sl"
@@ -22467,70 +22485,75 @@ def main() -> None:
                             key="ws5_sky_photo_north_deg",
                         )
 
-                    try:
-                        _photo_sky_res_run = _run_multi_sky_photo_stitch_cached(
-                            photo_bytes_tuple=_mp_bytes_tuple,
-                            sensitivity=float(_sp_sens),
-                            north_offset_deg=float(_sp_north),
-                        )
-                        _hor_m = np.asarray(_photo_sky_res_run.get("horizon_deg"), dtype=np.float64)
-                        _mean_el_m = float(np.mean(_hor_m)) if _hor_m.size else 0.0
-                        _align_lbl = str(
-                            _photo_sky_res_run.get("alignment_label_sl" if lang == "sl" else "alignment_label_en")
-                            or _photo_sky_res_run.get("alignment_method")
-                            or ""
-                        )
+                    if _mp_bytes_tuple:
+                        try:
+                            _photo_sky_res_run = _run_multi_sky_photo_stitch_cached(
+                                photo_bytes_tuple=_mp_bytes_tuple,
+                                sensitivity=float(_sp_sens),
+                                north_offset_deg=float(_sp_north),
+                            )
+                            _hor_raw_m = _photo_sky_res_run.get("horizon_deg")
+                            _obs_raw_m = _photo_sky_res_run.get("observed_sector_mask")
+                            _hor_m = np.asarray(_hor_raw_m if _hor_raw_m is not None else np.zeros(360), dtype=np.float64)
+                            _obs_m = np.asarray(_obs_raw_m if _obs_raw_m is not None else np.ones(360), dtype=bool)
+                            _mean_el_m = float(np.mean(_hor_m[_obs_m])) if np.any(_obs_m) else 0.0
+                            _cov_deg = float(_photo_sky_res_run.get("covered_azimuth_deg", 360.0))
+                            _align_lbl = str(
+                                _photo_sky_res_run.get("alignment_label_sl" if lang == "sl" else "alignment_label_en")
+                                or _photo_sky_res_run.get("alignment_method")
+                                or ""
+                            )
 
-                        if _photo_sky_res_run.get("stitched_panorama_overlay_jpeg"):
-                            st.image(
-                                _photo_sky_res_run["stitched_panorama_overlay_jpeg"],
-                                caption=(
-                                    "Sestavljeni 360° panoramski predogled zaznanih ovir (0°–360° · rdeča = ovire, zelena = nebo, rumena = horizont)"
-                                    if lang == "sl"
-                                    else "Stitched 360° panorama obstacle verification (0°–360° · red = obstacles, green = sky, yellow = horizon)"
-                                ),
-                                width="stretch",
+                            if _photo_sky_res_run.get("stitched_panorama_overlay_jpeg"):
+                                st.image(
+                                    _photo_sky_res_run["stitched_panorama_overlay_jpeg"],
+                                    caption=(
+                                        f"Sestavljeni panoramski predogled zaznanih ovir ({_cov_deg:.0f}° pokritost · rdeča = ovire, zelena = nebo, rumena = horizont)"
+                                        if lang == "sl"
+                                        else f"Stitched panorama obstacle verification ({_cov_deg:.0f}° coverage · red = obstacles, green = sky, yellow = horizon)"
+                                    ),
+                                    width="stretch",
+                                )
+                            _mp_l, _mp_r = st.columns([1.0, 1.15], gap="medium", vertical_alignment="center")
+                            with _mp_l:
+                                st.image(
+                                    _photo_sky_res_run["polar_jpeg_bytes"],
+                                    caption=(
+                                        "Polarni Skyplot predogled (sestavljen obroč)"
+                                        if lang == "sl"
+                                        else "Polar Skyplot preview (stitched ring)"
+                                    ),
+                                    width="stretch",
+                                )
+                            with _mp_r:
+                                _mk1, _mk2 = st.columns(2)
+                                _mk1.metric(
+                                    "Št. fotografij" if lang == "sl" else "Photos stitched",
+                                    f"{int(_photo_sky_res_run.get('photo_count', len(_sky_photo_files)))}",
+                                )
+                                _mk2.metric(
+                                    "SVF foto [%]" if lang == "sl" else "Photo SVF [%]",
+                                    f"{float(_photo_sky_res_run.get('svf_pct', 0.0)):.1f} %",
+                                )
+                                _mk3, _mk4 = st.columns(2)
+                                _mk3.metric(
+                                    "Povprečna višina ovir" if lang == "sl" else "Mean obstacle elevation",
+                                    f"{_mean_el_m:.1f}°",
+                                )
+                                _mk4.metric(
+                                    "Pokritost obzorja" if lang == "sl" else "Azimuth coverage",
+                                    f"{_cov_deg:.0f}°",
+                                )
+                                st.caption(
+                                    f"🧭 **{'Poravnava' if lang == 'sl' else 'Alignment'}:** {_align_lbl}"
+                                )
+                        except Exception as _mp_exc:
+                            st.warning(
+                                f"Napaka pri sestavljanju panorame iz fotografij (preverite, da datoteke niso poškodovane): {_mp_exc}"
+                                if lang == "sl"
+                                else f"Multi-photo panorama stitching error (please check that files are valid images): {_mp_exc}"
                             )
-                        _mp_l, _mp_r = st.columns([1.0, 1.15], gap="medium", vertical_alignment="center")
-                        with _mp_l:
-                            st.image(
-                                _photo_sky_res_run["polar_jpeg_bytes"],
-                                caption=(
-                                    "Polarni Skyplot predogled (sestavljen 360° obroč)"
-                                    if lang == "sl"
-                                    else "Polar Skyplot preview (stitched 360° ring)"
-                                ),
-                                width="stretch",
-                            )
-                        with _mp_r:
-                            _mk1, _mk2 = st.columns(2)
-                            _mk1.metric(
-                                "Št. fotografij" if lang == "sl" else "Photos stitched",
-                                f"{int(_photo_sky_res_run.get('photo_count', len(_sky_photo_files)))}",
-                            )
-                            _mk2.metric(
-                                "SVF foto [%]" if lang == "sl" else "Photo SVF [%]",
-                                f"{float(_photo_sky_res_run.get('svf_pct', 0.0)):.1f} %",
-                            )
-                            _mk3, _mk4 = st.columns(2)
-                            _mk3.metric(
-                                "Povprečna višina ovir" if lang == "sl" else "Mean obstacle elevation",
-                                f"{_mean_el_m:.1f}°",
-                            )
-                            _mk4.metric(
-                                "Pokritost" if lang == "sl" else "Coverage",
-                                "360°",
-                            )
-                            st.caption(
-                                f"🧭 **{'Način poravnave' if lang == 'sl' else 'Alignment method'}:** {_align_lbl}"
-                            )
-                    except Exception as _mp_exc:
-                        st.warning(
-                            f"Napaka pri sestavljanju 360° panorame iz fotografij: {_mp_exc}"
-                            if lang == "sl"
-                            else f"Multi-photo 360° stitching error: {_mp_exc}"
-                        )
-                        _photo_sky_res_run = None
+                            _photo_sky_res_run = None
 
             def _mark_gnss_run_requested() -> None:
                 st.session_state["_gnss_run_requested"] = True

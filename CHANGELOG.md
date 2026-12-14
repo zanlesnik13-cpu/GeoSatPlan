@@ -26,6 +26,24 @@ Kronološki pregled razvoja geodetske spletne platforme **GeoSat Plan**, urejen 
 
 ---
 
+## [2026-12-14] — Popravek uvoza `average_exif_locations` in nadgradnja 2D vizualnega sestavljanja 360° panoram (`sky_photo.py`, `app.py`)
+
+### Dodano (`Added`)
+- **2D vizualno ujemanje prekrivanja z navpično poravnavo naklona (`_photo_2d_structure_descriptor`, `_match_2d_overlap`, `_refine_2d_overlap_fine` v `sky_photo.py`):** uporablja normalizirano 2D strukturo (svetlost + Sobel `(gx, gy)` robovi), ki zanesljivo zaklene strehe, stavbe in drevesa v vodoravni (`10–75 %` prekrivanja) in navpični smeri (`±12 %` višine kadra).
+- **Samodejna rekonstrukcija vrstnega reda (`_reconstruct_chain_from_pairwise`):** samodejno uredi fotografije od leve proti desni tudi ob obrnjenem (npr. `IMG_7348 .. IMG_7339`) ali naključnem vrstnem redu nalaganja, ter natančno obravnava tako polne 360° obroče (z enakomerno porazdelitvijo napake zaprtja) kot delne loke (`< 310°` z resničnim `observed_sector_mask`).
+- **Izenačevanje osvetlitve in gladko kosinusno prelivanje (`_compute_exposure_gains`):** odpravi skoke svetlosti neba in ostre navpične šive med zaporednimi fotografijami ter poroča podrobno diagnostiko (`matched_pairs`, `mean_overlap_pct`, `mean_match_score`, `covered_azimuth_deg`).
+
+### Izboljšano (`Changed / Improved`)
+- **Nizkopomnilniško pretočno nalaganje (`stitch_multi_sky_photos`):** vsako veliko fotografijo (10+ MB) prebere in pomanjša eno za drugo (`max_width=420 px`) ter takoj sprosti polno sliko (`gc.collect()`), kar varno deluje znotraj 1 GB RAM omejitve na Streamlit Cloud.
+
+### Popravljeno (`Fixed`)
+- **Odpravljena napaka `ImportError: cannot import name 'average_exif_locations'` (`sky_photo.py`, `app.py`):** dodan eksplicitni `__all__` v `sky_photo.py`, varno ponovno nalaganje modula `_load_sky_photo_module()` za vroče posodobitve na Streamlit Cloud ter prijazen `try/except` za poškodovane datoteke v Delovnem okolju 4.
+
+### Prizadeti moduli (`Modules`)
+- `sky_photo.py`, `app.py`, `CHANGELOG.md`
+
+---
+
 ## [2026-12-13] — Popravek uvoza `format_dop_display` v načinu `Samo fotografija`
 
 ### Popravljeno (`Fixed`)

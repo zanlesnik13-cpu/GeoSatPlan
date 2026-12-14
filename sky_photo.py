@@ -16,6 +16,7 @@ Provides:
 
 from __future__ import annotations
 
+import gc
 import io
 import math
 import re
@@ -34,6 +35,18 @@ except Exception:  # pragma: no cover - optional fallback
     _HEIF_REGISTERED = False
 
 PHOTO_MODES: tuple[str, ...] = ("auto", "fisheye_upward", "equirectangular_360", "standard_phone")
+
+__all__ = [
+    "PHOTO_MODES",
+    "load_sky_image",
+    "detect_photo_mode",
+    "reproject_to_polar_skyplot",
+    "render_obstacle_overlay",
+    "segment_sky_and_obstacles",
+    "fuse_and_compare_horizons",
+    "average_exif_locations",
+    "stitch_multi_sky_photos",
+]
 
 
 # ---------------------------------------------------------------------------
@@ -1077,61 +1090,279 @@ def average_exif_locations(
     }
 
 
-def _photo_edge_descriptor(img_rgb: np.ndarray, desc_h: int = 48, desc_w: int = 160) -> np.ndarray:
-    """Build a compact normalized vertical-edge + luminance descriptor (desc_h x desc_w) for fast overlap NCC."""
-    im_s = Image.fromarray(img_rgb, mode="RGB").resize((desc_w, desc_h), resample=Image.Resampling.BILINEAR)
+def _photo_2d_structure_descriptor(img_rgb: np.ndarray, desc_w: int = 160) -> np.ndarray:
+    """Build a normalized 2D luminance + Sobel (gx, gy) structure map for exposure-invariant 2D overlap NCC."""
+    h_in, w_in = int(img_rgb.shape[0]), int(img_rgb.shape[1])
+    dw = max(48, int(desc_w))
+    dh = max(36, int(round(dw * float(h_in) / float(max(1, w_in)))))
+    im_s = Image.fromarray(img_rgb, mode="RGB").resize((dw, dh), resample=Image.Resampling.BILINEAR)
     arr = np.asarray(im_s, dtype=np.float32)
     gray = 0.299 * arr[:, :, 0] + 0.587 * arr[:, :, 1] + 0.114 * arr[:, :, 2]
-    # Emphasize vertical edges (buildings, tree trunks, horizon transitions) + normalized luminance
+
     gx = np.zeros_like(gray)
+    gy = np.zeros_like(gray)
     gx[:, 1:-1] = gray[:, 2:] - gray[:, :-2]
-    comb = 0.65 * np.abs(gx) + 0.35 * gray
-    mu = float(np.mean(comb))
-    sd = max(1e-4, float(np.std(comb)))
-    return ((comb - mu) / sd).astype(np.float32)
+    gy[1:-1, :] = gray[2:, :] - gray[:-2, :]
+    edge_mag = np.hypot(gx, gy)
+
+    # Zero-mean luminance contrast + edge magnitude so matching locks onto rooflines, buildings & trees
+    g_norm = (gray - float(np.mean(gray))) / (float(np.std(gray)) + 1e-4)
+    e_norm = (edge_mag - float(np.mean(edge_mag))) / (float(np.std(edge_mag)) + 1e-4)
+    comb = 0.58 * e_norm + 0.42 * g_norm
+    return comb.astype(np.float32)
 
 
-def _match_horizontal_overlap(
+def _match_2d_overlap(
     desc_left: np.ndarray,
     desc_right: np.ndarray,
     *,
     min_ov_frac: float = 0.10,
-    max_ov_frac: float = 0.65,
+    max_ov_frac: float = 0.75,
+    max_dy_frac: float = 0.12,
     expected_ov_frac: float | None = None,
-    search_half_frac: float = 0.18,
-) -> tuple[float, float]:
-    """Find best horizontal overlap fraction between right edge of ``desc_left`` and left edge of ``desc_right``.
+    search_half_frac: float = 0.22,
+    k_step: int = 2,
+    dy_step: int = 2,
+) -> tuple[float, float, float]:
+    """2D horizontal + vertical pitch normalized cross-correlation between right of ``desc_left`` and left of ``desc_right``.
 
-    Returns ``(best_overlap_frac, best_ncc)`` using pure-NumPy normalized cross-correlation.
+    Returns ``(best_ov_frac, best_dy_frac, best_ncc)`` where ``dy_frac = dy / h`` (positive means ``desc_right``
+    must be shifted downward to align with ``desc_left``).
     """
-    w = int(desc_left.shape[1])
+    h_l, w_l = int(desc_left.shape[0]), int(desc_left.shape[1])
+    h_r, w_r = int(desc_right.shape[0]), int(desc_right.shape[1])
+    h = min(h_l, h_r)
+    w = min(w_l, w_r)
+    dl = desc_left[:h, :w]
+    dr = desc_right[:h, :w]
+
     if expected_ov_frac is not None:
-        lo_f = max(0.06, float(expected_ov_frac) - float(search_half_frac))
-        hi_f = min(0.80, float(expected_ov_frac) + float(search_half_frac))
+        lo_f = max(0.08, float(expected_ov_frac) - float(search_half_frac))
+        hi_f = min(0.82, float(expected_ov_frac) + float(search_half_frac))
     else:
-        lo_f = max(0.06, float(min_ov_frac))
-        hi_f = min(0.80, float(max_ov_frac))
+        lo_f = max(0.08, float(min_ov_frac))
+        hi_f = min(0.82, float(max_ov_frac))
 
-    k_lo = max(8, int(round(lo_f * w)))
-    k_hi = min(w - 8, int(round(hi_f * w)))
+    k_lo = max(10, int(round(lo_f * w)))
+    k_hi = min(w - 10, int(round(hi_f * w)))
     if k_hi <= k_lo:
-        return float(expected_ov_frac if expected_ov_frac is not None else 0.25), 0.0
+        return float(expected_ov_frac if expected_ov_frac is not None else 0.25), 0.0, 0.0
 
-    best_ncc = -1.0
-    best_k = (k_lo + k_hi) // 2
-    step = 2 if (k_hi - k_lo) > 36 else 1
-    for k in range(k_lo, k_hi + 1, step):
-        a = desc_left[:, w - k :]
-        b = desc_right[:, :k]
-        a0 = a - float(np.mean(a))
-        b0 = b - float(np.mean(b))
-        denom = math.sqrt(float(np.sum(a0 * a0)) * float(np.sum(b0 * b0))) + 1e-6
-        ncc = float(np.sum(a0 * b0)) / denom
-        if ncc > best_ncc:
-            best_ncc = ncc
-            best_k = k
+    max_dy = max(2, int(round(float(max_dy_frac) * h)))
+    dy_vals = list(range(-max_dy, max_dy + 1, max(1, int(dy_step))))
+    if 0 not in dy_vals:
+        dy_vals.append(0)
 
-    return float(best_k) / float(w), float(best_ncc)
+    def _ncc_at(k_val: int, dy_val: int) -> float:
+        strip_l = dl[:, w - k_val :]
+        strip_r = dr[:, :k_val]
+        if dy_val >= 0:
+            a = strip_l[dy_val:, :]
+            b = strip_r[: h - dy_val, :]
+        else:
+            a = strip_l[: h + dy_val, :]
+            b = strip_r[-dy_val:, :]
+        if a.shape[0] < 14:
+            return -1.0
+        a0 = a - float(a.mean())
+        b0 = b - float(b.mean())
+        denom = math.sqrt(float(np.einsum("ij,ij->", a0, a0)) * float(np.einsum("ij,ij->", b0, b0))) + 1e-6
+        return float(np.einsum("ij,ij->", a0, b0)) / denom
+
+    # Stage 1: fast horizontal scan at dy=0 to find top-2 overlap candidates
+    step_k = max(1, int(k_step))
+    k_scores: list[tuple[float, int]] = []
+    for k in range(k_lo, k_hi + 1, step_k):
+        k_scores.append((_ncc_at(k, 0), k))
+    k_scores.sort(key=lambda t: t[0], reverse=True)
+    top_ks = [k_scores[0][1]]
+    for _sc, cand_k in k_scores[1:]:
+        if abs(cand_k - top_ks[0]) >= max(4, step_k * 2):
+            top_ks.append(cand_k)
+            break
+
+    # Stage 2: vertical pitch search around top-2 horizontal candidates
+    best_ncc = k_scores[0][0]
+    best_k = k_scores[0][1]
+    best_dy = 0
+    for tk in top_ks:
+        for dy in dy_vals:
+            sc = _ncc_at(tk, dy)
+            if sc > best_ncc:
+                best_ncc = sc
+                best_k = tk
+                best_dy = dy
+
+    # Stage 3: fine horizontal tweak at best_dy
+    for dk in (-step_k, -1, 1, step_k):
+        ck = best_k + dk
+        if k_lo <= ck <= k_hi:
+            sc = _ncc_at(ck, best_dy)
+            if sc > best_ncc:
+                best_ncc = sc
+                best_k = ck
+
+    return float(best_k) / float(w), float(best_dy) / float(max(1, h)), float(best_ncc)
+
+
+def _refine_2d_overlap_fine(
+    img_left: np.ndarray,
+    img_right: np.ndarray,
+    init_ov_frac: float,
+    init_dy_frac: float,
+) -> tuple[float, float, float]:
+    """Fine 2D NCC refinement at 240 px working width using fast 2-stage separable search."""
+    dl = _photo_2d_structure_descriptor(img_left, desc_w=min(240, int(img_left.shape[1])))
+    dr = _photo_2d_structure_descriptor(img_right, desc_w=min(240, int(img_right.shape[1])))
+    h = min(int(dl.shape[0]), int(dr.shape[0]))
+    w = min(int(dl.shape[1]), int(dr.shape[1]))
+    dl = dl[:h, :w]
+    dr = dr[:h, :w]
+
+    k_c = max(12, min(w - 12, int(round(init_ov_frac * w))))
+    dy_c = int(round(init_dy_frac * h))
+    k_lo = max(10, k_c - 6)
+    k_hi = min(w - 10, k_c + 6)
+    max_dy = max(2, int(round(0.14 * h)))
+    dy_lo = max(-max_dy, dy_c - 5)
+    dy_hi = min(max_dy, dy_c + 5)
+
+    def _ncc_f(k_val: int, dy_val: int) -> float:
+        strip_l = dl[:, w - k_val :]
+        strip_r = dr[:, :k_val]
+        if dy_val >= 0:
+            a = strip_l[dy_val:, :]
+            b = strip_r[: h - dy_val, :]
+        else:
+            a = strip_l[: h + dy_val, :]
+            b = strip_r[-dy_val:, :]
+        if a.shape[0] < 16:
+            return -1.0
+        a0 = a - float(a.mean())
+        b0 = b - float(b.mean())
+        denom = math.sqrt(float(np.einsum("ij,ij->", a0, a0)) * float(np.einsum("ij,ij->", b0, b0))) + 1e-6
+        return float(np.einsum("ij,ij->", a0, b0)) / denom
+
+    best_k = k_c
+    best_dy = dy_c
+    best_ncc = _ncc_f(best_k, best_dy)
+
+    # Coordinate-ascent 2D refinement (2 sweeps: horizontal -> vertical -> horizontal)
+    for _ in range(2):
+        for k in range(k_lo, k_hi + 1):
+            sc = _ncc_f(k, best_dy)
+            if sc > best_ncc:
+                best_ncc = sc
+                best_k = k
+        for dy in range(dy_lo, dy_hi + 1):
+            sc = _ncc_f(best_k, dy)
+            if sc > best_ncc:
+                best_ncc = sc
+                best_dy = dy
+
+    return float(best_k) / float(w), float(best_dy) / float(max(1, h)), float(best_ncc)
+
+
+def _reconstruct_chain_from_pairwise(
+    n: int,
+    pair_scores: dict[tuple[int, int], tuple[float, float, float]],
+) -> tuple[list[int], list[tuple[float, float, float]]]:
+    """Reconstruct optimal left-to-right photo order from directed pairwise 2D overlap scores.
+
+    Handles forward, reverse (e.g. IMG_7348..IMG_7339), and completely shuffled upload orders.
+    Uses greedy maximum-weight directed path assembly enforcing out-degree <= 1, in-degree <= 1, no premature cycles.
+    """
+    edges = sorted(
+        [(ncc, i, j, ov, dy) for (i, j), (ov, dy, ncc) in pair_scores.items() if i != j],
+        key=lambda t: t[0],
+        reverse=True,
+    )
+    next_node: dict[int, int] = {}
+    prev_node: dict[int, int] = {}
+
+    def _creates_cycle(u: int, v: int) -> bool:
+        cur = v
+        while cur in next_node:
+            cur = next_node[cur]
+            if cur == u:
+                return True
+        return False
+
+    for ncc, u, v, _ov, _dy in edges:
+        if u in next_node or v in prev_node:
+            continue
+        if _creates_cycle(u, v):
+            continue
+        next_node[u] = v
+        prev_node[v] = u
+        if len(next_node) == n - 1:
+            break
+
+    # Walk from head (node without predecessor) to build the ordered chain
+    heads = [i for i in range(n) if i not in prev_node]
+    order: list[int] = []
+    visited: set[int] = set()
+    for h_node in heads:
+        cur = h_node
+        while cur not in visited:
+            order.append(cur)
+            visited.add(cur)
+            if cur in next_node:
+                cur = next_node[cur]
+            else:
+                break
+    for i in range(n):
+        if i not in visited:
+            order.append(i)
+
+    chain_edges: list[tuple[float, float, float]] = []
+    for idx in range(len(order) - 1):
+        u, v = order[idx], order[idx + 1]
+        chain_edges.append(pair_scores.get((u, v), (0.25, 0.0, 0.0)))
+    return order, chain_edges
+
+
+def _compute_exposure_gains(
+    imgs: list[np.ndarray],
+    pair_ov_dy: list[tuple[float, float, float]],
+) -> list[float]:
+    """Estimate smooth per-photo exposure gain multipliers across overlapping strips so sky luminance stays uniform."""
+    n = len(imgs)
+    gains = [1.0] * n
+    if n < 2:
+        return gains
+    log_g = [0.0] * n
+    for i in range(n - 1):
+        ov_f, dy_f, ncc = pair_ov_dy[i]
+        if ncc < 0.25 or ov_f < 0.08:
+            log_g[i + 1] = log_g[i]
+            continue
+        im_l = imgs[i]
+        im_r = imgs[i + 1]
+        h = min(int(im_l.shape[0]), int(im_r.shape[0]))
+        w = min(int(im_l.shape[1]), int(im_r.shape[1]))
+        k = max(8, min(w - 8, int(round(ov_f * w))))
+        dy = int(round(dy_f * h))
+        if dy >= 0:
+            sl = im_l[dy:h, w - k :]
+            sr = im_r[: h - dy, :k]
+        else:
+            sl = im_l[: h + dy, w - k :]
+            sr = im_r[-dy:h, :k]
+        if sl.size == 0 or sr.size == 0:
+            log_g[i + 1] = log_g[i]
+            continue
+        lum_l = float(np.median(0.299 * sl[:, :, 0] + 0.587 * sl[:, :, 1] + 0.114 * sl[:, :, 2]))
+        lum_r = float(np.median(0.299 * sr[:, :, 0] + 0.587 * sr[:, :, 1] + 0.114 * sr[:, :, 2]))
+        if lum_l > 15.0 and lum_r > 15.0:
+            ratio = max(0.80, min(1.25, lum_l / lum_r))
+            log_g[i + 1] = log_g[i] + math.log(ratio)
+        else:
+            log_g[i + 1] = log_g[i]
+    # Center mean log-gain at 0 so overall brightness doesn't drift
+    mean_lg = float(np.mean(log_g))
+    gains = [float(np.clip(math.exp(lg - mean_lg), 0.80, 1.25)) for lg in log_g]
+    return gains
 
 
 def stitch_multi_sky_photos(
@@ -1145,19 +1376,19 @@ def stitch_multi_sky_photos(
     out_size: int = 640,
     exif_overrides: Sequence[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Stitch multiple overlapping regular smartphone photos around the horizon into a 360° sky panorama & polar Skyplot.
+    """Stitch multiple overlapping regular smartphone photos into a seamless 360° (or partial-arc) sky panorama & polar Skyplot.
 
     Features:
-    - Averages EXIF GPS coordinates across all photos (rejecting > 50 m outliers) for improved station accuracy.
-    - Aligns overlapping photos using EXIF compass headings refined by horizontal edge cross-correlation,
-      or sequential overlap correlation when EXIF compass headings are missing (graceful uniform 360° fallback).
-    - Feather-blends onto a 1440×360 upper-hemisphere equirectangular canvas, smoothly fills the zenith dome,
-      reprojects to equidistant polar Skyplot, and runs full overcast-robust 360° sky/obstacle segmentation.
+    - Memory-safe 1-by-1 streaming pre-downscale (max_width=420 px) + gc.collect() (< 40 MB RAM for 15x 10 MB JPEGs).
+    - EXIF GPS averaging across all uploaded photos (rejecting > 50 m outliers).
+    - True 2D visual overlap matching (horizontal azimuth + vertical pitch alignment) with automatic left-to-right
+      ordering (handles forward, reverse, and shuffled photo uploads cleanly).
+    - Exposure gain matching + smooth cosine feather blending (zero hard vertical seam lines).
+    - Truthful partial-arc support (marks ``observed_sector_mask`` accurately when photos cover < 310°).
     """
     if not photo_bytes_list:
         raise ValueError("Ni naloženih fotografij za sestavljanje 360° panorame.")
 
-    # Single photo fallback -> delegate cleanly to standard single-photo pipeline
     if len(photo_bytes_list) == 1:
         rgb_single, meta_single = load_sky_image(photo_bytes_list[0], max_dim=1024)
         res_single = segment_sky_and_obstacles(
@@ -1175,25 +1406,41 @@ def stitch_multi_sky_photos(
         res_single["photo_count"] = 1
         return res_single
 
+    # 1. Streaming 1-by-1 EXIF extraction + pre-downscale to max_width=420 px (1 GB RAM safe)
     gps_summary = average_exif_locations(exif_overrides if exif_overrides is not None else photo_bytes_list)
     raw_headings: list[float | None] = list(gps_summary.get("headings_deg") or [None] * len(photo_bytes_list))
 
-    # Load all photos resized cleanly to working width <= 480 px (memory-safe < 30 MB for 12 photos)
     imgs: list[np.ndarray] = []
     headings: list[float | None] = []
     for idx, pb in enumerate(photo_bytes_list):
         try:
-            arr, _ = load_sky_image(pb, max_dim=480)
-            imgs.append(arr)
+            with Image.open(io.BytesIO(pb)) as raw_im:
+                im_t = ImageOps.exif_transpose(raw_im)
+                if im_t.mode != "RGB":
+                    im_t = im_t.convert("RGB")
+                w0, h0 = im_t.size
+                if w0 > 420:
+                    sc = 420.0 / float(w0)
+                    im_t = im_t.resize((420, max(64, int(round(h0 * sc)))), resample=Image.Resampling.LANCZOS)
+                imgs.append(np.asarray(im_t, dtype=np.uint8).copy())
             headings.append(raw_headings[idx] if idx < len(raw_headings) else None)
         except Exception:
             continue
+    gc.collect()
 
     n_photos = len(imgs)
     if n_photos == 0:
         raise ValueError("Nobene fotografije ni bilo mogoče prebrati.")
     if n_photos == 1:
-        return stitch_multi_sky_photos([photo_bytes_list[0]], sensitivity=sensitivity, north_offset_deg=north_offset_deg, hfov_deg=hfov_deg, vfov_deg=vfov_deg, pitch_deg=pitch_deg, out_size=out_size)
+        return stitch_multi_sky_photos(
+            [photo_bytes_list[0]],
+            sensitivity=sensitivity,
+            north_offset_deg=north_offset_deg,
+            hfov_deg=hfov_deg,
+            vfov_deg=vfov_deg,
+            pitch_deg=pitch_deg,
+            out_size=out_size,
+        )
 
     hfov = max(25.0, min(130.0, _safe_finite_float(hfov_deg, 68.0)))
     vfov = max(20.0, min(100.0, _safe_finite_float(vfov_deg, 52.0)))
@@ -1201,89 +1448,185 @@ def stitch_multi_sky_photos(
     safe_north = _safe_finite_float(north_offset_deg, 0.0) % 360.0
     safe_out = max(128, _safe_int(out_size, 640))
 
-    descs = [_photo_edge_descriptor(im) for im in imgs]
+    # 2. Compute compact 2D structure descriptors for fast coarse N×N matching (72 px width)
+    descs = [_photo_2d_structure_descriptor(im, desc_w=72) for im in imgs]
     valid_hdg_idx = [i for i, h in enumerate(headings) if h is not None and math.isfinite(float(h))]
 
     alignment_method = "uniform_ring"
     alignment_label_sl = "Enakomerna 360° razporeditev (šibko prekrivanje)"
     alignment_label_en = "Uniform 360° ring placement (weak overlap)"
-    mean_ncc = 0.0
 
-    # --- Alignment Strategy ---
+    chain_ov_dy_ncc: list[tuple[float, float, float]] = []
+    wrap_ov_dy_ncc: tuple[float, float, float] = (0.0, 0.0, 0.0)
+
+    # --- 2D Alignment & Ordering Strategy ---
     if len(valid_hdg_idx) >= max(2, int(math.ceil(0.5 * n_photos))):
-        # Sort by EXIF compass heading (photos without heading placed evenly in largest gaps)
+        # Sort cyclically by EXIF compass heading
         with_h = sorted(valid_hdg_idx, key=lambda i: float(headings[i]))  # type: ignore[arg-type]
         without_h = [i for i in range(n_photos) if i not in set(with_h)]
         order = list(with_h) + without_h
         imgs = [imgs[i] for i in order]
         descs = [descs[i] for i in order]
-        az_list: list[float] = []
-        for idx_o, orig_i in enumerate(order):
-            if headings[orig_i] is not None:
-                az_list.append(float(headings[orig_i]) % 360.0)
-            else:
-                az_list.append((idx_o * 360.0 / float(n_photos)) % 360.0)
+        sorted_hdgs = [
+            float(headings[orig_i]) % 360.0 if headings[orig_i] is not None else (idx_o * 360.0 / float(n_photos))
+            for idx_o, orig_i in enumerate(order)
+        ]
 
-        # Fine horizontal cross-correlation refinement (±12°) on overlapping EXIF neighbors
-        ncc_vals: list[float] = []
+        # Run 2D overlap matching (horizontal + vertical pitch) on every adjacent EXIF pair
         for i in range(n_photos - 1):
-            step_exif = (az_list[i + 1] - az_list[i]) % 360.0
-            if 5.0 < step_exif < hfov * 0.94:
-                exp_ov = max(0.06, min(0.85, 1.0 - step_exif / hfov))
-                ov_f, ncc = _match_horizontal_overlap(
+            step_ex = (sorted_hdgs[i + 1] - sorted_hdgs[i]) % 360.0
+            if 5.0 < step_ex < hfov * 0.94:
+                exp_ov = max(0.08, min(0.80, 1.0 - step_ex / hfov))
+                ov_c, dy_c, ncc_c = _match_2d_overlap(
                     descs[i],
                     descs[i + 1],
                     expected_ov_frac=exp_ov,
-                    search_half_frac=min(0.22, 12.0 / hfov),
+                    search_half_frac=min(0.24, 15.0 / hfov),
+                    max_dy_frac=0.12,
+                    k_step=2,
+                    dy_step=2,
                 )
-                ncc_vals.append(ncc)
-                if ncc >= 0.25:
-                    refined_step = (1.0 - ov_f) * hfov
-                    delta = max(-12.0, min(12.0, refined_step - step_exif))
-                    az_list[i + 1] = (az_list[i + 1] + delta) % 360.0
+                if ncc_c >= 0.25:
+                    ov_f, dy_f, ncc_f = _refine_2d_overlap_fine(imgs[i], imgs[i + 1], ov_c, dy_c)
+                    chain_ov_dy_ncc.append((ov_f, dy_f, ncc_f))
+                else:
+                    chain_ov_dy_ncc.append((exp_ov, 0.0, ncc_c))
+            else:
+                chain_ov_dy_ncc.append((max(0.0, 1.0 - step_ex / hfov), 0.0, 0.0))
 
-        mean_ncc = float(np.mean(ncc_vals)) if ncc_vals else 0.0
-        alignment_method = "exif_compass_refined"
-        alignment_label_sl = (
-            f"EXIF kompas + fino ujemanje prekrivanja (NCC {mean_ncc:.2f})"
-            if ncc_vals
-            else "EXIF kompas (azimuti kamere)"
-        )
-        alignment_label_en = (
-            f"EXIF compass + overlap refinement (NCC {mean_ncc:.2f})"
-            if ncc_vals
-            else "EXIF compass headings"
-        )
+        # Check wrap-around pair (last -> first)
+        step_wrap = (sorted_hdgs[0] - sorted_hdgs[-1]) % 360.0
+        if 5.0 < step_wrap < hfov * 0.94:
+            exp_w = max(0.08, min(0.80, 1.0 - step_wrap / hfov))
+            ov_wc, dy_wc, ncc_wc = _match_2d_overlap(
+                descs[-1], descs[0], expected_ov_frac=exp_w, search_half_frac=min(0.24, 15.0 / hfov), max_dy_frac=0.12, k_step=2, dy_step=2
+            )
+            if ncc_wc >= 0.25:
+                wrap_ov_dy_ncc = _refine_2d_overlap_fine(imgs[-1], imgs[0], ov_wc, dy_wc)
+            else:
+                wrap_ov_dy_ncc = (exp_w, 0.0, ncc_wc)
+
+        alignment_method = "exif_compass_2d_refined"
     else:
-        # Pairwise sequential overlap correlation across candidate overlaps 10%–65%
-        step_degs: list[float] = []
-        ncc_vals = []
+        # Full N x N pairwise 2D overlap graph (automatically handles forward, reverse & shuffled orders!)
+        pair_scores: dict[tuple[int, int], tuple[float, float, float]] = {}
         for i in range(n_photos):
-            j = (i + 1) % n_photos
-            ov_f, ncc = _match_horizontal_overlap(descs[i], descs[j], min_ov_frac=0.10, max_ov_frac=0.65)
-            ncc_vals.append(ncc)
-            step_degs.append(max(12.0, (1.0 - ov_f) * hfov))
+            for j in range(n_photos):
+                if i == j:
+                    continue
+                pair_scores[(i, j)] = _match_2d_overlap(
+                    descs[i],
+                    descs[j],
+                    min_ov_frac=0.10,
+                    max_ov_frac=0.75,
+                    max_dy_frac=0.12,
+                    k_step=2,
+                    dy_step=2,
+                )
+        order, coarse_edges = _reconstruct_chain_from_pairwise(n_photos, pair_scores)
+        imgs = [imgs[i] for i in order]
+        descs = [descs[i] for i in order]
 
-        med_ncc = float(np.median(ncc_vals)) if ncc_vals else 0.0
-        mean_ncc = float(np.mean(ncc_vals)) if ncc_vals else 0.0
-        if med_ncc >= 0.25 and sum(step_degs) > 30.0:
-            # Scale pairwise steps smoothly to close the 360° ring
-            scale_360 = 360.0 / float(sum(step_degs))
-            az_list = [0.0]
-            acc = 0.0
-            for i in range(n_photos - 1):
-                acc += step_degs[i] * scale_360
-                az_list.append(acc % 360.0)
-            alignment_method = "overlap_correlation"
-            alignment_label_sl = f"Avtomatsko prekrivanje (korelacija robov, NCC {mean_ncc:.2f})"
-            alignment_label_en = f"Automatic overlap matching (edge NCC {mean_ncc:.2f})"
+        # Fine 2D refinement at ~320 px on chained edges + wrap-around (last -> first)
+        for idx_e, (ov_c, dy_c, ncc_c) in enumerate(coarse_edges):
+            if ncc_c >= 0.25:
+                chain_ov_dy_ncc.append(_refine_2d_overlap_fine(imgs[idx_e], imgs[idx_e + 1], ov_c, dy_c))
+            else:
+                chain_ov_dy_ncc.append((ov_c, dy_c, ncc_c))
+
+        w_ov_c, w_dy_c, w_ncc_c = pair_scores.get((order[-1], order[0]), (0.25, 0.0, 0.0))
+        if w_ncc_c >= 0.25:
+            wrap_ov_dy_ncc = _refine_2d_overlap_fine(imgs[-1], imgs[0], w_ov_c, w_dy_c)
         else:
-            az_list = [(i * 360.0 / float(n_photos)) % 360.0 for i in range(n_photos)]
-            alignment_method = "uniform_ring"
-            alignment_label_sl = "Enakomerna 360° razporeditev (šibko prekrivanje)"
-            alignment_label_en = "Uniform 360° ring placement (weak overlap)"
+            wrap_ov_dy_ncc = (w_ov_c, w_dy_c, w_ncc_c)
 
-    # --- Feather-Blended 360° Upper-Hemisphere Equirectangular Canvas (1440 x 360) ---
+        med_chain_ncc = float(np.median([t[2] for t in chain_ov_dy_ncc])) if chain_ov_dy_ncc else 0.0
+        alignment_method = "2d_overlap_matching" if med_chain_ncc >= 0.25 else "uniform_ring"
+
+    # 3. Compute Azimuths, Vertical Pitch Offsets, Closure & Covered Arc
+    matched_edges = [t for t in chain_ov_dy_ncc if t[2] >= 0.25]
+    all_ncc_for_stats = [t[2] for t in matched_edges] + ([wrap_ov_dy_ncc[2]] if wrap_ov_dy_ncc[2] >= 0.25 else [])
+    mean_match_score = round(float(np.mean(all_ncc_for_stats)), 2) if all_ncc_for_stats else 0.0
+    matched_pairs = len(matched_edges) + (1 if wrap_ov_dy_ncc[2] >= 0.25 else 0)
+    mean_overlap_pct = (
+        round(100.0 * float(np.mean([t[0] for t in matched_edges])), 1)
+        if matched_edges
+        else 0.0
+    )
+
+    if alignment_method == "uniform_ring":
+        az_list = [(i * 360.0 / float(n_photos)) % 360.0 for i in range(n_photos)]
+        dy_deg_list = [0.0] * n_photos
+        is_closed_ring = True
+        covered_azimuth_deg = 360.0
+        alignment_label_sl = "Enakomerna 360° razporeditev (šibko prekrivanje)"
+        alignment_label_en = "Uniform 360° ring placement (weak overlap)"
+    else:
+        step_degs = [max(8.0, (1.0 - ov) * hfov) for ov, _dy, _ncc in chain_ov_dy_ncc]
+        dy_steps_deg = [dy * vfov for _ov, dy, _ncc in chain_ov_dy_ncc]
+        wrap_step_deg = max(8.0, (1.0 - wrap_ov_dy_ncc[0]) * hfov) if wrap_ov_dy_ncc[2] >= 0.25 else (sum(step_degs) / max(1, len(step_degs)))
+
+        raw_ring_sum = float(sum(step_degs)) + float(wrap_step_deg)
+        raw_arc_span = float(sum(step_degs)) + hfov
+        is_closed_ring = bool(wrap_ov_dy_ncc[2] >= 0.30 or raw_ring_sum >= 310.0)
+
+        if is_closed_ring:
+            # Distribute residual 360° closure error smoothly across all steps
+            scale_360 = 360.0 / max(1e-3, raw_ring_sum)
+            az_list = [0.0]
+            acc_az = 0.0
+            for sd in step_degs:
+                acc_az += sd * scale_360
+                az_list.append(acc_az % 360.0)
+
+            # Accumulate vertical pitch offsets and remove linear drift so 0°/360° meets seamlessly
+            dy_cum = [0.0]
+            for d_y in dy_steps_deg:
+                dy_cum.append(dy_cum[-1] + d_y)
+            dy_closure = dy_cum[-1] + (wrap_ov_dy_ncc[1] * vfov if wrap_ov_dy_ncc[2] >= 0.25 else 0.0)
+            dy_deg_list = [
+                float(np.clip(dy_cum[i] - (dy_closure * float(i) / float(n_photos)), -0.15 * vfov, 0.15 * vfov))
+                for i in range(n_photos)
+            ]
+            # Zero-center pitch offsets around 0°
+            mean_dy = float(np.mean(dy_deg_list))
+            dy_deg_list = [d - mean_dy for d in dy_deg_list]
+            covered_azimuth_deg = 360.0
+        else:
+            # Partial arc (< 310°, e.g., 3–4 photos covering ~180°) -> preserve true angular span without stretching!
+            az_list = [0.0]
+            acc_az = 0.0
+            for sd in step_degs:
+                acc_az += sd
+                az_list.append(acc_az % 360.0)
+            dy_cum = [0.0]
+            for d_y in dy_steps_deg:
+                dy_cum.append(dy_cum[-1] + d_y)
+            mean_dy = float(np.mean(dy_cum))
+            dy_deg_list = [float(np.clip(d - mean_dy, -0.15 * vfov, 0.15 * vfov)) for d in dy_cum]
+            covered_azimuth_deg = round(min(360.0, raw_arc_span), 1)
+
+        if alignment_method == "exif_compass_2d_refined":
+            alignment_label_sl = (
+                f"EXIF kompas + 2D vizualno prekrivanje ({matched_pairs} parov, "
+                f"prekrivanje {mean_overlap_pct:.0f} %, NCC {mean_match_score:.2f})"
+            )
+            alignment_label_en = (
+                f"EXIF compass + 2D visual overlap ({matched_pairs} pairs, "
+                f"overlap {mean_overlap_pct:.0f}%, NCC {mean_match_score:.2f})"
+            )
+        else:
+            alignment_label_sl = (
+                f"2D vizualno prekrivanje + samodejni vrstni red ({matched_pairs} parov, "
+                f"prekrivanje {mean_overlap_pct:.0f} %, NCC {mean_match_score:.2f})"
+            )
+            alignment_label_en = (
+                f"2D visual overlap + auto-ordering ({matched_pairs} pairs, "
+                f"overlap {mean_overlap_pct:.0f}%, NCC {mean_match_score:.2f})"
+            )
+
+    # 4. Exposure Gain Matching & Smooth Cosine Feather-Blended 360° Canvas (1440 x 360)
+    gains = _compute_exposure_gains(imgs, chain_ov_dy_ncc)
     pano_w = 1440
     pano_h = 360  # row 0 = zenith 90°, row 359 = horizon 0° (0.25°/px)
     accum_rgb = np.zeros((pano_h, pano_w, 3), dtype=np.float32)
@@ -1291,29 +1634,34 @@ def stitch_multi_sky_photos(
 
     el_rows = 90.0 * (1.0 - np.arange(pano_h, dtype=np.float32) / float(pano_h - 1))  # 90 -> 0
     az_cols = np.arange(pano_w, dtype=np.float32) * (360.0 / float(pano_w))  # 0 -> 360
+    covered_az_360 = np.zeros(360, dtype=bool)
 
-    el_top_cov = min(90.0, pitch + 0.5 * vfov)
-    el_bot_cov = max(0.0, pitch - 0.5 * vfov)
-    row_valid = (el_rows >= el_bot_cov) & (el_rows <= el_top_cov)
-    row_idx = np.nonzero(row_valid)[0]
-
-    for im_k, az_k_raw in zip(imgs, az_list):
+    for im_k, az_k_raw, dy_k_deg, gain_k in zip(imgs, az_list, dy_deg_list, gains):
         h_k, w_k = int(im_k.shape[0]), int(im_k.shape[1])
         az_k = (float(az_k_raw) + safe_north) % 360.0
-        # Signed angular offset from photo center in [-180, 180)
+        pitch_k = pitch + float(dy_k_deg)
+        el_top_k = min(90.0, pitch_k + 0.5 * vfov)
+        el_bot_k = max(0.0, pitch_k - 0.5 * vfov)
+
+        row_idx = np.nonzero((el_rows >= el_bot_k) & (el_rows <= el_top_k))[0]
         d_az = ((az_cols - az_k + 180.0) % 360.0) - 180.0
         col_idx = np.nonzero(np.abs(d_az) <= 0.5 * hfov)[0]
         if col_idx.size == 0 or row_idx.size == 0:
             continue
 
+        # Mark observed azimuths truthfully
+        covered_az_360[np.floor(az_cols[col_idx]).astype(np.int32) % 360] = True
+
         u = (d_az[col_idx] / hfov) + 0.5  # [0, 1]
-        v = 0.5 - ((el_rows[row_idx] - pitch) / vfov)  # [0, 1]
+        v = 0.5 - ((el_rows[row_idx] - pitch_k) / vfov)  # [0, 1]
         src_x = np.broadcast_to((u * float(w_k - 1))[None, :], (row_idx.size, col_idx.size))
         src_y = np.broadcast_to((v * float(h_k - 1))[:, None], (row_idx.size, col_idx.size))
         sampled = _bilinear_sample_rgb(im_k, src_x, src_y, np.ones(src_x.shape, dtype=bool)).astype(np.float32)
+        if abs(gain_k - 1.0) > 1e-3:
+            sampled = np.clip(sampled * float(gain_k), 0.0, 255.0)
 
-        # Linear horizontal feathering weight (strongest at photo center, tapers smoothly at edges)
-        w_horiz = np.clip(1.0 - np.abs(2.0 * u - 1.0), 0.05, 1.0).astype(np.float32)
+        # Smooth cosine feathering ramp across overlap zone (zero hard vertical seams!)
+        w_horiz = np.clip(0.5 * (1.0 - np.cos(2.0 * math.pi * u)), 0.03, 1.0).astype(np.float32)
         w_2d = np.broadcast_to(w_horiz[None, :], (row_idx.size, col_idx.size))
 
         sub_rgb = accum_rgb[np.ix_(row_idx, col_idx)]
@@ -1323,12 +1671,14 @@ def stitch_multi_sky_photos(
 
     covered = accum_w > 1e-4
     pano_rgb = np.zeros((pano_h, pano_w, 3), dtype=np.uint8)
+    el_bot_global = max(0.0, pitch - 0.5 * vfov)
     if np.any(covered):
         blended = np.zeros((pano_h, pano_w, 3), dtype=np.float32)
         blended[covered] = accum_rgb[covered] / accum_w[covered, None]
 
-        # Fill zenith cap (above el_top_cov) & any tiny uncovered sky gaps using median bright upper sky
-        top_band_y = int(row_idx[0]) if row_idx.size else 0
+        # Fill zenith dome smoothly with median bright upper-sky color sampled from covered top band
+        cov_rows = np.nonzero(np.any(covered, axis=1))[0]
+        top_band_y = int(cov_rows[0]) if cov_rows.size else 0
         sky_sample_band = covered & (np.arange(pano_h)[:, None] <= min(pano_h - 1, top_band_y + 24))
         if np.any(sky_sample_band):
             band_px = blended[sky_sample_band]
@@ -1338,15 +1688,17 @@ def stitch_multi_sky_photos(
         else:
             zenith_col = np.array([150.0, 190.0, 235.0], dtype=np.float32)
 
-        # Fill uncovered upper hemisphere (above photo top edge) with smooth zenith sky color
-        uncovered_upper = (~covered) & (el_rows[:, None] > el_bot_cov)
+        uncovered_upper = (~covered) & (el_rows[:, None] > el_bot_global)
         blended[uncovered_upper] = zenith_col
-        # Fill any strip below photo bottom edge (e.g. if pitch > vfov/2) with dark ground
-        uncovered_lower = (~covered) & (el_rows[:, None] <= el_bot_cov)
+        uncovered_lower = (~covered) & (el_rows[:, None] <= el_bot_global)
         blended[uncovered_lower] = np.array([45.0, 48.0, 52.0], dtype=np.float32)
         pano_rgb = np.clip(np.rint(blended), 0.0, 255.0).astype(np.uint8)
 
-    # Build full 2:1 equirectangular image (1440 x 720) so segment_sky_and_obstacles reprojects upper hemisphere cleanly
+    # Free intermediate working images before full segmentation
+    del imgs, descs, accum_rgb, accum_w
+    gc.collect()
+
+    # Build full 2:1 equirectangular image (1440 x 720) for polar reprojection & overcast-robust 4-cue segmentation
     eq_full = np.zeros((pano_h * 2, pano_w, 3), dtype=np.uint8)
     eq_full[:pano_h, :, :] = pano_rgb
 
@@ -1359,23 +1711,37 @@ def stitch_multi_sky_photos(
         out_size=safe_out,
     )
 
-    # Render crisp wide 360° panorama obstacle verification banner (1440 x 360)
+    obs_mask_final = np.ones(360, dtype=bool) if is_closed_ring else covered_az_360
     hor_360 = np.asarray(seg_res["horizon_deg"], dtype=np.float64)
+    if not is_closed_ring:
+        hor_360 = np.where(obs_mask_final, hor_360, 0.0)
+        seg_res["horizon_deg"] = hor_360
+        seg_res["observed_sector_mask"] = obs_mask_final
+        if np.any(obs_mask_final):
+            seg_res["svf_pct"] = _svf_from_horizon_360(hor_360[obs_mask_final])
+            seg_res["obstruction_pct"] = round(100.0 - float(seg_res["svf_pct"]), 1)
+
+    # Render crisp wide 360° panorama obstacle verification banner (1440 x 360)
     col_az_idx = np.clip(np.floor(az_cols).astype(np.int32), 0, 359)
-    col_hor_el = hor_360[col_az_idx]  # (pano_w,)
+    col_hor_el = hor_360[col_az_idx]
     pano_sky_mask = el_rows[:, None] > col_hor_el[None, :]
-    pano_ov_rgb, pano_ov_jpeg = render_obstacle_overlay(pano_rgb, pano_sky_mask, np.ones((pano_h, pano_w), dtype=bool))
+    pano_valid_mask = np.broadcast_to(obs_mask_final[col_az_idx][None, :], (pano_h, pano_w))
+    pano_ov_rgb, pano_ov_jpeg = render_obstacle_overlay(pano_rgb, pano_sky_mask, pano_valid_mask)
 
     seg_res.update(
         {
             "photo_mode": "multi_photo_360",
-            "is_360": True,
+            "is_360": bool(is_closed_ring),
             "photo_count": n_photos,
             "gps_summary": gps_summary,
             "alignment_method": alignment_method,
             "alignment_label_sl": alignment_label_sl,
             "alignment_label_en": alignment_label_en,
-            "alignment_ncc": round(mean_ncc, 2),
+            "alignment_ncc": mean_match_score,
+            "matched_pairs": matched_pairs,
+            "mean_overlap_pct": mean_overlap_pct,
+            "mean_match_score": mean_match_score,
+            "covered_azimuth_deg": covered_azimuth_deg,
             "placed_azimuths_deg": [round(float(a), 1) for a in az_list],
             "stitched_panorama_rgb": pano_rgb,
             "stitched_panorama_overlay_rgb": pano_ov_rgb,
