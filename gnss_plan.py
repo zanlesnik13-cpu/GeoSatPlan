@@ -4568,27 +4568,82 @@ def compute_open_sky_suitability_grid(
         de = xx - float(station_e)
         dn = yy - float(station_n)
         dist = np.hypot(de, dn)
-        open_mask = valid & (svf_grid >= min_target_svf) & (dist >= 15.0) & (dist <= 350.0)
+        open_mask = valid & (svf_grid >= min_target_svf) & (dist >= 15.0) & (dist <= 150.0)
+        if not np.any(open_mask):
+            open_mask = valid & (svf_grid >= min_target_svf) & (dist >= 15.0) & (dist <= 350.0)
         if np.any(open_mask):
-            masked_dist = np.where(open_mask, dist, np.inf)
-            flat_best = int(np.argmin(masked_dist))
-            by, bx = np.unravel_index(flat_best, masked_dist.shape)
-            cand_svf = round(float(svf_grid[by, bx]), 1)
-            if cand_svf >= sta_svf + 5.0:
-                best_e, best_n = float(xv[bx]), float(yv[by])
-                best_dist = float(dist[by, bx])
-                best_az = (math.degrees(math.atan2(best_e - float(station_e), best_n - float(station_n))) + 360.0) % 360.0
-                best_lon, best_lat = transform_coords(best_e, best_n, target_epsg, EPSG_WGS84)
-                nearest_open = {
-                    "e": round(best_e, 1),
-                    "n": round(best_n, 1),
-                    "lat": round(float(best_lat), 6),
-                    "lon": round(float(best_lon), 6),
-                    "dist_m": round(best_dist, 1),
-                    "az_deg": round(best_az, 0),
-                    "svf_pct": cand_svf,
-                    "svf_gain_pct": round(cand_svf - sta_svf, 1),
-                }
+            # Evaluate top 24 closest open-sky candidates for optical 3-state LoS back to target station
+            cand_ys, cand_xs = np.nonzero(open_mask)
+            cand_ds = dist[cand_ys, cand_xs]
+            order_c = np.argsort(cand_ds)[: min(24, cand_ds.size)]
+
+            ny_g, nx_g = obs_h.shape
+            x0_g, x1_g = float(xv[0]), float(xv[-1])
+            y0_g, y1_g = float(yv[0]), float(yv[-1])
+
+            def _quick_los_state(ce: float, cn: float) -> str:
+                dd = math.hypot(ce - float(station_e), cn - float(station_n))
+                if dd < 6.0:
+                    return "clear"
+                ns = max(4, min(60, int(dd / 3.0)))
+                fr = np.linspace(0.08, 0.92, ns, dtype=np.float64)
+                xs_r = float(station_e) + (ce - float(station_e)) * fr
+                ys_r = float(station_n) + (cn - float(station_n)) * fr
+                ix_r = np.clip(np.rint((xs_r - x0_g) / (x1_g - x0_g) * (nx_g - 1)).astype(np.int64), 0, nx_g - 1) if x1_g != x0_g else np.zeros(ns, dtype=np.int64)
+                iy_r = np.clip(np.rint((ys_r - y0_g) / (y1_g - y0_g) * (ny_g - 1)).astype(np.int64), 0, ny_g - 1) if y1_g != y0_g else np.zeros(ns, dtype=np.int64)
+                oh_r = obs_h[iy_r, ix_r]
+                oc_r = obs_cls[iy_r, ix_r]
+                # Solid building along sightline above tripod height (1.6 m) -> blocked
+                is_solid_blk = (oc_r == 2) & (oh_r > 1.95)
+                if np.any(is_solid_blk):
+                    return "blocked"
+                is_veg_blk = ((oc_r == 1) | (oc_r == 3)) & (oh_r > 1.95)
+                if np.any(is_veg_blk):
+                    return "under_canopy"
+                return "clear"
+
+            best_tuple: tuple[float, int, int, str] | None = None
+            for idx_o in order_c:
+                cy, cx = int(cand_ys[idx_o]), int(cand_xs[idx_o])
+                ce, cn = float(xv[cx]), float(yv[cy])
+                d_val = float(dist[cy, cx])
+                l_state = _quick_los_state(ce, cn)
+                tier_pen = 0.0 if l_state == "clear" else (400.0 if l_state == "under_canopy" else 1200.0)
+                cost = tier_pen + d_val - 0.5 * float(svf_grid[cy, cx])
+                if best_tuple is None or cost < best_tuple[0]:
+                    best_tuple = (cost, cy, cx, l_state)
+
+            if best_tuple is not None:
+                _, by, bx, best_los = best_tuple
+                cand_svf = round(float(svf_grid[by, bx]), 1)
+                if cand_svf >= sta_svf + 5.0:
+                    best_e, best_n = float(xv[bx]), float(yv[by])
+                    best_dist = float(dist[by, bx])
+                    best_az = (math.degrees(math.atan2(best_e - float(station_e), best_n - float(station_n))) + 360.0) % 360.0
+                    best_lon, best_lat = transform_coords(best_e, best_n, target_epsg, EPSG_WGS84)
+                    los_lbl_sl = (
+                        "🟢 Prosta vizura na ciljno točko"
+                        if best_los == "clear"
+                        else ("🟡 Pogojno vidno pod krošnjami" if best_los == "under_canopy" else "🔴 Vizura zakrita (potrebna vmesna točka)")
+                    )
+                    los_lbl_en = (
+                        "🟢 Clear optical LoS to target"
+                        if best_los == "clear"
+                        else ("🟡 Under-canopy LoS (field check)" if best_los == "under_canopy" else "🔴 Blocked by solid obstacle (traverse needed)")
+                    )
+                    nearest_open = {
+                        "e": round(best_e, 1),
+                        "n": round(best_n, 1),
+                        "lat": round(float(best_lat), 6),
+                        "lon": round(float(best_lon), 6),
+                        "dist_m": round(best_dist, 1),
+                        "az_deg": round(best_az, 0),
+                        "svf_pct": cand_svf,
+                        "svf_gain_pct": round(cand_svf - sta_svf, 1),
+                        "los_to_target": best_los,
+                        "los_label_sl": los_lbl_sl,
+                        "los_label_en": los_lbl_en,
+                    }
 
     # Build crisp high-contrast RGBA suitability PNG (Cyan / Yellow / Crimson) for Leaflet
     rgba = np.zeros((*suit_cls.shape, 4), dtype=np.uint8)
@@ -5979,6 +6034,8 @@ def compute_3d_tachymetry_los(
             "pair_label": f"{id1} ↔ {id2}",
             "dist_m": round(dist_m, 1),
             "vidno": True,
+            "los_state": "clear",
+            "canopy_span_m": 0.0,
             "min_clearance_m": round(min(float(h_inst1_m), float(h_inst2_m)), 2),
             "block_dist_m": None,
             "block_excess_m": 0.0,
@@ -5993,6 +6050,7 @@ def compute_3d_tachymetry_los(
     margin = min(2.5, 0.15 * dist_m)
     n_samples = max(3, int(math.ceil((dist_m - 2.0 * margin) / max(0.5, float(step_m)))) + 1)
     d_arr = np.linspace(margin, dist_m - margin, n_samples, dtype=np.float64)
+    step_eff = float(d_arr[1] - d_arr[0]) if n_samples > 1 else float(step_m)
     frac = d_arr / dist_m
     ex_s = float(e1) + dx * frac
     ny_s = float(n1) + dy * frac
@@ -6006,12 +6064,24 @@ def compute_3d_tachymetry_los(
     # Earth curvature & optical refraction correction: bulge lowers effective sightline relative to terrain
     curv_corr = -(d_arr * (dist_m - d_arr)) / (2.0 * _R_EARTH_EFF_M)
     z_los = z1 + (z2 - z1) * frac + curv_corr
-    z_surf = g_prof + o_prof
-    clearance = z_los - z_surf
 
-    idx_min = int(np.argmin(clearance))
-    min_clear = float(clearance[idx_min])
-    vidno = bool(min_clear > float(clearance_threshold_m))
+    # Separate solid obstacles (terrain + buildings/DSM) from vegetation canopy (class 1 & 3)
+    is_veg = (c_prof == 1) | (c_prof == 3)
+    solid_obs = np.where(is_veg, 0.0, o_prof)
+    z_solid = g_prof + solid_obs
+    z_full = g_prof + o_prof
+
+    solid_clear = z_los - z_solid
+    full_clear = z_los - z_full
+
+    thr = float(clearance_threshold_m)
+    idx_solid_min = int(np.argmin(solid_clear))
+    min_solid_clear = float(solid_clear[idx_solid_min])
+    idx_full_min = int(np.argmin(full_clear))
+    min_full_clear = float(full_clear[idx_full_min])
+
+    canopy_hit = (full_clear <= thr) & (solid_clear > thr) & is_veg
+    canopy_span_m = round(float(np.count_nonzero(canopy_hit)) * step_eff, 1)
 
     block_dist: float | None = None
     block_excess: float = 0.0
@@ -6019,16 +6089,28 @@ def compute_3d_tachymetry_los(
     block_sl = "—"
     block_en = "—"
 
-    if not vidno:
-        block_dist = round(float(d_arr[idx_min]), 1)
-        block_excess = round(max(0.0, float(-min_clear)), 2)
-        obs_here = float(o_prof[idx_min])
-        cls_here = int(c_prof[idx_min])
+    if min_full_clear > thr:
+        los_state = "clear"
+        vidno = True
+    elif min_solid_clear > thr:
+        # Zero solid building/terrain blockage — only tree canopy rises above the ray -> shootable under crowns!
+        los_state = "under_canopy"
+        vidno = False
+        block_dist = round(float(d_arr[idx_full_min]), 1)
+        block_excess = round(max(0.0, float(-min_full_clear)), 2)
+        block_type = "vegetacija"
+        block_sl = f"pod krošnjami ({canopy_span_m:.0f} m)"
+        block_en = f"under canopy ({canopy_span_m:.0f} m)"
+    else:
+        los_state = "blocked"
+        vidno = False
+        block_dist = round(float(d_arr[idx_solid_min]), 1)
+        block_excess = round(max(0.0, float(-min_solid_clear)), 2)
+        obs_here = float(solid_obs[idx_solid_min])
+        cls_here = int(c_prof[idx_solid_min])
         if obs_here >= 0.5:
             if cls_here == 2:
                 block_type, block_sl, block_en = "stavba", "stavba", "building"
-            elif cls_here in (1, 3):
-                block_type, block_sl, block_en = "vegetacija", "vegetacija", "vegetation"
             else:
                 block_type, block_sl, block_en = "ovira", "ovira (DMP)", "obstacle (DSM)"
         else:
@@ -6040,7 +6122,9 @@ def compute_3d_tachymetry_los(
         "pair_label": f"{id1} ↔ {id2}",
         "dist_m": round(dist_m, 1),
         "vidno": vidno,
-        "min_clearance_m": round(min_clear, 2),
+        "los_state": los_state,
+        "canopy_span_m": canopy_span_m,
+        "min_clearance_m": round(min_solid_clear if los_state == "blocked" else min_full_clear, 2),
         "block_dist_m": block_dist,
         "block_excess_m": block_excess,
         "block_type": block_type,
@@ -6048,6 +6132,279 @@ def compute_3d_tachymetry_los(
         "block_type_en": block_en,
         "z_start_m": round(z1, 2),
         "z_end_m": round(z2, 2),
+    }
+
+
+def plan_gnss_tachymetry_tiein(
+    stations: list[dict[str, Any]],
+    svf_grid: np.ndarray | None,
+    ground_h_grid: np.ndarray,
+    obs_h_grid: np.ndarray,
+    obs_cls_grid: np.ndarray,
+    x_coords: np.ndarray,
+    y_coords: np.ndarray,
+    target_epsg: str,
+    *,
+    in_slo: bool = True,
+    h_inst_m: float = 1.60,
+    min_baseline_m: float = 35.0,
+    max_baseline_m: float = 250.0,
+) -> dict[str, Any]:
+    """Compute Optimal Open-Sky GNSS + Tachymetry Tie-In Plan (G1 station + G2 orientation + optional P1 traverse)."""
+    empty_out: dict[str, Any] = {
+        "available": False,
+        "g1": None,
+        "g2": None,
+        "p1": None,
+        "baseline_m": 0.0,
+        "baseline_az_deg": 0.0,
+        "baseline_los_state": "blocked",
+        "targets_from_g1": [],
+        "targets_from_p1": [],
+        "covered_count": 0,
+        "clear_count": 0,
+        "under_canopy_count": 0,
+        "blocked_ids": [],
+        "total_targets": len(stations),
+        "obstructed_targets_count": sum(1 for s in stations if float(s.get("svf_pct", 100.0)) < 75.0),
+    }
+    if not stations or svf_grid is None or svf_grid.size == 0 or x_coords.size < 2 or y_coords.size < 2:
+        return empty_out
+
+    ny, nx = svf_grid.shape
+    dx_g = abs(float(x_coords[1] - x_coords[0])) if x_coords.size > 1 else 5.0
+    stride = max(1, int(round(12.0 / max(1.0, dx_g))))
+
+    sub_svf = svf_grid[::stride, ::stride]
+    sub_cls = obs_cls_grid[::stride, ::stride]
+    sub_x = x_coords[::stride]
+    sub_y = y_coords[::stride]
+
+    # Candidate open-sky cells: not inside a solid building, SVF >= 75% (fallback top 15% if heavily forested)
+    non_bldg = sub_cls != 2
+    valid_open = non_bldg & np.isfinite(sub_svf) & (sub_svf >= 75.0)
+    if not np.any(valid_open):
+        fin_vals = sub_svf[non_bldg & np.isfinite(sub_svf)]
+        if fin_vals.size == 0:
+            return empty_out
+        thr_p = max(50.0, float(np.percentile(fin_vals, 85)))
+        valid_open = non_bldg & np.isfinite(sub_svf) & (sub_svf >= thr_p)
+    if not np.any(valid_open):
+        return empty_out
+
+    cy_idx, cx_idx = np.nonzero(valid_open)
+    # Prioritize candidates closest to the centroid of obstructed target points (or all targets)
+    obs_targets = [s for s in stations if float(s.get("svf_pct", 100.0)) < 75.0]
+    ref_targets = obs_targets if obs_targets else stations
+    cent_e = float(np.mean([float(s["e_m"]) for s in ref_targets]))
+    cent_n = float(np.mean([float(s["n_m"]) for s in ref_targets]))
+
+    cand_list: list[tuple[float, float, float, float]] = []  # (sort_key, e, n, svf)
+    for iy, ix in zip(cy_idx, cx_idx):
+        ce, cn = float(sub_x[int(ix)]), float(sub_y[int(iy)])
+        d_c = math.hypot(ce - cent_e, cn - cent_n)
+        if d_c > 260.0:
+            continue
+        sv = float(sub_svf[int(iy), int(ix)])
+        cand_list.append((d_c - 1.5 * sv, ce, cn, sv))
+    if not cand_list:
+        return empty_out
+
+    cand_list.sort(key=lambda t: t[0])
+    # Spatially thin to at most 55 well-spread open-sky candidates (>= 12 m apart)
+    cands: list[tuple[float, float, float]] = []
+    for _, ce, cn, sv in cand_list:
+        if all(math.hypot(ce - oe, cn - on) >= 12.0 for oe, on, _ in cands):
+            cands.append((ce, cn, sv))
+            if len(cands) >= 55:
+                break
+    if not cands:
+        return empty_out
+
+    def _to_point_dict(pid: str, pe: float, pn: float, p_svf: float) -> dict[str, Any]:
+        lon_v, lat_v = transform_coords(pe, pn, target_epsg, EPSG_WGS84)
+        if in_slo:
+            e3794, n3794 = transform_coords(lon_v, lat_v, EPSG_WGS84, EPSG_D96TM)
+        else:
+            e3794, n3794 = pe, pn
+        return {
+            "id": pid,
+            "lat": round(float(lat_v), 6),
+            "lon": round(float(lon_v), 6),
+            "e_m": round(float(pe), 2),
+            "n_m": round(float(pn), 2),
+            "e_3794": round(float(e3794), 1),
+            "n_3794": round(float(n3794), 1),
+            "svf_pct": round(float(p_svf), 1),
+        }
+
+    # 1. Score every candidate as G1 (GNSS Tachymeter Station)
+    best_g1_idx = -1
+    best_g1_score = -1e9
+    best_g1_links: list[dict[str, Any]] = []
+
+    for ci, (ce, cn, c_svf) in enumerate(cands):
+        links_ci: list[dict[str, Any]] = []
+        n_clr = 0
+        n_can = 0
+        d_sum = 0.0
+        for s in stations:
+            los = compute_3d_tachymetry_los(
+                ce, cn, h_inst_m,
+                float(s["e_m"]), float(s["n_m"]), float(s.get("h_inst_m", h_inst_m)),
+                ground_h_grid, obs_h_grid, obs_cls_grid, x_coords, y_coords,
+                id1="G1", id2=str(s["id"]), step_m=4.0,
+            )
+            st_l = str(los["los_state"])
+            w_obs = 1.4 if float(s.get("svf_pct", 100.0)) < 75.0 else 1.0
+            if st_l == "clear" and float(los["dist_m"]) <= 220.0:
+                n_clr += 1
+                d_sum += float(los["dist_m"])
+            elif st_l == "under_canopy" and float(los["dist_m"]) <= 180.0:
+                n_can += 1
+                d_sum += float(los["dist_m"])
+            links_ci.append(
+                {
+                    "target_id": str(s["id"]),
+                    "target_lat": float(s["lat"]),
+                    "target_lon": float(s["lon"]),
+                    "dist_m": float(los["dist_m"]),
+                    "los_state": st_l,
+                    "block_type_sl": str(los["block_type_sl"]),
+                    "block_type_en": str(los["block_type_en"]),
+                    "w_obs": w_obs,
+                }
+            )
+        cov_w = sum(
+            (3.0 if lk["los_state"] == "clear" and lk["dist_m"] <= 220.0 else (1.6 if lk["los_state"] == "under_canopy" and lk["dist_m"] <= 180.0 else 0.0))
+            * lk["w_obs"]
+            for lk in links_ci
+        )
+        mean_d = d_sum / max(1, n_clr + n_can)
+        sc_g1 = cov_w + 0.025 * c_svf - 0.004 * mean_d
+        if sc_g1 > best_g1_score:
+            best_g1_score = sc_g1
+            best_g1_idx = ci
+            best_g1_links = links_ci
+
+    if best_g1_idx < 0:
+        return empty_out
+
+    g1_e, g1_n, g1_svf = cands[best_g1_idx]
+    g1_dict = _to_point_dict("G1", g1_e, g1_n, g1_svf)
+
+    # 2. Select Optimal Orientation / Backsight Station G2 (35 m <= d <= 250 m, mutually visible from G1)
+    best_g2_dict: dict[str, Any] | None = None
+    best_g2_score = -1e9
+    best_base_m = 0.0
+    best_base_az = 0.0
+    best_base_state = "blocked"
+
+    for ci, (ce, cn, c_svf) in enumerate(cands):
+        if ci == best_g1_idx:
+            continue
+        d_base = math.hypot(ce - g1_e, cn - g1_n)
+        if d_base < float(min_baseline_m) or d_base > float(max_baseline_m):
+            continue
+        los_b = compute_3d_tachymetry_los(
+            g1_e, g1_n, h_inst_m, ce, cn, h_inst_m,
+            ground_h_grid, obs_h_grid, obs_cls_grid, x_coords, y_coords,
+            id1="G1", id2="G2", step_m=4.0,
+        )
+        b_state = str(los_b["los_state"])
+        if b_state == "blocked":
+            continue
+        tier_sc = 100.0 if b_state == "clear" else 40.0
+        # Prefer strong baseline ~60–140 m and high SVF
+        dist_bonus = 15.0 - abs(d_base - 85.0) * 0.08
+        sc_g2 = tier_sc + 0.35 * c_svf + dist_bonus
+        if sc_g2 > best_g2_score:
+            best_g2_score = sc_g2
+            best_g2_dict = _to_point_dict("G2", ce, cn, c_svf)
+            best_base_m = round(d_base, 1)
+            best_base_az = round((math.degrees(math.atan2(ce - g1_e, cn - g1_n)) + 360.0) % 360.0, 1)
+            best_base_state = b_state
+
+    # 3. Check if any target is solidly blocked from G1 -> propose 1-hop intermediate traverse point P1
+    blocked_targets = [s for s, lk in zip(stations, best_g1_links) if lk["los_state"] == "blocked"]
+    p1_dict: dict[str, Any] | None = None
+    p1_links: list[dict[str, Any]] = []
+    if blocked_targets:
+        # Search non-building cells on a coarse 15 m grid for a 1-hop traverse point visible from G1 & blocked targets
+        stride_p1 = max(1, int(round(15.0 / max(1.0, dx_g))))
+        py_idx, px_idx = np.nonzero(obs_cls_grid[::stride_p1, ::stride_p1] != 2)
+        px_arr = x_coords[::stride_p1]
+        py_arr = y_coords[::stride_p1]
+        best_p1_sc = -1e9
+        best_p1_cand: tuple[float, float, float, str, list[dict[str, Any]]] | None = None
+        for iy, ix in zip(py_idx, px_idx):
+            pe_c, pn_c = float(px_arr[int(ix)]), float(py_arr[int(iy)])
+            d_g1p = math.hypot(pe_c - g1_e, pn_c - g1_n)
+            if d_g1p < 18.0 or d_g1p > 170.0:
+                continue
+            # Must be reasonably near at least one blocked target
+            if min(math.hypot(pe_c - float(bt["e_m"]), pn_c - float(bt["n_m"])) for bt in blocked_targets) > 160.0:
+                continue
+            los_g1p = compute_3d_tachymetry_los(
+                g1_e, g1_n, h_inst_m, pe_c, pn_c, h_inst_m,
+                ground_h_grid, obs_h_grid, obs_cls_grid, x_coords, y_coords,
+                id1="G1", id2="P1", step_m=5.0,
+            )
+            if los_g1p["los_state"] == "blocked":
+                continue
+            sub_links: list[dict[str, Any]] = []
+            hits = 0
+            for bt in blocked_targets:
+                los_pt = compute_3d_tachymetry_los(
+                    pe_c, pn_c, h_inst_m, float(bt["e_m"]), float(bt["n_m"]), float(bt.get("h_inst_m", h_inst_m)),
+                    ground_h_grid, obs_h_grid, obs_cls_grid, x_coords, y_coords,
+                    id1="P1", id2=str(bt["id"]), step_m=5.0,
+                )
+                if los_pt["los_state"] != "blocked":
+                    hits += 1
+                    sub_links.append(
+                        {
+                            "target_id": str(bt["id"]),
+                            "target_lat": float(bt["lat"]),
+                            "target_lon": float(bt["lon"]),
+                            "dist_m": float(los_pt["dist_m"]),
+                            "los_state": str(los_pt["los_state"]),
+                        }
+                    )
+            if hits > 0:
+                sv_p1 = float(svf_grid[int(iy) * stride_p1, int(ix) * stride_p1])
+                sc_p1 = hits * 50.0 + (20.0 if los_g1p["los_state"] == "clear" else 8.0) - 0.1 * d_g1p
+                if sc_p1 > best_p1_sc:
+                    best_p1_sc = sc_p1
+                    best_p1_cand = (pe_c, pn_c, sv_p1, str(los_g1p["los_state"]), sub_links)
+        if best_p1_cand is not None:
+            pe_c, pn_c, sv_p1, g1p_st, sub_links = best_p1_cand
+            p1_dict = _to_point_dict("P1", pe_c, pn_c, sv_p1)
+            p1_dict["from_g1_dist_m"] = round(math.hypot(pe_c - g1_e, pn_c - g1_n), 1)
+            p1_dict["from_g1_los_state"] = g1p_st
+            p1_links = sub_links
+
+    p1_covered_ids = {lk["target_id"] for lk in p1_links}
+    clear_cnt = sum(1 for lk in best_g1_links if lk["los_state"] == "clear")
+    can_cnt = sum(1 for lk in best_g1_links if lk["los_state"] == "under_canopy")
+    still_blocked = [lk["target_id"] for lk in best_g1_links if lk["los_state"] == "blocked" and lk["target_id"] not in p1_covered_ids]
+
+    return {
+        "available": True,
+        "g1": g1_dict,
+        "g2": best_g2_dict,
+        "p1": p1_dict,
+        "baseline_m": best_base_m,
+        "baseline_az_deg": best_base_az,
+        "baseline_los_state": best_base_state,
+        "targets_from_g1": best_g1_links,
+        "targets_from_p1": p1_links,
+        "covered_count": clear_cnt + can_cnt + len(p1_covered_ids),
+        "clear_count": clear_cnt,
+        "under_canopy_count": can_cnt,
+        "blocked_ids": still_blocked,
+        "total_targets": len(stations),
+        "obstructed_targets_count": len(obs_targets),
     }
 
 
@@ -6059,7 +6416,7 @@ def _compute_network_connectivity(
     ids = [str(s["id"]) for s in stations_ranked]
     adj: dict[str, list[str]] = {sid: [] for sid in ids}
     for p in los_pairs:
-        if p.get("vidno"):
+        if p.get("vidno") or p.get("los_state") == "under_canopy":
             u, v = str(p["from_id"]), str(p["to_id"])
             if u in adj and v in adj:
                 adj[u].append(v)
@@ -6988,6 +7345,17 @@ def analyze_multipoint_gnss_and_los(
         target_epsg,
         in_slo=in_slo,
     )
+    tiein_plan = plan_gnss_tachymetry_tiein(
+        stations_ranked,
+        shared_open_sky_info.get("svf_pct_grid") if isinstance(shared_open_sky_info, dict) else None,
+        ground_h_grid,
+        obs_h_grid,
+        obs_cls_grid,
+        x_coords,
+        y_coords,
+        target_epsg,
+        in_slo=in_slo,
+    )
     _prog(1.0, "Večtočkovna GNSS in tahimetrična analiza zaključena.")
 
     return {
@@ -7011,6 +7379,7 @@ def analyze_multipoint_gnss_and_los(
         "change_overlay_bounds_4326": shared_s2_u.get("change_overlay_bounds_4326"),
         "meta_canopy_overlay_uri": shared_s2_u.get("meta_canopy_overlay_uri"),
         "meta_canopy_bounds_4326": shared_s2_u.get("meta_canopy_bounds_4326"),
+        "tiein_plan": tiein_plan,
         "kp_info": kp_info,
         "stations": stations_ranked,
         "per_point_results": per_point_results,

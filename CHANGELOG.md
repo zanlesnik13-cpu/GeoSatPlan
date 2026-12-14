@@ -26,6 +26,25 @@ Kronološki pregled razvoja geodetske spletne platforme **GeoSat Plan**, urejen 
 
 ---
 
+## [2026-12-14] — 3-stopenjska tahimetrična vidnost (pod krošnjami), načrtovalnik GNSS + tahimetrične navezave (`G1 + G2 + P1`) in popravek risanja poligona
+
+### Dodano (`Added`)
+- **Samodejni načrtovalnik GNSS + tahimetrične navezave (`plan_gnss_tachymetry_tiein` v `gnss_plan.py`, `app.py`):**
+  - V načinu *Več točk* samodejno poišče optimalen par odprtih GNSS stojišč (**`G1`** za tahimeter + **`G2`** za orientacijo na medsebojni bazi `35–250 m` z optično vidnostjo), ki pokrije največ zastiranih ciljnih točk (`T1..Tn`); kadar trdna stavba ali relief blokira vizuro iz `G1`, predlaga še vmesno poligonsko točko **`P1`**.
+  - Na `Združeni karti` je dodan preklopni sloj **`🎯 Predlagana GNSS + tahimetrična navezava (G1 + G2)`** z modro orientacijsko bazo `G1 ━━ G2`, zelenimi/oranžnimi vizurami na ciljne točke ter pregleden geodetski povzetek s koordinatami `D96/TM` & `WGS84` in neposrednim prenosom v AI Pomočnika.
+- **Vidnostno preverjen odprti ekscenter v načinu *Ena točka* (`compute_open_sky_suitability_grid` v `gnss_plan.py`):** predlagana odprta točka (`SVF ≥ 75 %`) zdaj upošteva 3-stopenjsko optično vidnost nazaj na ciljno stojišče (`🟢 Prosta vizura` > `🟡 Pod krošnjami` > `🔴 Zakrito`).
+
+### Izboljšano (`Changed / Improved`)
+- **3-stopenjska realistična 3D tahimetrična vidnost (`compute_3d_tachymetry_los` v `gnss_plan.py`, `app.py`):** loči trdne ovire (`stavba` / `relief` → **🔴 Zakrito**) od drevesnih krošenj (`vegetacija` brez trdnih ovir → **🟡 Pogojno vidno pod krošnjami** s prikazano dolžino krošenj) ter odprtih vizur (**🟢 Vidno**), z ustreznim barvnim slogom na Leaflet karti in v tabeli parov.
+
+### Popravljeno (`Fixed`)
+- **Odpravljen ponastavitveni hrošč pri risanju poligona v načinu *Več točk* (`app.py`):** preklopnik `mp_interact_mode` (`Dodajaj točke s klikom` ↔ `Nariši območje izmere`) je trajno vezan na stanje seje (`_mp_interact_mode_persisted`), tako da zaključek narisanega poligona nikoli več ne vrne vmesnika na način klikanja ali izgubi območja; zajeto območje se izriše v turkizni barvi s prikazom površine v hektarjih (`ha`).
+
+### Prizadeti moduli (`Modules`)
+- `gnss_plan.py`, `app.py`, `CHANGELOG.md`, `README.md`
+
+---
+
 ## [2026-12-14] — Popravki validacije RINEX (`combined_phys_mask`), ocene stojišča pri visokem SVF, samodejne povečave EXIF in zenitnega prelivanja panorame
 
 ### Dodano (`Added`)
