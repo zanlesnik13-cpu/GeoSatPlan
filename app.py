@@ -10980,10 +10980,24 @@ def _render_gnss_object_network_designer(
         delta=f"Tahimeter {qs.get('tachymeter_preset', '3\"')}",
         delta_color="off",
     )
+    _ring_lbl = (
+        ("✅ Sklenjen 360° obroč" if lang == "sl" else "✅ Closed 360° Ring")
+        if qs.get("is_closed_ring")
+        else (
+            ("✅ Sklenjena mreža" if lang == "sl" else "✅ Connected")
+            if qs["is_connected"]
+            else ("⚠️ Nepovezana" if lang == "sl" else "⚠️ Disconnected")
+        )
+    )
+    _enc_txt = (
+        f"Obroč {qs['encirclement_pct']:.0f} % · {qs['n_edges']} vizur"
+        if qs.get("encirclement_pct") is not None
+        else f"{qs['n_edges']} vizur"
+    )
     k5.metric(
-        "Povezanost mreže" if lang == "sl" else "Network Connectivity",
-        "✅ Sklenjena mreža" if qs["is_connected"] else "⚠️ Nepovezana",
-        delta=f"{qs['n_edges']} vizur" if lang == "sl" else f"{qs['n_edges']} sightlines",
+        "Povezanost in 360° obroč" if lang == "sl" else "Connectivity & 360° Ring",
+        _ring_lbl,
+        delta=_enc_txt,
         delta_color="off",
     )
 

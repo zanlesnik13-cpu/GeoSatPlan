@@ -49,8 +49,8 @@ TACHYMETER_PRESETS: dict[str, tuple[float, float, float]] = {
 }
 
 
-def _extract_corner_points(poly_xy: Polygon, max_corners: int = 12) -> list[tuple[float, float]]:
-    """Extract up to ``max_corners`` representative vertices / perimeter points from a metric Polygon."""
+def _extract_corner_points(poly_xy: Polygon, max_corners: int = 16) -> list[tuple[float, float]]:
+    """Extract corners plus midpoints of all facades > 10 m from a metric Polygon."""
     if poly_xy is None or poly_xy.is_empty:
         return []
     ring = list(poly_xy.exterior.coords)
@@ -59,7 +59,6 @@ def _extract_corner_points(poly_xy: Polygon, max_corners: int = 12) -> list[tupl
     if not ring:
         return []
 
-    # First simplify slightly to remove micro-jaggedness (< 1.0 m)
     simp = poly_xy.simplify(1.0, preserve_topology=True)
     if isinstance(simp, Polygon) and not simp.is_empty:
         s_ring = list(simp.exterior.coords)
@@ -70,7 +69,7 @@ def _extract_corner_points(poly_xy: Polygon, max_corners: int = 12) -> list[tupl
 
     pts: list[tuple[float, float]] = [(float(x), float(y)) for x, y in ring]
 
-    # If very long edges exist (> 25 m), insert midpoints so large facades are covered too
+    # Insert midpoints on all facades > 10 m so every side of the building is explicitly covered
     enriched: list[tuple[float, float]] = []
     n = len(pts)
     for i in range(n):
@@ -78,13 +77,12 @@ def _extract_corner_points(poly_xy: Polygon, max_corners: int = 12) -> list[tupl
         p1 = pts[(i + 1) % n]
         enriched.append(p0)
         seg_len = math.hypot(p1[0] - p0[0], p1[1] - p0[1])
-        if seg_len > 28.0 and len(enriched) < max_corners:
+        if seg_len > 10.0 and len(enriched) < max_corners:
             enriched.append(((p0[0] + p1[0]) * 0.5, (p0[1] + p1[1]) * 0.5))
 
     if len(enriched) <= max_corners:
         return enriched
 
-    # Evenly subsample along the perimeter if > max_corners
     idxs = np.linspace(0, len(enriched) - 1, max_corners, dtype=int)
     seen: set[int] = set()
     out: list[tuple[float, float]] = []
@@ -94,6 +92,27 @@ def _extract_corner_points(poly_xy: Polygon, max_corners: int = 12) -> list[tupl
             seen.add(ii)
             out.append(enriched[ii])
     return out
+
+
+def _object_principal_axis_deg(poly_xy: Polygon) -> float:
+    """Compute the object's principal facade orientation in degrees [0, 180) from North."""
+    try:
+        mrr = poly_xy.minimum_rotated_rectangle
+        coords = list(mrr.exterior.coords)
+        if len(coords) >= 4:
+            best_len = -1.0
+            best_az = 0.0
+            for i in range(4):
+                dx = float(coords[i + 1][0] - coords[i][0])
+                dy = float(coords[i + 1][1] - coords[i][1])
+                seg = math.hypot(dx, dy)
+                if seg > best_len:
+                    best_len = seg
+                    best_az = (math.degrees(math.atan2(dx, dy)) + 180.0) % 180.0
+            return best_az
+    except Exception:
+        pass
+    return 0.0
 
 
 def _fetch_orthophoto_patch(
@@ -598,8 +617,17 @@ def build_candidate_pool(
         else np.zeros_like(obs_h_grid, dtype=np.uint8)
     )
 
-    # Adaptive grid spacing targeting ~180-350 raw cells before spatial thinning to max_candidates
-    spacing = max(8.0, min(16.0, eff_r / 8.5))
+    # Strict >= 2.5 m roof exclusion buffer around ALL buildings (target + neighboring roofs!)
+    import cv2
+
+    oh_clean = np.nan_to_num(obs_h_grid.astype(np.float32), nan=0.0)
+    is_solid_bldg = ((oh_clean >= 2.5) & (oc_arr != 1) & (oc_arr != 3)).astype(np.uint8)
+    buf_cells = max(1, int(math.ceil(2.5 / max(1.0, min(dx_g, dy_g)))))
+    struct_k = np.ones((2 * buf_cells + 1, 2 * buf_cells + 1), dtype=np.uint8)
+    bldg_excl_mask = cv2.dilate(is_solid_bldg, struct_k, iterations=1) > 0
+
+    # Dense 5 m candidate sampling around the object (prioritizing 6..65 m ring)
+    spacing = 5.0 if eff_r <= 140.0 else max(6.0, min(10.0, eff_r / 20.0))
     xs = np.arange(max(min_x_g + 4.0, cx - eff_r), min(max_x_g - 4.0, cx + eff_r) + 1e-6, spacing)
     ys = np.arange(max(min_y_g + 4.0, cy - eff_r), min(max_y_g - 4.0, cy + eff_r) + 1e-6, spacing)
 
@@ -615,9 +643,11 @@ def build_candidate_pool(
             if area_poly is not None and not area_poly.contains(pt):
                 continue
 
-            obs_h = _sample_grid_scalar(obs_h_grid, x_coords, y_coords, xf, yf, default=0.0)
+            # Strictly forbid any cell on or within 2.5 m of ANY building roof or water
+            if _sample_grid_scalar(bldg_excl_mask.astype(np.uint8), x_coords, y_coords, xf, yf, default=0.0) >= 0.5:
+                continue
+            obs_h = _sample_grid_scalar(oh_clean, x_coords, y_coords, xf, yf, default=0.0)
             obs_c = int(round(_sample_grid_scalar(oc_arr, x_coords, y_coords, xf, yf, default=0.0)))
-            # Exclude solid buildings (obs_h >= 2.5 and not vegetation classes 1/3) and water (class 4)
             is_veg = obs_c in (1, 3)
             if (not is_veg and obs_h >= 2.5) or obs_c == 4:
                 continue
@@ -631,13 +661,13 @@ def build_candidate_pool(
             dist_obj = float(obj_poly.distance(pt))
             az_deg = (math.degrees(math.atan2(xf - cx, yf - cy)) + 360.0) % 360.0
 
-            # Priority score for thinning: strong preference for compact 12..75 m ring around object + high SVF
-            if 12.0 <= dist_obj <= 75.0:
-                prox_bonus = 24.0
-            elif dist_obj < 12.0:
-                prox_bonus = 14.0
+            # Priority score for thinning: strong preference for compact 6..65 m ring around object + high SVF
+            if 6.0 <= dist_obj <= 45.0:
+                prox_bonus = 30.0
+            elif 45.0 < dist_obj <= 65.0:
+                prox_bonus = 20.0
             else:
-                prox_bonus = max(-18.0, 12.0 - (dist_obj - 75.0) * 0.35)
+                prox_bonus = max(-20.0, 10.0 - (dist_obj - 65.0) * 0.4)
             veg_pen = -18.0 if (is_veg and obs_h >= 2.5) else 0.0
             raw_cands.append(
                 {
@@ -653,10 +683,10 @@ def build_candidate_pool(
             )
 
     # Spatially & angularly stratified selection up to max_candidates (12 azimuth sectors of 30 deg)
-    eff_max_cands = min(int(max_candidates), 64)
+    eff_max_cands = min(int(max_candidates), 72)
     if len(raw_cands) > eff_max_cands:
         selected: list[dict[str, Any]] = []
-        per_sector = max(3, eff_max_cands // 12)
+        per_sector = max(4, eff_max_cands // 12)
         buckets: dict[int, list[dict[str, Any]]] = {k: [] for k in range(12)}
         for c in raw_cands:
             sec = int(c["az_deg"] // 30.0) % 12
@@ -667,7 +697,7 @@ def build_candidate_pool(
             for item in b_sorted:
                 if len(picked) >= per_sector:
                     break
-                if all(math.hypot(item["e"] - p["e"], item["n"] - p["n"]) >= max(9.0, spacing * 0.85) for p in picked):
+                if all(math.hypot(item["e"] - p["e"], item["n"] - p["n"]) >= max(6.5, spacing * 1.1) for p in picked):
                     picked.append(item)
             selected.extend(picked)
         if len(selected) < eff_max_cands:
@@ -681,7 +711,7 @@ def build_candidate_pool(
     n_c = len(cands)
     n_k = len(corners_xy)
 
-    # Precompute 3-state LoS from each candidate to each object corner (0=blocked, 1=under_canopy, 2=clear)
+    # Precompute 3-state LoS from each candidate to each object corner/facade midpoint (0=blocked, 1=under_canopy, 2=clear)
     corner_los = np.zeros((n_c, n_k), dtype=np.uint8)
     corner_az = np.zeros((n_c, n_k), dtype=np.float32)
     corner_dist = np.zeros((n_c, n_k), dtype=np.float32)
@@ -691,7 +721,7 @@ def build_candidate_pool(
         vx, vy = kx - cx, ky - cy
         vl = math.hypot(vx, vy)
         if vl > 1e-3:
-            outward_corners.append((kx + 0.6 * vx / vl, ky + 0.6 * vy / vl))
+            outward_corners.append((kx + 0.75 * vx / vl, ky + 0.75 * vy / vl))
         else:
             outward_corners.append((kx, ky))
 
@@ -743,6 +773,7 @@ def build_candidate_pool(
         "pair_dist": pair_dist,
         "svf_grid": eff_svf_grid,
         "ground_h_grid": gh_clean,
+        "obj_axis_deg": _object_principal_axis_deg(obj_poly),
     }
 
 
@@ -1126,6 +1157,9 @@ def optimize_network_around_object(
     open_sky_overlay_uri: str | None = None
     open_sky_bounds_4326: list[list[float]] | None = None
     model_source_sl = "OSM stavbe & drevesa (5 m) + Copernicus DEM"
+    os_info_cached: dict[str, Any] | None = None
+    s2_info_cached: dict[str, Any] = {}
+    terrain_mask_cached = np.zeros(72, dtype=np.float64)
 
     if isinstance(prebuilt_grid, dict):
         x_coords = np.asarray(prebuilt_grid["x_coords"], dtype=np.float64)
@@ -1138,6 +1172,7 @@ def optimize_network_around_object(
         )
         svf_grid_pre = prebuilt_grid.get("svf_grid")
         model_source_sl = str(prebuilt_grid.get("source_label") or "Sintetični 3D model (test)")
+        s2_info_cached = {"landcover_source": model_source_sl}
     else:
         from gnss_plan import (
             classify_surface_obstruction_heights,
@@ -1211,6 +1246,9 @@ def optimize_network_around_object(
             ground_h_grid = np.full((y_coords.size, x_coords.size), float(dem_h_c if dem_ok else 300.0), dtype=np.float32)
 
         svf_grid_pre = None
+        os_info_cached: dict[str, Any] | None = None
+        s2_info_cached: dict[str, Any] = dict(s2_u) if isinstance(s2_u, dict) else {}
+        terrain_mask_cached = np.asarray(terrain_mask_c, dtype=np.float64)
         try:
             ndvi_dummy = s2_u.get("ndvi_arr") if isinstance(s2_u, dict) and s2_u.get("ndvi_arr") is not None else np.zeros_like(obs_h_grid, dtype=np.float32)
             ndbi_dummy = s2_u.get("ndbi_arr") if isinstance(s2_u, dict) and s2_u.get("ndbi_arr") is not None else np.zeros_like(obs_h_grid, dtype=np.float32)
@@ -1230,15 +1268,18 @@ def optimize_network_around_object(
                 prebuilt_lc_source=model_source_sl,
             )
             if isinstance(os_info, dict):
+                os_info_cached = dict(os_info)
                 open_sky_overlay_uri = os_info.get("open_sky_overlay_uri")
                 open_sky_bounds_4326 = os_info.get("open_sky_bounds_4326") or os_info.get("overlay_bounds_4326")
-                if os_info.get("svf_grid") is not None:
+                if os_info.get("svf_pct_grid") is not None:
+                    svf_grid_pre = np.asarray(os_info["svf_pct_grid"], dtype=np.float32)
+                elif os_info.get("svf_grid") is not None:
                     svf_grid_pre = np.asarray(os_info["svf_grid"], dtype=np.float32)
         except Exception:
             pass
 
-    # --- 2. Build candidate pool with precomputed LoS ---
-    _prog(0.55, "Iščem primerna stojišča in preračunavam 3D vidnost na objekt...")
+    # --- 2. Build candidate pool with strict >= 2.5 m roof exclusion & precomputed LoS ---
+    _prog(0.55, "Iščem primerna stojišča okoli vseh strani objekta in računam 3D vidnost...")
     pool = build_candidate_pool(
         object_footprint,
         ground_h_grid,
@@ -1250,7 +1291,7 @@ def optimize_network_around_object(
         survey_area_polygon_xy=survey_area_polygon_xy,
         search_radius_m=search_radius_m,
         min_dist_from_object_m=min_dist_from_object_m,
-        max_candidates=64,
+        max_candidates=72,
         h_inst_m=h_inst_m,
     )
     cands: list[dict[str, Any]] = pool["candidates"]
@@ -1271,14 +1312,18 @@ def optimize_network_around_object(
     corner_az: np.ndarray = pool["corner_az"]
     svf_grid_eff: np.ndarray = pool["svf_grid"]
     gh_eff: np.ndarray = pool["ground_h_grid"]
+    obj_axis_deg: float = float(pool.get("obj_axis_deg", 0.0))
 
-    # Helper to evaluate any candidate index subset via exact Qxx + compact well-braced geodetic objective
-    def _eval_subset(idxs: Sequence[int]) -> tuple[float, dict[str, Any], float, list[int], list[tuple[int, int, str]], list[int]]:
+    # Helper to evaluate any candidate subset: 360° encirclement + closed ring + 2-ray facade coverage + Qxx
+    def _eval_subset(
+        idxs: Sequence[int],
+    ) -> tuple[float, dict[str, Any], float, list[int], list[tuple[int, int, str]], list[int], dict[str, Any]]:
         sub = list(idxs)
         m = len(sub)
         pts_xy = [(cands[ci]["e"], cands[ci]["n"]) for ci in sub]
         svfs = [float(cands[ci]["svf_pct"]) for ci in sub]
         dists_obj = [float(cands[ci]["dist_obj_m"]) for ci in sub]
+        azs = [float(cands[ci]["az_deg"]) % 360.0 for ci in sub]
 
         # Build visible edges between selected stations
         sub_edges: list[tuple[int, int, str]] = []
@@ -1294,16 +1339,50 @@ def optimize_network_around_object(
                     sub_edges.append((a_i, b_i, "under_canopy"))
                     n_canopy += 1
 
-        # Pick 2 GNSS datum stations: prefer highest-SVF mutually visible pair with >= 25 m baseline
+        # Evaluate 360° angular encirclement & consecutive perimeter ring loop (S_0 - S_1 - ... - S_{m-1} - S_0)
+        ring_order = sorted(range(m), key=lambda k_i: azs[k_i])
+        ring_gaps: list[float] = []
+        ring_clear = 0
+        ring_canopy = 0
+        for r_i in range(m):
+            u_r = ring_order[r_i]
+            v_r = ring_order[(r_i + 1) % m]
+            gap_d = (azs[v_r] - azs[u_r]) % 360.0
+            if gap_d <= 1e-6 and m > 1:
+                gap_d = 0.0
+            ring_gaps.append(gap_d)
+            code_r = int(pair_los[sub[u_r], sub[v_r]])
+            if code_r == 2:
+                ring_clear += 1
+            elif code_r == 1:
+                ring_canopy += 1
+
+        ideal_gap = 360.0 / float(max(1, m))
+        max_gap = max(ring_gaps) if ring_gaps else 360.0
+        encirclement_pct = round(
+            float(np.clip(100.0 * (1.0 - max(0.0, max_gap - ideal_gap) / max(1.0, 360.0 - ideal_gap)), 0.0, 100.0)),
+            1,
+        )
+        ring_vis_links = ring_clear + ring_canopy
+        is_closed_ring = bool(ring_vis_links == m and m >= 3)
+
+        # Pick 2 well-separated high-SVF GNSS datum stations (prefer angular separation >= 70° across the ring!)
         best_gnss_pair = sorted(range(m), key=lambda k_i: svfs[k_i], reverse=True)[:2]
         best_g_score = -1e9
         for a_i in range(m):
             for b_i in range(a_i + 1, m):
                 d_ab = float(pair_dist[sub[a_i], sub[b_i]])
                 vis_ab = int(pair_los[sub[a_i], sub[b_i]])
-                g_sc = (svfs[a_i] + svfs[b_i]) + (28.0 if vis_ab == 2 else (10.0 if vis_ab == 1 else -18.0))
+                az_sep = abs(azs[a_i] - azs[b_i]) % 360.0
+                if az_sep > 180.0:
+                    az_sep = 360.0 - az_sep
+                g_sc = (svfs[a_i] + svfs[b_i]) + (22.0 if vis_ab == 2 else (8.0 if vis_ab == 1 else 0.0))
+                if az_sep >= 70.0:
+                    g_sc += 35.0
+                else:
+                    g_sc -= (70.0 - az_sep) * 0.6
                 if 25.0 <= d_ab <= 220.0:
-                    g_sc += 20.0
+                    g_sc += 18.0
                 elif d_ab < 18.0:
                     g_sc -= 30.0
                 if g_sc > best_g_score:
@@ -1320,7 +1399,6 @@ def optimize_network_around_object(
             gnss_svf_pcts=svfs,
         )
         cov_pct, per_sta_vis, _ = _evaluate_object_corner_coverage(sub, corner_los, corner_az)
-        enc_score = _angular_encirclement_score([cands[ci]["az_deg"] for ci in sub])
 
         # Composite geodetic objective (higher is better)
         score = 0.0
@@ -1328,116 +1406,112 @@ def optimize_network_around_object(
         if qxx_res["is_connected"]:
             score += 550.0
         else:
-            score -= 450.0
+            score -= 500.0
         if qxx_res.get("well_conditioned"):
             score += 65.0
 
-        # 2. Maximize 2-ray object corner coverage (0..100 -> up to +420)
-        score += 4.2 * cov_pct
+        # 2. Enforce 360° angular encirclement around ALL free sides of the object
+        score += 3.0 * encirclement_pct
+        gap_thr = ideal_gap + 35.0
+        for g_v in ring_gaps:
+            if g_v > gap_thr:
+                score -= (g_v - gap_thr) * 9.5
 
-        # 3. Minimize max(mp) & mean(mp) from exact Qxx adjustment
+        # 3. Strongly reward closed encircling perimeter traverse (S_0 - S_1 - ... - S_{m-1} - S_0)
+        if is_closed_ring:
+            score += 280.0
+        score += 45.0 * ring_clear + 18.0 * ring_canopy
+
+        # 4. Maximize 2-ray coverage across ALL corners & facade midpoints (target: 100%)
+        score += 5.5 * cov_pct
+
+        # 5. Minimize max(mp) & mean(mp) from exact Qxx adjustment
         max_mp = min(200.0, float(qxx_res["max_mp_mm"]))
         mean_mp = min(200.0, float(qxx_res["mean_mp_mm"]))
         score -= 5.0 * max_mp + 2.8 * mean_mp
 
-        # 4. Strongly reward "clear" edges (3x higher than under_canopy) & redundancy (f >= 6, bracing diagonals)
-        score += 24.0 * n_clear + 8.0 * n_canopy
+        # 6. Reward clear cross-diagonals & redundancy (f >= 6)
+        score += 18.0 * n_clear + 6.0 * n_canopy
         dof_val = int(qxx_res.get("degrees_of_freedom", 0))
-        score += min(18, dof_val) * 4.5
+        score += min(18, dof_val) * 4.0
         if dof_val >= 6:
-            score += 35.0
+            score += 30.0
 
-        # 5. Compact encircling geometry: reward 12..75 m ring, penalize distant >85 m non-datum stations
-        score += 0.85 * enc_score
+        # 7. Compact encircling ring (8..60 m around object) + high SVF on GNSS datum
         gnss_s = set(best_gnss_pair)
         for k_i in range(m):
             d_o = dists_obj[k_i]
-            if 12.0 <= d_o <= 75.0:
-                score += 12.0
-            elif d_o > 85.0 and k_i not in gnss_s:
-                score -= (d_o - 85.0) * 1.4
-
-        # 6. Reward high SVF on GNSS datum stations
+            if 8.0 <= d_o <= 55.0:
+                score += 16.0
+            elif d_o > 75.0 and k_i not in gnss_s:
+                score -= (d_o - 75.0) * 1.6
         score += 0.9 * (svfs[best_gnss_pair[0]] + svfs[best_gnss_pair[1]])
-        if svfs[best_gnss_pair[0]] >= 75.0 and svfs[best_gnss_pair[1]] >= 75.0:
-            score += 45.0
+        if svfs[best_gnss_pair[0]] >= 70.0 and svfs[best_gnss_pair[1]] >= 70.0:
+            score += 40.0
 
-        # 7. Enforce clean minimum inter-station spacing (>= 18 m)
+        # 8. Enforce clean minimum inter-station spacing (>= 16 m)
         for a_i in range(m):
             for b_i in range(a_i + 1, m):
                 d_ab = float(pair_dist[sub[a_i], sub[b_i]])
-                if d_ab < 18.0:
-                    score -= (18.0 - d_ab) * 12.0
+                if d_ab < 16.0:
+                    score -= (16.0 - d_ab) * 14.0
 
-        return score, qxx_res, cov_pct, per_sta_vis, sub_edges, best_gnss_pair
+        ring_meta = {
+            "encirclement_pct": encirclement_pct,
+            "max_angular_gap_deg": round(float(max_gap), 1),
+            "is_closed_ring": is_closed_ring,
+            "ring_visible_links": int(ring_vis_links),
+        }
+        return score, qxx_res, cov_pct, per_sta_vis, sub_edges, best_gnss_pair, ring_meta
 
-    # --- 3. Stage 1: Smart Greedy Initialization ---
-    _prog(0.72, "Začetna postavitev mreže in izravnava Qxx...")
-    top_svf_idxs = sorted(range(n_c), key=lambda i: cands[i]["svf_pct"], reverse=True)[: min(26, n_c)]
-    init_pair = [top_svf_idxs[0], top_svf_idxs[min(1, len(top_svf_idxs) - 1)]]
-    best_p_sc = -1e9
-    for idx_a in range(len(top_svf_idxs)):
-        ia = top_svf_idxs[idx_a]
-        for idx_b in range(idx_a + 1, len(top_svf_idxs)):
-            ib = top_svf_idxs[idx_b]
-            d_ab = float(pair_dist[ia, ib])
-            if d_ab < 22.0:
-                continue
-            vis_ab = int(pair_los[ia, ib])
-            if vis_ab == 0:
-                continue
-            az_diff = abs(cands[ia]["az_deg"] - cands[ib]["az_deg"]) % 360.0
-            if az_diff > 180.0:
-                az_diff = 360.0 - az_diff
-            p_sc = (
-                cands[ia]["svf_pct"]
-                + cands[ib]["svf_pct"]
-                + (30.0 if vis_ab == 2 else 10.0)
-                + 0.4 * az_diff
-                + (3.0 * float(np.sum(corner_los[ia] > 0) + np.sum(corner_los[ib] > 0)))
+    # --- 3. Stage 1: 360° Angular Sector-Balanced Closed-Ring Initialization ---
+    _prog(0.72, "Začetna 360° obročna postavitev mreže okoli objekta...")
+    sector_width = 360.0 / float(n_sta)
+    sector_buckets: list[list[int]] = [[] for _ in range(n_sta)]
+    for ci in range(n_c):
+        rel_az = (float(cands[ci]["az_deg"]) - obj_axis_deg + 360.0) % 360.0
+        s_idx = int(rel_az // sector_width) % n_sta
+        sector_buckets[s_idx].append(ci)
+
+    chosen: list[int] = []
+    used_init: set[int] = set()
+    for s_idx in range(n_sta):
+        # Prefer compact candidates (<= 55 m) inside sector; expand to full sector or nearest boundary if blocked
+        sec_all = [ci for ci in sector_buckets[s_idx] if ci not in used_init]
+        sec_compact = [ci for ci in sec_all if cands[ci]["dist_obj_m"] <= 55.0]
+        pool_sec = sec_compact if sec_compact else sec_all
+        if not pool_sec:
+            # Expand to nearest available candidate to this sector's center azimuth
+            target_az = (obj_axis_deg + (s_idx + 0.5) * sector_width) % 360.0
+            rem_all = [ci for ci in range(n_c) if ci not in used_init]
+            rem_all.sort(
+                key=lambda ci: min(abs(cands[ci]["az_deg"] - target_az), 360.0 - abs(cands[ci]["az_deg"] - target_az))
             )
-            if p_sc > best_p_sc:
-                best_p_sc = p_sc
-                init_pair = [ia, ib]
+            pool_sec = rem_all[:6]
 
-    chosen: list[int] = list(init_pair)
-    while len(chosen) < n_sta:
-        best_next = -1
-        best_next_sc = -1e9
-        chosen_set = set(chosen)
-        for ci in range(n_c):
-            if ci in chosen_set:
+        best_ci = pool_sec[0]
+        best_sc = -1e9
+        prev_ci = chosen[-1] if chosen else None
+        for ci in pool_sec:
+            if any(pair_dist[ci, ex] < 14.0 for ex in chosen):
                 continue
-            if any(pair_dist[ci, ex] < 16.0 for ex in chosen):
-                continue
-            conn_clear = sum(1 for ex in chosen if pair_los[ci, ex] == 2)
-            conn_can = sum(1 for ex in chosen if pair_los[ci, ex] == 1)
-            trial = chosen + [ci]
-            cov_t, _, _ = _evaluate_object_corner_coverage(trial, corner_los, corner_az)
-            enc_t = _angular_encirclement_score([cands[k]["az_deg"] for k in trial])
-            d_o_c = float(cands[ci]["dist_obj_m"])
-            comp_bonus = 18.0 if (12.0 <= d_o_c <= 75.0) else max(-25.0, 10.0 - (d_o_c - 75.0) * 0.6)
-            sc_next = (
-                4.2 * cov_t
-                + (70.0 if (conn_clear + conn_can) >= 2 else (30.0 if (conn_clear + conn_can) >= 1 else -140.0))
-                + 24.0 * conn_clear
-                + 8.0 * conn_can
-                + 0.75 * enc_t
-                + comp_bonus
-                + 0.3 * cands[ci]["svf_pct"]
-                + 3.5 * float(np.sum(corner_los[ci] > 0))
-            )
-            if sc_next > best_next_sc:
-                best_next_sc = sc_next
-                best_next = ci
-        if best_next < 0:
-            for ci in range(n_c):
-                if ci not in chosen_set:
-                    best_next = ci
-                    break
-        chosen.append(best_next)
+            vis_obj = float(np.sum(corner_los[ci] > 0))
+            sc_i = 5.0 * vis_obj + 0.45 * cands[ci]["svf_pct"]
+            if 8.0 <= cands[ci]["dist_obj_m"] <= 48.0:
+                sc_i += 22.0
+            if prev_ci is not None:
+                c_prev = int(pair_los[ci, prev_ci])
+                sc_i += 38.0 if c_prev == 2 else (14.0 if c_prev == 1 else -25.0)
+            if s_idx == n_sta - 1 and chosen:
+                c_first = int(pair_los[ci, chosen[0]])
+                sc_i += 38.0 if c_first == 2 else (14.0 if c_first == 1 else -25.0)
+            if sc_i > best_sc:
+                best_sc = sc_i
+                best_ci = ci
+        chosen.append(best_ci)
+        used_init.add(best_ci)
 
-    cur_score, cur_qxx, cur_cov, cur_vis, cur_edges, cur_gnss = _eval_subset(chosen)
+    cur_score, cur_qxx, cur_cov, cur_vis, cur_edges, cur_gnss, cur_ring = _eval_subset(chosen)
     init_max_mp = float(cur_qxx["max_mp_mm"])
     init_cov_pct = float(cur_cov)
 
@@ -1448,36 +1522,48 @@ def optimize_network_around_object(
     best_vis = cur_vis
     best_edges = cur_edges
     best_gnss = cur_gnss
+    best_ring = cur_ring
 
     # --- 4. Stage 2: Coordinate Swap / Simulated Annealing Refinement ---
-    _prog(0.84, "Optimizacija geometrije mreže (Qxx izravnava + iterativna izmenjava točk)...")
+    _prog(0.84, "Optimizacija 360° obroča, pokritosti fasad in Qxx izravnave...")
     rng = np.random.default_rng(42)
-    n_iters = max(40, min(220, int(max_iterations)))
-    t_init = 28.0
+    n_iters = max(60, min(240, int(max_iterations)))
+    t_init = 32.0
     t_end = 0.8
 
     for it in range(n_iters):
-        if time.perf_counter() - t_start > 5.0 and it >= 55:
+        if time.perf_counter() - t_start > 5.5 and it >= 65:
             break
         pos_swap = int(rng.integers(0, n_sta))
         cur_set = set(chosen)
-        avail = [ci for ci in range(n_c) if ci not in cur_set]
+        # 65% of moves swap within the same or adjacent angular sector to preserve/refine the 360° ring!
+        if float(rng.random()) < 0.65 and sector_buckets[pos_swap]:
+            adj_pool = (
+                sector_buckets[pos_swap]
+                + sector_buckets[(pos_swap - 1) % n_sta]
+                + sector_buckets[(pos_swap + 1) % n_sta]
+            )
+            avail = [ci for ci in adj_pool if ci not in cur_set]
+        else:
+            avail = []
+        if not avail:
+            avail = [ci for ci in range(n_c) if ci not in cur_set]
         if not avail:
             break
         new_ci = int(avail[int(rng.integers(0, len(avail)))])
-        if any(pair_dist[new_ci, chosen[k]] < 15.0 for k in range(n_sta) if k != pos_swap):
+        if any(pair_dist[new_ci, chosen[k]] < 14.0 for k in range(n_sta) if k != pos_swap):
             continue
 
         trial = list(chosen)
         trial[pos_swap] = new_ci
-        tr_score, tr_qxx, tr_cov, tr_vis, tr_edges, tr_gnss = _eval_subset(trial)
+        tr_score, tr_qxx, tr_cov, tr_vis, tr_edges, tr_gnss, tr_ring = _eval_subset(trial)
 
         delta = tr_score - cur_score
         temp = t_init * ((t_end / t_init) ** (it / max(1.0, float(n_iters - 1))))
         if delta >= 0.0 or float(rng.random()) < math.exp(max(-30.0, delta / max(1e-6, temp))):
             chosen = trial
-            cur_score, cur_qxx, cur_cov, cur_vis, cur_edges, cur_gnss = (
-                tr_score, tr_qxx, tr_cov, tr_vis, tr_edges, tr_gnss
+            cur_score, cur_qxx, cur_cov, cur_vis, cur_edges, cur_gnss, cur_ring = (
+                tr_score, tr_qxx, tr_cov, tr_vis, tr_edges, tr_gnss, tr_ring
             )
             if tr_score > best_score:
                 best_chosen = list(trial)
@@ -1487,6 +1573,7 @@ def optimize_network_around_object(
                 best_vis = tr_vis
                 best_edges = tr_edges
                 best_gnss = tr_gnss
+                best_ring = tr_ring
 
     # --- 5. Assemble Final Labeled Network (G1, G2 for GNSS datum + M3..Mn for network) ---
     _prog(0.95, "Pripravljam končne elipse pogreškov (95 %) in seznam vizur...")
@@ -1584,6 +1671,10 @@ def optimize_network_around_object(
         "is_connected": bool(best_qxx["is_connected"]),
         "well_conditioned": bool(best_qxx["well_conditioned"]),
         "object_coverage_pct": float(best_cov),
+        "encirclement_pct": float(best_ring["encirclement_pct"]),
+        "max_angular_gap_deg": float(best_ring["max_angular_gap_deg"]),
+        "is_closed_ring": bool(best_ring["is_closed_ring"]),
+        "ring_visible_links": int(best_ring["ring_visible_links"]),
         "gnss_datum_count": len(best_gnss),
         "gnss_datum_labels": [s["label"] for s in stations_out if s["is_gnss_datum"]],
         "ellipse_visual_scale": int(vis_scale),
@@ -1619,6 +1710,9 @@ def optimize_network_around_object(
             "obs_h_grid": obs_h_grid,
             "obs_cls_grid": obs_cls_grid,
             "svf_grid": svf_grid_eff,
+            "open_sky_info": os_info_cached,
+            "s2_info": s2_info_cached,
+            "terrain_mask_deg": terrain_mask_cached,
             "target_epsg": target_epsg,
             "h_inst_m": float(h_inst_m),
         },
@@ -1852,6 +1946,9 @@ def compute_network_per_station_gnss(
             "ground_h_grid": gc_d["ground_h_grid"],
             "obs_h_grid": gc_d["obs_h_grid"],
             "obs_cls_grid": gc_d["obs_cls_grid"],
+            "open_sky_info": gc_d.get("open_sky_info"),
+            "s2_info": gc_d.get("s2_info"),
+            "terrain_mask_deg": gc_d.get("terrain_mask_deg"),
             "source_label": net_res.get("model_source_sl") or "3D model ovir",
             "use_live_tle": bool(use_live_tle),
         },
@@ -1859,17 +1956,30 @@ def compute_network_per_station_gnss(
 
     if isinstance(mp_gnss, dict) and mp_gnss.get("ok"):
         per_pt_map = mp_gnss.get("per_point_results") or {}
-        # Ensure each per-point result has open_sky_overlay_uri if we computed one at the network level
-        if net_res.get("open_sky_overlay_uri") and net_res.get("open_sky_bounds_4326"):
-            for _pid, _pres in per_pt_map.items():
-                if isinstance(_pres, dict):
-                    osi = _pres.get("open_sky_info")
-                    if not isinstance(osi, dict) or not osi.get("open_sky_overlay_uri"):
-                        _pres["open_sky_info"] = {
-                            **(osi if isinstance(osi, dict) else {}),
-                            "open_sky_overlay_uri": net_res["open_sky_overlay_uri"],
-                            "open_sky_bounds_4326": net_res["open_sky_bounds_4326"],
-                        }
+        # Guarantee real 3D open_sky_info & landcover_source on every station result
+        cached_osi = gc_d.get("open_sky_info") if isinstance(gc_d.get("open_sky_info"), dict) else None
+        real_src = str(net_res.get("model_source_sl") or "3D model ovir")
+        for _pid, _pres in per_pt_map.items():
+            if not isinstance(_pres, dict):
+                continue
+            osi = _pres.get("open_sky_info")
+            if isinstance(cached_osi, dict) and cached_osi.get("open_sky_overlay_uri"):
+                merged_osi = {**cached_osi, **(osi if isinstance(osi, dict) else {})}
+                merged_osi["open_sky_overlay_uri"] = cached_osi["open_sky_overlay_uri"]
+                merged_osi["open_sky_bounds_4326"] = cached_osi.get("open_sky_bounds_4326") or cached_osi.get("overlay_bounds_4326")
+                merged_osi["svf_pct_grid"] = cached_osi.get("svf_pct_grid")
+                merged_osi["open_sky_pct"] = cached_osi.get("open_sky_pct")
+                merged_osi["landcover_source"] = real_src
+                _pres["open_sky_info"] = merged_osi
+            elif isinstance(osi, dict):
+                if net_res.get("open_sky_overlay_uri") and not osi.get("open_sky_overlay_uri"):
+                    osi["open_sky_overlay_uri"] = net_res["open_sky_overlay_uri"]
+                    osi["open_sky_bounds_4326"] = net_res.get("open_sky_bounds_4326")
+                if not osi.get("landcover_source"):
+                    osi["landcover_source"] = real_src
+            s2_p = _pres.get("s2_info")
+            if not isinstance(s2_p, dict) or not s2_p.get("landcover_source"):
+                _pres["s2_info"] = {**(s2_p if isinstance(s2_p, dict) else {}), "landcover_source": real_src}
 
         by_id = {str(st_r["id"]): st_r for st_r in (mp_gnss.get("stations") or [])}
         for s in sta_list:

@@ -6771,12 +6771,48 @@ def analyze_multipoint_gnss_and_los(
             prebuilt_grid.get("obs_cls_grid", np.zeros_like(obs_h_grid, dtype=np.uint8)),
             dtype=np.uint8,
         )
-        terrain_mask_cent = np.zeros(N_AZ_SECTORS, dtype=np.float64)
+        terrain_mask_cent = np.asarray(
+            prebuilt_grid.get("terrain_mask_deg", np.zeros(N_AZ_SECTORS, dtype=np.float64)),
+            dtype=np.float64,
+        )
         model_source_sl = str(prebuilt_grid.get("source_label") or "Sintetični 3D model (test)")
         use_live_tle_eff = bool(prebuilt_grid.get("use_live_tle", False))
         sw_lon_g, sw_lat_g = transform_coords(float(x_coords.min()), float(y_coords.min()), target_epsg, EPSG_WGS84)
         ne_lon_g, ne_lat_g = transform_coords(float(x_coords.max()), float(y_coords.max()), target_epsg, EPSG_WGS84)
         open_sky_bounds_4326 = [[float(sw_lat_g), float(sw_lon_g)], [float(ne_lat_g), float(ne_lon_g)]]
+
+        if isinstance(prebuilt_grid.get("s2_info"), dict):
+            shared_s2_u = dict(prebuilt_grid["s2_info"])
+        if not shared_s2_u.get("landcover_source"):
+            shared_s2_u["landcover_source"] = model_source_sl
+
+        if isinstance(prebuilt_grid.get("open_sky_info"), dict) and prebuilt_grid["open_sky_info"].get("svf_pct_grid") is not None:
+            shared_open_sky_info = dict(prebuilt_grid["open_sky_info"])
+            if shared_open_sky_info.get("open_sky_bounds_4326"):
+                open_sky_bounds_4326 = shared_open_sky_info["open_sky_bounds_4326"]
+            elif shared_open_sky_info.get("overlay_bounds_4326"):
+                open_sky_bounds_4326 = shared_open_sky_info["overlay_bounds_4326"]
+        else:
+            try:
+                shared_open_sky_info = compute_open_sky_suitability_grid(
+                    ndvi_arr=np.zeros_like(obs_h_grid, dtype=np.float32),
+                    ndbi_arr=np.zeros_like(obs_h_grid, dtype=np.float32),
+                    x_coords=x_coords,
+                    y_coords=y_coords,
+                    station_e=cent_e,
+                    station_n=cent_n,
+                    terrain_mask_deg=terrain_mask_cent,
+                    cutoff_deg=float(elev_mask_deg),
+                    ant_height_m=1.60,
+                    target_epsg=target_epsg,
+                    prebuilt_obs_h=obs_h_grid,
+                    prebuilt_obs_cls=obs_cls_grid,
+                    prebuilt_lc_source=model_source_sl,
+                )
+                if isinstance(shared_open_sky_info, dict) and shared_open_sky_info.get("open_sky_bounds_4326"):
+                    open_sky_bounds_4326 = shared_open_sky_info["open_sky_bounds_4326"]
+            except Exception:
+                shared_open_sky_info = None
     else:
         use_live_tle_eff = True
         _prog(0.15, "Gradim skupno 3D mrežo terena in ovir za vse točke...")

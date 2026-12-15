@@ -26,6 +26,22 @@ Kronološki pregled razvoja geodetske spletne platforme **GeoSat Plan**, urejen 
 
 ---
 
+## [2026-12-15] — 360° sklenjen obroč okoli vseh strani objekta, stroga izločitev sosednjih streh (`≥ 2,5 m`) in pravi 3D SVF sloj v zavihkih po točkah
+
+### Dodano (`Added`)
+- **360° sektorska postavitev in sklenjen obroč okoli vseh fasad (`optimize_network_around_object` v `geodetic_network.py`, `app.py`):**
+  - Prostor `[0°, 360°)` okoli težišča objekta se razdeli na $N$ enakih kotnih sektorjev (poravnanih na glavno os objekta), kar prepreči kopičenje točk le na eni strani stavbe.
+  - Optimizator strogo kaznuje velike kotne vrzeli (`> 360°/N + 35°`), nagrajuje neposredno optično vidnost med zaporednimi točkami obroča (`S_0 – S_1 – … – S_{N-1} – S_0`), preverja 2-vizurno pokritost vseh oglišč in sredin daljših fasad (`> 10 m`) ter v 5. KPI kartici poroča **`✅ Sklenjen 360° obroč`** in **`Obroč XX %`**.
+- **Stroga izločitev sosednjih streh z varnostnim pasom `≥ 2,5 m` (`build_candidate_pool` v `geodetic_network.py`):** morfološko razširjena maska vseh trdnih stavb (`cv2.dilate`) zagotavlja, da nobeno predlagano stojišče nikoli ne pristane na strehi sosednje stavbe.
+
+### Popravljeno (`Fixed`)
+- **Odpravljen prazen cian kvadrat `100.0 % (offline rezerva)` v zavihku 1 posamezne točke (`gnss_plan.py`, `geodetic_network.py`):** `prebuilt_grid` v `analyze_multipoint_gnss_and_los` in `compute_network_per_station_gnss` zdaj zanesljivo prenaša dejansko izračunano 3D mrežo `svf_pct_grid`, `open_sky_overlay_uri` in pravi vir modela ovir (`GURS LiDAR` / `OSM + Meta/WRI 1 m + DEM`) v `per_point_results` vseh točk (`G1, G2, M3..Mn`).
+
+### Prizadeti moduli (`Modules`)
+- `geodetic_network.py`, `gnss_plan.py`, `app.py`, `CHANGELOG.md`
+
+---
+
 ## [2026-12-15] — Preglednejše elipse pogreškov s prilagodljivim merilom in SVF masko ovir, močnejša geometrija mreže, takojšnja ponovna izravnava $Q_{xx}$ in polna 4-zavihkova GNSS analiza
 
 ### Dodano (`Added`)
