@@ -10648,8 +10648,15 @@ def _render_gnss_object_network_designer(
 ) -> None:
     """Automatic Object-Centric Geodetic Network Design & 2D Least-Squares (Qxx) Optimization UI."""
     import json
+    from datetime import date as _date_on
     from folium.plugins import Draw as _ObjDraw, Fullscreen as _ObjFullscreen
-    from geodetic_network import detect_object_footprint, optimize_network_around_object
+    from geodetic_network import (
+        build_error_ellipse_polygon_latlon,
+        compute_network_per_station_gnss,
+        detect_object_footprint,
+        optimize_network_around_object,
+        re_adjust_network_from_edited_stations,
+    )
     from lidar_gurs import is_inside_slovenia
     from map_overlay import add_gurs_dof_basemap
 
@@ -10723,16 +10730,16 @@ def _render_gnss_object_network_designer(
         folium.Polygon(
             locations=cur_fp["polygon_latlon"],
             color="#00E5FF",
-            weight=3.2,
+            weight=3.0,
             fill=True,
             fill_color="#00E5FF",
-            fill_opacity=0.22,
+            fill_opacity=0.20,
             tooltip=f"{cur_fp.get('source_sl' if lang == 'sl' else 'source_en', '')} · {cur_fp.get('area_m2', 0):.1f} m²",
         ).add_to(obj_fg)
         for ci_k, (kla, klo) in enumerate(cur_fp.get("corner_points_latlon") or [], start=1):
             folium.CircleMarker(
                 location=[float(kla), float(klo)],
-                radius=4.5,
+                radius=4.0,
                 color="#0284C7",
                 weight=2,
                 fill=True,
@@ -10749,7 +10756,7 @@ def _render_gnss_object_network_designer(
             feature_group_to_add=obj_fg,
             center=st.session_state["objnet_map_center"],
             zoom=int(st.session_state["objnet_map_zoom"]),
-            height=450,
+            height=430,
             width=None,
             returned_objects=["all_drawings", "last_active_drawing"] if manual_draw_obj else ["last_clicked"],
             key="gnss_objnet_draw_map" if manual_draw_obj else "gnss_objnet_click_map",
@@ -10800,18 +10807,19 @@ def _render_gnss_object_network_designer(
                     st.session_state["objnet_map_center"] = [fp_new["center_lat"], fp_new["center_lon"]]
                     st.rerun()
 
+    # Compact 2-column detected-object info strip (left = status, right = crisp 220 px thumbnail)
     cur_fp = st.session_state.get("ws5_objnet_footprint")
     if isinstance(cur_fp, dict) and cur_fp.get("ok"):
-        fp_c1, fp_c2 = st.columns([1.65, 1.0], vertical_alignment="center")
+        fp_c1, fp_c2 = st.columns([2.2, 1.0], vertical_alignment="center")
         with fp_c1:
             st.success(
                 f"✅ **Zaznan objekt:** {cur_fp.get('source_sl' if lang == 'sl' else 'source_en', '')} · "
                 f"Površina **{cur_fp['area_m2']:.1f} m²** · Obseg **{cur_fp['perimeter_m']:.1f} m** · "
-                f"Oglišč za vizure: **{len(cur_fp.get('corner_points_xy') or [])}**"
+                f"Oglišč: **{len(cur_fp.get('corner_points_xy') or [])}**"
                 if lang == "sl"
                 else f"✅ **Detected object:** {cur_fp.get('source_en', '')} · "
                 f"Area **{cur_fp['area_m2']:.1f} m²** · Perimeter **{cur_fp['perimeter_m']:.1f} m** · "
-                f"Target corners: **{len(cur_fp.get('corner_points_xy') or [])}**"
+                f"Corners: **{len(cur_fp.get('corner_points_xy') or [])}**"
             )
             if st.button(
                 "🗑️ Počisti zaznan objekt" if lang == "sl" else "🗑️ Clear detected object",
@@ -10826,7 +10834,7 @@ def _render_gnss_object_network_designer(
                 st.image(
                     cur_fp["preview_overlay_rgb"],
                     caption="Zaznan tloris na ortofotu" if lang == "sl" else "Detected footprint on orthophoto",
-                    width="stretch",
+                    width=220,
                 )
 
     p1, p2, p3, p4 = st.columns(4)
@@ -10883,9 +10891,9 @@ def _render_gnss_object_network_designer(
 
     if btn_opt and isinstance(cur_fp, dict) and cur_fp.get("ok"):
         with st.status(
-            "Optimiziram geodetsko mrežo in izvajam 2D izravnavo Qxx..."
+            "Optimiziram geodetsko mrežo, izvajam 2D izravnavo Qxx in računam 24-urni GNSS za vse točke..."
             if lang == "sl"
-            else "Optimizing geodetic network & computing 2D Qxx adjustment...",
+            else "Optimizing geodetic network, computing 2D Qxx adjustment & 24h GNSS for all stations...",
             expanded=True,
         ) as opt_st:
             try:
@@ -10902,15 +10910,26 @@ def _render_gnss_object_network_designer(
                     opt_st.update(label=str(net_res.get("error") or "Optimizacija ni uspela."), state="error", expanded=True)
                     st.error(str(net_res.get("error") or "Optimizacija ni uspela."))
                 else:
+                    opt_st.write(
+                        "• Računam 360° maske ovir, animirani Skyplot in 24-urne DOP grafe za vse optimizirane točke..."
+                        if lang == "sl"
+                        else "• Computing 360° obstacle masks, animated Skyplots & 24h DOP charts for all optimized stations..."
+                    )
+                    net_res = compute_network_per_station_gnss(
+                        net_res,
+                        elev_mask_deg=float(st.session_state.get("ws5_cutoff", 15.0)),
+                        use_live_tle=True,
+                    )
                     st.session_state["ws5_objnet_result"] = net_res
+                    st.session_state["ws5_objnet_ell_scale"] = int(net_res["qxx_summary"].get("ellipse_visual_scale", 250))
                     conv = net_res.get("convergence_improvement") or {}
                     opt_st.update(
                         label=(
-                            f"Geodetska mreža optimizirana v {conv.get('elapsed_s', 0):.1f} s "
-                            f"(maks. mp: {conv.get('initial_max_mp_mm', 0):.1f} → {conv.get('optimized_max_mp_mm', 0):.1f} mm)!"
+                            f"Geodetska mreža in 24h GNSS analiza zaključeni v {conv.get('elapsed_s', 0):.1f} s "
+                            f"(maks. mp = {conv.get('optimized_max_mp_mm', 0):.1f} mm, pokritost {conv.get('optimized_coverage_pct', 0):.0f} %)!"
                             if lang == "sl"
-                            else f"Geodetic network optimized in {conv.get('elapsed_s', 0):.1f} s "
-                            f"(max mp: {conv.get('initial_max_mp_mm', 0):.1f} → {conv.get('optimized_max_mp_mm', 0):.1f} mm)!"
+                            else f"Geodetic network & 24h GNSS analysis complete in {conv.get('elapsed_s', 0):.1f} s "
+                            f"(max mp = {conv.get('optimized_max_mp_mm', 0):.1f} mm, coverage {conv.get('optimized_coverage_pct', 0):.0f}%)!"
                         ),
                         state="complete",
                         expanded=False,
@@ -10928,7 +10947,7 @@ def _render_gnss_object_network_designer(
     edges_list: list[dict[str, Any]] = net_res_cur["network_edges"]
     obj_sl_list: list[dict[str, Any]] = net_res_cur.get("object_sightlines") or []
     fp_res: dict[str, Any] = net_res_cur["object_footprint"]
-    vis_scale = int(qs.get("ellipse_visual_scale", 1000))
+    target_epsg_cur = str((net_res_cur.get("_grid_cache") or {}).get("target_epsg") or fp_res.get("target_epsg") or EPSG_D96TM)
 
     st.divider()
     st.markdown(
@@ -10968,6 +10987,36 @@ def _render_gnss_object_network_designer(
         delta_color="off",
     )
 
+    # Map visualization controls: Ellipse Scale + SVF Obstacle Mask toggle & opacity
+    has_svf_ov = bool(net_res_cur.get("open_sky_overlay_uri") and net_res_cur.get("open_sky_bounds_4326"))
+    mc1, mc2, mc3 = st.columns([1.4, 1.0, 1.2], vertical_alignment="bottom")
+    with mc1:
+        ell_scale = st.slider(
+            "Merilo elips pogreškov [×]" if lang == "sl" else "Error ellipse scale [×]",
+            min_value=100,
+            max_value=1000,
+            value=int(max(100, min(1000, int(qs.get("ellipse_visual_scale", 250))))),
+            step=50,
+            key="ws5_objnet_ell_scale",
+        )
+    with mc2:
+        show_svf_mask = st.checkbox(
+            "Prikaži masko ovir (SVF)" if lang == "sl" else "Show obstacle mask (SVF)",
+            value=has_svf_ov,
+            disabled=not has_svf_ov,
+            key="ws5_objnet_show_svf",
+        )
+    with mc3:
+        svf_opacity_pct = st.slider(
+            "Prosojnost maske ovir [%]" if lang == "sl" else "Obstacle mask opacity [%]",
+            min_value=0,
+            max_value=80,
+            value=35,
+            step=5,
+            disabled=not (has_svf_ov and show_svf_mask),
+            key="ws5_objnet_svf_op",
+        )
+
     r_lat = float(fp_res["center_lat"])
     r_lon = float(fp_res["center_lon"])
     in_si_res = bool(is_inside_slovenia(r_lat, r_lon))
@@ -10994,14 +11043,14 @@ def _render_gnss_object_network_designer(
         folium.TileLayer(**tkw).add_to(m_net)
     add_gurs_dof_basemap(m_net, lang=lang, show=in_si_res)
 
-    if net_res_cur.get("open_sky_overlay_uri") and net_res_cur.get("open_sky_bounds_4326"):
+    if has_svf_ov:
         folium.raster_layers.ImageOverlay(
             image=net_res_cur["open_sky_overlay_uri"],
             bounds=net_res_cur["open_sky_bounds_4326"],
-            opacity=0.45,
+            opacity=float(svf_opacity_pct) / 100.0,
             zindex=250,
-            show=False,
-            name="🩵 Odprto nebo SVF (±350 m)" if lang == "sl" else "🩵 Open-Sky SVF (±350 m)",
+            show=bool(show_svf_mask),
+            name="🩵 Maska ovir / Odprto nebo (SVF)" if lang == "sl" else "🩵 Obstacle Mask / Open-Sky (SVF)",
         ).add_to(m_net)
 
     fg_obj = folium.FeatureGroup(name="🏗️ Ciljni objekt" if lang == "sl" else "🏗️ Target Object", show=True)
@@ -11009,10 +11058,10 @@ def _render_gnss_object_network_designer(
         folium.Polygon(
             locations=fp_res["polygon_latlon"],
             color="#00E5FF",
-            weight=3.2,
+            weight=3.0,
             fill=True,
             fill_color="#00E5FF",
-            fill_opacity=0.22,
+            fill_opacity=0.20,
             tooltip=f"Objekt ({fp_res['area_m2']:.1f} m²)",
         ).add_to(fg_obj)
         for ci_k, (kla, klo) in enumerate(fp_res.get("corner_points_latlon") or [], start=1):
@@ -11031,14 +11080,15 @@ def _render_gnss_object_network_designer(
     fg_edges = folium.FeatureGroup(name="🔗 Vizure mreže (3D LoS)" if lang == "sl" else "🔗 Network Sightlines (3D LoS)", show=True)
     for ed in edges_list:
         is_clr = ed["los_state"] == "clear"
+        az_s = f" · Az {ed['azimuth_deg']:.1f}°" if ed.get("azimuth_deg") is not None else ""
         folium.PolyLine(
             locations=[ed["from_latlon"], ed["to_latlon"]],
             color="#16A34A" if is_clr else "#D97706",
-            weight=3.2 if is_clr else 2.6,
+            weight=3.0 if is_clr else 2.4,
             opacity=0.92,
             dash_array=None if is_clr else "7 5",
             tooltip=(
-                f"{ed['from_label']} ↔ {ed['to_label']} · {ed['dist_m']:.1f} m · "
+                f"{ed['from_label']} ↔ {ed['to_label']} · {ed['dist_m']:.1f} m{az_s} · "
                 + ("Vidno" if is_clr else "Pogojno pod krošnjami")
             ),
         ).add_to(fg_edges)
@@ -11050,44 +11100,54 @@ def _render_gnss_object_network_designer(
         folium.PolyLine(
             locations=[sl_o["from_latlon"], sl_o["to_latlon"]],
             color="#0EA5E9" if is_c else "#F59E0B",
-            weight=1.4,
-            opacity=0.65,
+            weight=1.3,
+            opacity=0.62,
             dash_array="4 4",
             tooltip=f"{sl_o['from_label']} → Oglišče {sl_o['corner_idx']}",
         ).add_to(fg_obj_sl)
     fg_obj_sl.add_to(m_net)
 
+    # Crisp, delicate rotated 95% Error Ellipses dynamically scaled by ell_scale
     fg_ell = folium.FeatureGroup(
-        name=f"⭕ Elipse pogreškov (95 %, merilo {vis_scale}×)" if lang == "sl" else f"⭕ Error Ellipses (95%, scale {vis_scale}×)",
+        name=f"⭕ Elipse pogreškov (95 %, {ell_scale}×)" if lang == "sl" else f"⭕ Error Ellipses (95%, {ell_scale}×)",
         show=True,
     )
     for s_o in sta_list:
-        if s_o.get("ellipse_95_latlon"):
-            col_e = "#F59E0B" if s_o["is_gnss_datum"] else "#EC4899"
-            folium.Polygon(
-                locations=s_o["ellipse_95_latlon"],
-                color=col_e,
-                weight=2.2,
-                fill=True,
-                fill_color=col_e,
-                fill_opacity=0.20,
-                tooltip=(
-                    f"{s_o['label']} (95 % elipsa, {vis_scale}×): "
-                    f"a={s_o['a_mm']:.1f} mm (95%: {s_o['a95_mm']:.1f} mm), "
-                    f"b={s_o['b_mm']:.1f} mm, θ={s_o['theta_deg']:.1f}°, mp={s_o['mp_mm']:.1f} mm"
-                ),
-            ).add_to(fg_ell)
+        ell_dyn = build_error_ellipse_polygon_latlon(
+            float(s_o["e_m"]),
+            float(s_o["n_m"]),
+            float(s_o["a95_mm"]),
+            float(s_o["b95_mm"]),
+            float(s_o["theta_deg"]),
+            target_epsg_cur,
+            visual_scale=float(ell_scale),
+        )
+        col_e = "#2563EB" if s_o["is_gnss_datum"] else "#DB2777"
+        folium.Polygon(
+            locations=ell_dyn,
+            color=col_e,
+            weight=1.8,
+            fill=True,
+            fill_color=col_e,
+            fill_opacity=0.10,
+            tooltip=(
+                f"{s_o['label']} (95 % elipsa, {ell_scale}×): "
+                f"a={s_o['a_mm']:.1f} mm (95%: {s_o['a95_mm']:.1f} mm), "
+                f"b={s_o['b_mm']:.1f} mm, θ={s_o['theta_deg']:.1f}°, mp={s_o['mp_mm']:.1f} mm"
+            ),
+        ).add_to(fg_ell)
     fg_ell.add_to(m_net)
 
     fg_sta = folium.FeatureGroup(name="📍 Točke mreže (G1–G2, M3–Mn)" if lang == "sl" else "📍 Network Stations", show=True)
     for s_o in sta_list:
-        bg_c = "#1D4ED8" if s_o["is_gnss_datum"] else "#0F766E"
+        bg_c = "#2563EB" if s_o["is_gnss_datum"] else "#0F766E"
         ring_c = "border:2.5px solid #FBBF24;" if s_o["is_gnss_datum"] else "border:2px solid #FFFFFF;"
+        pdop_s = f"{float(s_o['mean_pdop']):.2f}" if s_o.get("mean_pdop") is not None else "—"
         pop_h = (
             f"<div style='font-size:12px;line-height:1.45;'><b>{html.escape(s_o['label'])}</b> "
             f"({html.escape(s_o['role' if lang == 'sl' else 'role_en'])})<br>"
             f"D96/TM: E {s_o['e_d96']:.2f} m, N {s_o['n_d96']:.2f} m<br>"
-            f"SVF: <b>{s_o['svf_pct']:.1f} %</b><br>"
+            f"SVF: <b>{s_o['svf_pct']:.1f} %</b> · 24h PDOP: <b>{pdop_s}</b><br>"
             f"Elipsa (1σ): a={s_o['a_mm']:.1f} mm, b={s_o['b_mm']:.1f} mm, θ={s_o['theta_deg']:.1f}°<br>"
             f"Položajni pogrešek: <b>mp = {s_o['mp_mm']:.1f} mm</b><br>"
             f"Vidna oglišča objekta: <b>{s_o['visible_object_corners']}/{s_o['total_object_corners']}</b></div>"
@@ -11115,32 +11175,104 @@ def _render_gnss_object_network_designer(
         returned_objects=[],
         key="gnss_objnet_result_map",
     )
+    # Crisp 1-line visual legend right beneath the map
     st.caption(
-        f"⭕ Elipse pogreškov na karti prikazujejo 95 % interval zaupanja v merilu **{vis_scale}×** · "
-        f"3D model ovir: {net_res_cur.get('model_source_sl', '')}"
+        f"🔵 G1/G2 = GNSS datum · 🟢 M3..Mn = Tahimetrična točka · ━ Zelena = Prosta vizura (Vidno) · "
+        f"┅ Oranžna = Pod krošnjami · ⬡ Cijan = Zaznan objekt · ⬭ Elipsa = 95 % interval zaupanja ({ell_scale}×)"
         if lang == "sl"
-        else f"⭕ Error ellipses on map show 95% confidence at **{vis_scale}×** visual scale · "
-        f"3D obstacle model: {net_res_cur.get('model_source_sl', '')}"
+        else f"🔵 G1/G2 = GNSS datum · 🟢 M3..Mn = Tachymetry station · ━ Green = Clear sightline · "
+        f"┅ Amber = Under canopy · ⬡ Cyan = Target object · ⬭ Ellipse = 95% confidence ({ell_scale}×)"
     )
 
+    # Editable Qxx & GNSS Readiness Table (allow editing D96/TM E & N + instant Qxx re-adjustment!)
+    st.markdown(
+        f"#### 📋 {'Točke mreže (Qxx izravnava + 24h GNSS) — po potrebi popravite E/N in kliknite Ponovno izravnaj' if lang == 'sl' else 'Network Stations (Qxx Adjustment + 24h GNSS) — Edit E/N & Re-Adjust'}"
+    )
     tbl_rows = [
         {
             "Točka": s["label"],
             "Vloga": s["role"] if lang == "sl" else s["role_en"],
-            "D96/TM E [m]": s["e_d96"],
-            "D96/TM N [m]": s["n_d96"],
-            "SVF [%]": s["svf_pct"],
-            "Velika polos a [mm]": s["a_mm"],
-            "Mala polos b [mm]": s["b_mm"],
-            "Azimut θ [°]": s["theta_deg"],
-            "Položajni pogrešek mp [mm]": s["mp_mm"],
-            "Vidna oglišča objekta": f"{s['visible_object_corners']} / {s['total_object_corners']}",
+            "D96/TM E [m]": float(s["e_d96"]),
+            "D96/TM N [m]": float(s["n_d96"]),
+            "SVF [%]": float(s["svf_pct"]),
+            "24h povp. PDOP": round(float(s["mean_pdop"]), 2) if s.get("mean_pdop") is not None else None,
+            "Vidni sat.": round(float(s["mean_sats"]), 1) if s.get("mean_sats") is not None else None,
+            "Ocena GNSS": int(s["gnss_score"]) if s.get("gnss_score") is not None else None,
+            "Velika polos a [mm]": float(s["a_mm"]),
+            "Mala polos b [mm]": float(s["b_mm"]),
+            "Azimut θ [°]": float(s["theta_deg"]),
+            "Položajni pogrešek mp [mm]": float(s["mp_mm"]),
+            "Vidna oglišča": f"{s['visible_object_corners']} / {s['total_object_corners']}",
         }
         for s in sta_list
     ]
     net_df = pd.DataFrame(tbl_rows)
-    st.dataframe(net_df, hide_index=True, width="stretch")
+    read_only_cols = [c for c in net_df.columns if c not in ("D96/TM E [m]", "D96/TM N [m]")]
+    edited_df = st.data_editor(
+        net_df,
+        hide_index=True,
+        width="stretch",
+        disabled=read_only_cols,
+        key="ws5_objnet_stations_editor",
+    )
 
+    re_c1, re_c2 = st.columns([1.4, 2.6], vertical_alignment="center")
+    with re_c1:
+        if st.button(
+            "🔄 Ponovno izravnaj Qxx (po popravku koordinat)"
+            if lang == "sl"
+            else "🔄 Re-Adjust Qxx (after coordinate edit)",
+            type="secondary",
+            width="stretch",
+            key="ws5_objnet_readjust_btn",
+        ):
+            ed_payload = [
+                {
+                    "label": str(row["Točka"]),
+                    "e_d96": float(row["D96/TM E [m]"]),
+                    "n_d96": float(row["D96/TM N [m]"]),
+                }
+                for _, row in edited_df.iterrows()
+            ]
+            with st.spinner("Preračunavam 3D LoS, Qxx izravnavo in GNSS..." if lang == "sl" else "Re-computing 3D LoS, Qxx & GNSS..."):
+                re_res = re_adjust_network_from_edited_stations(net_res_cur, ed_payload, ellipse_scale=float(ell_scale))
+                re_res = compute_network_per_station_gnss(
+                    re_res,
+                    elev_mask_deg=float(st.session_state.get("ws5_cutoff", 15.0)),
+                    use_live_tle=True,
+                )
+            st.session_state["ws5_objnet_result"] = re_res
+            st.rerun()
+    with re_c2:
+        st.caption(
+            "💡 V tabeli lahko neposredno popravite `D96/TM E [m]` ali `N [m]` (npr. premik točke na pločnik) in v < 0,5 s posodobite Qxx izravnavo in elipse."
+            if lang == "sl"
+            else "💡 Edit `D96/TM E [m]` or `N [m]` directly in the table (e.g. shift station onto a sidewalk) to re-run Qxx & ellipses in < 0.5 s."
+        )
+
+    # Collapsible Network Sightlines Table (poligonske stranice)
+    with st.expander(
+        f"📐 {'Seznam vizur v mreži (poligonske stranice)' if lang == 'sl' else 'Network Sightlines (Traverse Legs)'} ({len(edges_list)})",
+        expanded=False,
+    ):
+        if edges_list:
+            ed_rows = [
+                {
+                    "Od": e["from_label"],
+                    "Do": e["to_label"],
+                    "Dolžina [m]": float(e["dist_m"]),
+                    "Azimut [°]": float(e.get("azimuth_deg", 0.0)),
+                    "Optična vidnost": (
+                        ("🟢 Vidno" if e["los_state"] == "clear" else "🟡 Pod krošnjami")
+                        if lang == "sl"
+                        else ("🟢 Clear" if e["los_state"] == "clear" else "🟡 Under canopy")
+                    ),
+                }
+                for e in edges_list
+            ]
+            st.dataframe(pd.DataFrame(ed_rows), hide_index=True, width="stretch")
+
+    # Action Buttons: Load into Standard Multi-Point + CSV / JSON Export + AI Assistant
     ac1, ac2, ac3, ac4 = st.columns([1.45, 0.9, 0.9, 1.25])
     with ac1:
         if st.button(
@@ -11233,6 +11365,84 @@ def _render_gnss_object_network_designer(
             st.session_state["_ws_pending_switch"] = WS_AI
             st.rerun()
 
+    # --- Direct Integrated 4-Tab Per-Station GNSS Analysis (Obstacle Mask, Animated Skyplot, 24h DOP & Downloads) ---
+    per_pt_net: dict[str, Any] = net_res_cur.get("per_point_results") or {}
+    if per_pt_net:
+        st.divider()
+        st.markdown(
+            "#### 🛰️ Podrobna GNSS analiza za točke optimizirane mreže (maska ovir, Skyplot, 24h DOP)"
+            if lang == "sl"
+            else "#### 🛰️ Detailed GNSS Analysis for Optimized Network Stations (Obstacle Mask, Skyplot, 24h DOP)"
+        )
+        net_ids = [str(s["label"]) for s in sta_list if str(s["label"]) in per_pt_net]
+        net_scores = {str(s["label"]): int(s.get("gnss_score") or 0) for s in sta_list}
+        sel_net_id = st.radio(
+            "Izberite točko mreže (v oklepaju: ocena GNSS stojišča 0–100)"
+            if lang == "sl"
+            else "Select network station (in parentheses: GNSS site score 0–100)",
+            options=net_ids,
+            format_func=lambda sid: f"{sid} ({net_scores.get(sid, 0)}/100)",
+            horizontal=True,
+            key="ws5_objnet_selected_station",
+        )
+        sel_net_res = per_pt_net.get(sel_net_id)
+
+        on_t_map, on_t_sky, on_t_dop, on_t_ephem = st.tabs(
+            [
+                "🛰️ Satelitska karta ovir in satelitov (posamezna točka)"
+                if lang == "sl"
+                else "🛰️ Satellite Obstacle & Visibility Map (Station)",
+                "🧭 Animirani Skyplot in 360° maska ovir"
+                if lang == "sl"
+                else "🧭 Animated Skyplot & 360° Obstacle Mask",
+                "📈 24-urni DOP grafi, optimalna okna in izvoz"
+                if lang == "sl"
+                else "📈 24h DOP Charts, Optimal Windows & Export",
+                t("gnss_tab_ephem"),
+            ]
+        )
+
+        with on_t_map:
+            if isinstance(sel_net_res, dict):
+                try:
+                    _render_gnss_strategy_card(sel_net_res, lang=lang)
+                    _render_gnss_open_sky_map_fragment(
+                        gnss_res=sel_net_res,
+                        lang=lang,
+                        key_prefix=f"objnet_{sel_net_id}",
+                    )
+                except Exception as exc:
+                    st.error(f"Napaka pri prikazu karte za {sel_net_id}: {exc}")
+
+        with on_t_sky:
+            if isinstance(sel_net_res, dict):
+                try:
+                    _render_gnss_skyplot_fragment(
+                        gnss_res=sel_net_res,
+                        lang=lang,
+                        key_prefix=f"objnet_{sel_net_id}",
+                    )
+                except Exception as exc:
+                    st.error(f"Napaka pri prikazu Skyplota za {sel_net_id}: {exc}")
+
+        with on_t_dop:
+            if isinstance(sel_net_res, dict):
+                try:
+                    _render_gnss_dop_tab(
+                        sel_net_res,
+                        kp_info=net_res_cur.get("kp_info"),
+                        lang=lang,
+                        key_prefix=f"objnet_{sel_net_id}",
+                    )
+                except Exception as exc:
+                    st.error(f"Napaka pri prikazu DOP grafov za {sel_net_id}: {exc}")
+
+        with on_t_ephem:
+            try:
+                _render_gnss_ephemerides_tab_fragment(default_date=_date_on.today(), lang=lang)
+            except Exception as exc:
+                st.error(f"Napaka pri prikazu GNSS produktov: {exc}")
+
 
 def _render_ws_gnss_multipoint_mode(
     g_lat_cur: float,
@@ -11251,6 +11461,35 @@ def _render_ws_gnss_multipoint_mode(
     if "ws5_mp_points" not in st.session_state or not isinstance(st.session_state["ws5_mp_points"], list):
         st.session_state["ws5_mp_points"] = []
     pts: list[dict[str, Any]] = st.session_state["ws5_mp_points"]
+
+    # 3-option interaction switcher FIRST so manual multi-point toolbar is cleanly hidden in obj_net mode!
+    mp_interact_lbls = {
+        "click": "📍 Dodajaj točke s klikom" if lang == "sl" else "📍 Add points by clicking",
+        "draw": "📐 Nariši območje izmere (poligon)" if lang == "sl" else "📐 Draw survey area (polygon)",
+        "obj_net": "🏗️ Avtomatska mreža okoli objekta (Qxx)" if lang == "sl" else "🏗️ Automatic Object Network (Qxx)",
+    }
+    if "mp_interact_mode" not in st.session_state or st.session_state["mp_interact_mode"] not in ("click", "draw", "obj_net"):
+        st.session_state["mp_interact_mode"] = str(st.session_state.get("_mp_interact_mode_persisted") or "click")
+        if st.session_state["mp_interact_mode"] not in ("click", "draw", "obj_net"):
+            st.session_state["mp_interact_mode"] = "click"
+
+    def _on_mp_interact_change() -> None:
+        st.session_state["_mp_interact_mode_persisted"] = st.session_state.get("mp_interact_mode", "click")
+
+    mp_interact_mode = st.radio(
+        "Način dela na zemljevidu" if lang == "sl" else "Map interaction mode",
+        options=["click", "draw", "obj_net"],
+        format_func=lambda k: mp_interact_lbls[k],
+        horizontal=True,
+        label_visibility="collapsed",
+        key="mp_interact_mode",
+        on_change=_on_mp_interact_change,
+    )
+    st.session_state["_mp_interact_mode_persisted"] = mp_interact_mode
+
+    if mp_interact_mode == "obj_net":
+        _render_gnss_object_network_designer(g_lat_cur, g_lon_cur, lang=lang)
+        return
 
     st.caption(
         "Definirajte več kandidatk za GNSS/tahimetrična stojišča (s klikom na zemljevid, risanjem poligona ali vnosom koordinat) "
@@ -11301,8 +11540,6 @@ def _render_ws_gnss_multipoint_mode(
             st.session_state.pop("ws5_mp_drawn_poly", None)
             st.session_state.pop("mp_drawn_polygon", None)
             st.session_state.pop("_mp_last_draw_sig", None)
-            # NOTE: Intentionally DO NOT clear `_mp_consumed_clicks` so st_folium's cached `last_clicked`
-            # from before clearing NEVER gets re-added as a phantom T1 point!
             st.rerun()
     with b_col4:
         mp_crs_mode = st.selectbox(
@@ -11312,35 +11549,6 @@ def _render_ws_gnss_multipoint_mode(
             label_visibility="collapsed",
             key="ws5_mp_crs_mode",
         )
-
-    # 3-option interaction switcher (bound to stable mp_interact_mode so closing a drawn polygon NEVER resets to click!)
-    mp_interact_lbls = {
-        "click": "📍 Dodajaj točke s klikom" if lang == "sl" else "📍 Add points by clicking",
-        "draw": "📐 Nariši območje izmere (poligon)" if lang == "sl" else "📐 Draw survey area (polygon)",
-        "obj_net": "🏗️ Avtomatska mreža okoli objekta (Qxx)" if lang == "sl" else "🏗️ Automatic Object Network (Qxx)",
-    }
-    if "mp_interact_mode" not in st.session_state or st.session_state["mp_interact_mode"] not in ("click", "draw", "obj_net"):
-        st.session_state["mp_interact_mode"] = str(st.session_state.get("_mp_interact_mode_persisted") or "click")
-        if st.session_state["mp_interact_mode"] not in ("click", "draw", "obj_net"):
-            st.session_state["mp_interact_mode"] = "click"
-
-    def _on_mp_interact_change() -> None:
-        st.session_state["_mp_interact_mode_persisted"] = st.session_state.get("mp_interact_mode", "click")
-
-    mp_interact_mode = st.radio(
-        "Način dela na zemljevidu" if lang == "sl" else "Map interaction mode",
-        options=["click", "draw", "obj_net"],
-        format_func=lambda k: mp_interact_lbls[k],
-        horizontal=True,
-        label_visibility="collapsed",
-        key="mp_interact_mode",
-        on_change=_on_mp_interact_change,
-    )
-    st.session_state["_mp_interact_mode_persisted"] = mp_interact_mode
-
-    if mp_interact_mode == "obj_net":
-        _render_gnss_object_network_designer(g_lat_cur, g_lon_cur, lang=lang)
-        return
 
     # Stable viewport: initialize ONCE from the active GNSS location, NEVER jump or zoom out on clicks,
     # mode switches ("Dodajaj točke" <-> "Nariši območje"), or "Počisti točke"!

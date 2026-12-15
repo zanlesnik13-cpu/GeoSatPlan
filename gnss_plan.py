@@ -6171,6 +6171,17 @@ def plan_gnss_tachymetry_tiein(
     if not stations or svf_grid is None or svf_grid.size == 0 or x_coords.size < 2 or y_coords.size < 2:
         return empty_out
 
+    if svf_grid.shape != obs_cls_grid.shape:
+        from PIL import Image as _PilImg
+
+        svf_grid = np.asarray(
+            _PilImg.fromarray(svf_grid.astype(np.float32), mode="F").resize(
+                (obs_cls_grid.shape[1], obs_cls_grid.shape[0]),
+                resample=_PilImg.Resampling.BILINEAR,
+            ),
+            dtype=np.float32,
+        )
+
     ny, nx = svf_grid.shape
     dx_g = abs(float(x_coords[1] - x_coords[0])) if x_coords.size > 1 else 5.0
     stride = max(1, int(round(12.0 / max(1.0, dx_g))))

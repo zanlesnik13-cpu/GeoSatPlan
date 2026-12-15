@@ -26,6 +26,25 @@ Kronološki pregled razvoja geodetske spletne platforme **GeoSat Plan**, urejen 
 
 ---
 
+## [2026-12-15] — Preglednejše elipse pogreškov s prilagodljivim merilom in SVF masko ovir, močnejša geometrija mreže, takojšnja ponovna izravnava $Q_{xx}$ in polna 4-zavihkova GNSS analiza
+
+### Dodano (`Added`)
+- **Prilagodljivo merilo elips pogreškov in preklopna maska ovir SVF (`app.py`, `geodetic_network.py`):** neposredno nad rezultatsko karto mreže so dodani drsnik **`Merilo elips pogreškov [×]`** (`100–1000×`, samodejni privzeti prikaz ~`250×` brez prekrivanja celotne soseske), stikalo **`Prikaži masko ovir (SVF)`**, drsnik **`Prosojnost maske ovir [%]`** ter pregledna enovrstična legenda simbolov pod karto.
+- **Urejanje koordinat s takojšnjo ponovno izravnavo $Q_{xx}$ in seznam vizur (`re_adjust_network_from_edited_stations` v `geodetic_network.py`, `app.py`):** tabela točk mreže zdaj omogoča neposreden popravek koordinat `D96/TM E [m]` in `N [m]` (`st.data_editor`) ter takojšen preračun 3D LoS, $Q_{xx}$ elips in GNSS v `< 0,5 s` (**`🔄 Ponovno izravnaj Qxx`**), dodan pa je tudi razširljivi **`📐 Seznam vizur v mreži (poligonske stranice)`** z dolžino, geodetskim azimutom in optično vidnostjo.
+- **Neposredna 4-zavihkova GNSS analiza za vse točke optimizirane mreže (`compute_network_per_station_gnss` v `geodetic_network.py`, `app.py`):** ob optimizaciji mreže se na že zgrajeni 3D mreži ovir samodejno preračunajo `24h povp. PDOP`, `Vidni sat.` in `Ocena GNSS [0–100]` za vsako točko (`G1, G2, M3..Mn`), spodaj pa so takoj na voljo vsi 4 zavihki (karta ovir in satelitov, animirani Skyplot s 360° masko ovir, 24-urni DOP grafi ter prenos uradnih GNSS produktov).
+
+### Izboljšano (`Changed / Improved`)
+- **Kompaktnejša in močnejša geometrija optimizirane mreže (`optimize_network_around_object` v `geodetic_network.py`):** optimizator prednostno izbira stojišča v obroču `12–75 m` okoli objekta z minimalnim razmakom `≥ 18 m`, `3×` močneje nagrajuje proste vizure (`Vidno`) pred krošnjami, spodbuja višjo nadštevilnost (`f ≥ 6`, diagonalne povezave) in uporablja sklenjeno analitično formulo azimuta elipse $\theta = \frac{1}{2}\operatorname{atan2}(2q_{EN}, q_{NN}-q_{EE})$.
+- **Čistejši vmesnik načina `Avtomatska mreža okoli objekta (Qxx)` (`app.py`):** ročna orodna vrstica (*Naloži primer 4 točk*, *Dodaj točko*, *Počisti točke*) je v tem načinu skrita, predogled zaznanega tlorisa na ortofotu pa je prikazan v kompaktni `220 px` kartici ob povzetku površine in oglišč.
+
+### Popravljeno (`Fixed`)
+- Odpravljen klic `compute_open_sky_suitability_grid` v `geodetic_network.py` z ustreznimi poimenovanimi parametri, tako da je podlaga **Maska ovir / Odprto nebo (SVF)** zanesljivo na voljo tudi na rezultatski karti optimizirane mreže.
+
+### Prizadeti moduli (`Modules`)
+- `geodetic_network.py`, `app.py`, `README.md`, `CHANGELOG.md`
+
+---
+
 ## [2026-12-15] — Avtomatska zasnova geodetske mreže okoli objekta (OSM / GURS DOF 0,25 m GrabCut) in 2D izravnava po metodi najmanjših kvadratov ($Q_{xx}$)
 
 ### Dodano (`Added`)
