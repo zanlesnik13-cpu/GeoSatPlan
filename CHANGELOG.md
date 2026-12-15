@@ -26,6 +26,26 @@ Kronološki pregled razvoja geodetske spletne platforme **GeoSat Plan**, urejen 
 
 ---
 
+## [2026-12-15] — Avtomatska zasnova geodetske mreže okoli objekta (OSM / GURS DOF 0,25 m GrabCut) in 2D izravnava po metodi najmanjših kvadratov ($Q_{xx}$)
+
+### Dodano (`Added`)
+- **Nov modul [`geodetic_network.py`](geodetic_network.py) za avtomatsko zasnovo in $Q_{xx}$ optimizacijo geodetskih mrež okoli objekta:**
+  - **Hibridna zaznava tlorisa objekta (`detect_object_footprint`):** 1-klik zaznava ciljnega objekta na ortofotu: najprej preveri točen vektorski tloris **OSM**, pri novih ali neevidentiranih objektih (novogradnje, mostovi, trgi) pa samodejno prenese izrez `512 × 512` iz **GURS DOF 0,25 m WMS** (v Sloveniji) oz. **Esri World Imagery** (globalno) ter tloris segmentira s pomočjo `cv2.grabCut` + LAB barvnega semena in poenostavitve `cv2.approxPolyDP` (podprto je tudi ročno risanje poligona).
+  - **Bazen primernih stojišč (`build_candidate_pool`):** samodejno izloči območje objekta z varnostnim odmikom (`3–20 m`), druge stavbe, vodne površine in strma pobočja (`> 28°`) ter predizračuna lokalni GNSS `SVF [%]` in 3-stopenjsko 3D tahimetrično vidnost (`clear` / `under_canopy` / `blocked`) do vseh oglišč objekta in med kandidatkimi točkami.
+  - **2D Gauss-Markovova izravnava hibridne GNSS + tahimetrične mreže (`adjust_geodetic_network_qxx`):** sestavi matriko načrta $A$ in uteži $P$ za tahimetrične dolžine ($\sigma_d = \sigma_{d0} + \text{ppm} \cdot d$), obojestranske horizontalne smeri ($\sigma_\alpha = 1'' / 3'' / 5''$, orientacijske neznanke $z_i$) ter utežene GNSS datum opazovanja na odprtih stojiščih (`G1`, `G2`), izračuna kofaktorsko matriko $Q_{xx} = (A^T P A)^{-1}$, elipse pogreškov ($a, b, \theta$ za $1\sigma$ in $95\%$), položajni pogrešek $m_p = \sqrt{q_{EE} + q_{NN}}$ [mm] ter prostostne stopnje $f = n - u$.
+  - **Optimizator geometrije mreže (`optimize_network_around_object`):** dvostopenjska optimizacija (požrešna začetna postavitev + iterativna izmenjava točk / simulirano ohlajanje), ki zagotavlja sklenjeno mrežo, maksimizira pokritost oglišč objekta z $\ge 2$ vizurama (ugoden kot preseka `30°–150°`) in minimizira $\max(m_p)$ in $\overline{m_p}$.
+- **Nov način **`🏗️ Avtomatska mreža okoli objekta (Qxx)`** v Delovnem prostoru 4 (`GNSS planiranje` → `Več točk`, `app.py`):**
+  - Interaktivni 2-koračni vmesnik z aktivno podlago **Ortofoto GURS (0,25 m)**, prikazom zaznanega tlorisa v svetlo modri barvi + verifikacijske sličice, nastavitvijo števila točk (`4–10`), radija iskanja (`50–250 m`), minimalnega odmika (`3–20 m`) in natančnosti tahimetra (`1" / 3" / 5"`).
+  - Rezultatski zemljevid s pravimi rotiranimi **95 % elipsami pogreškov** v preglednem merilu (`250×–1500×`), vizurami mreže in opcijskim slojem vizur na oglišča objekta, pregledna tabela izravnave, 1-klik prenos točk (`G1, G2, M3..Mn`) v standardno večtočkovno GNSS analizo, izvoz `.csv`/`.json` ter neposredna geodetska ocena v AI Pomočniku.
+
+### Izboljšano (`Changed / Improved`)
+- Dodan lahek paket `opencv-python-headless>=4.9.0` v `requirements.txt` (brez težkih odvisnosti PyTorch/TensorFlow, popolnoma varno za Streamlit Cloud 1 GB RAM) ter dopolnjena dokumentacija v `README.md`.
+
+### Prizadeti moduli (`Modules`)
+- `geodetic_network.py`, `app.py`, `requirements.txt`, `README.md`, `CHANGELOG.md`
+
+---
+
 ## [2026-12-14] — 4-konstelacijske MGEX SP3 orbite za BeiDou, filtriranje RINEX validacije po kotu odseka, zaznava izklopljenih satelitov (`E14/E18`) in sinhronizacija lokacije RINEX z zavihki 1–3
 
 ### Dodano (`Added`)
