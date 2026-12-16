@@ -13000,6 +13000,7 @@ def _run_sky_photo_segmentation_cached(
     hfov_deg: float = 68.0,
     vfov_deg: float = 52.0,
     dual_fisheye_half: str = "auto",
+    fisheye_fov_deg: float | None = None,
 ) -> dict[str, Any]:
     """Cached automatic sky/obstacle segmentation for 360° & field phone photos."""
     _sp_mod = _load_sky_photo_module()
@@ -13014,6 +13015,7 @@ def _run_sky_photo_segmentation_cached(
         vfov_deg=float(vfov_deg),
         mirror_east_west=bool(mirror_east_west),
         dual_fisheye_half=str(dual_fisheye_half or "auto"),
+        fisheye_fov_deg=fisheye_fov_deg,
         out_size=640,
         exif=meta,
     )
@@ -13037,7 +13039,7 @@ def _load_sky_photo_module() -> Any:
     if not needs_reload:
         try:
             sig_params = inspect.signature(_sp_mod.segment_sky_and_obstacles).parameters
-            if "dual_fisheye_half" not in sig_params:
+            if "dual_fisheye_half" not in sig_params or "fisheye_fov_deg" not in sig_params:
                 needs_reload = True
         except Exception:
             needs_reload = True
@@ -24743,22 +24745,54 @@ def main() -> None:
                         "left": "Leva polovica" if lang == "sl" else "Left half",
                         "right": "Desna polovica" if lang == "sl" else "Right half",
                     }
-                    if _show_df_half_sel:
-                        _df_half_sel = st.radio(
-                            "Stran leče proti nebu (360° Dual-Fisheye)" if lang == "sl" else "Sky-facing lens side (360° Dual-Fisheye)",
-                            options=["auto", "left", "right"],
-                            format_func=lambda k: _df_half_labels[k],
-                            index=0,
-                            horizontal=True,
-                            key="ws5_sky_photo_df_half",
-                        )
-                    else:
-                        _df_half_sel = "auto"
-
                     _show_mirror_cb = (
                         _sp_mode_sel in ("fisheye_upward", "dual_fisheye_360")
                         or (_sp_mode_sel == "auto" and (_is_square_fisheye or _is_2to1_s))
                     )
+                    if _show_df_half_sel:
+                        _df_c1, _df_c2 = st.columns([1.2, 1.0], vertical_alignment="center")
+                        with _df_c1:
+                            _df_half_sel = st.radio(
+                                "Stran leče proti nebu (360° Dual-Fisheye)" if lang == "sl" else "Sky-facing lens side (360° Dual-Fisheye)",
+                                options=["auto", "left", "right"],
+                                format_func=lambda k: _df_half_labels[k],
+                                index=0,
+                                horizontal=True,
+                                key="ws5_sky_photo_df_half",
+                            )
+                        with _df_c2:
+                            _fe_fov_sel: float | None = float(
+                                st.slider(
+                                    "Vidni kot 360° leče [°]" if lang == "sl" else "360° lens FOV [°]",
+                                    min_value=170,
+                                    max_value=210,
+                                    value=190,
+                                    step=5,
+                                    key="ws5_sky_photo_fe_fov_df",
+                                    help=(
+                                        "Večina 360° kamer (Ricoh Theta, Insta360, Gear 360) zajame 190°–200° na lečo; "
+                                        "povečajte vrednost, da odrežete pas pod horizontom (0°)."
+                                        if lang == "sl"
+                                        else "Most 360° cameras (Ricoh Theta, Insta360, Gear 360) capture 190°–200° per lens; "
+                                        "increase to crop the below-horizon rim cleanly."
+                                    ),
+                                )
+                            )
+                    elif _show_mirror_cb:
+                        _df_half_sel = "auto"
+                        _fe_fov_sel = float(
+                            st.slider(
+                                "Vidni kot 360° leče [°]" if lang == "sl" else "360° lens FOV [°]",
+                                min_value=170,
+                                max_value=210,
+                                value=180,
+                                step=5,
+                                key="ws5_sky_photo_fe_fov_single",
+                            )
+                        )
+                    else:
+                        _df_half_sel = "auto"
+                        _fe_fov_sel = None
 
                     if _show_mirror_cb:
                         _pt1, _pt2, _pt3 = st.columns([1.1, 1.1, 0.9], vertical_alignment="center")
@@ -24809,6 +24843,7 @@ def main() -> None:
                             hfov_deg=float(_eff_hf_s),
                             vfov_deg=float(_eff_vf_s),
                             dual_fisheye_half=str(_df_half_sel),
+                            fisheye_fov_deg=_fe_fov_sel,
                         )
                         _det_m = str(_photo_sky_res_run.get("photo_mode") or "auto")
                         _det_lbl = _pm_labels.get(_det_m, _det_m)

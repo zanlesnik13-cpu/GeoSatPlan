@@ -4111,7 +4111,7 @@ def run_gnss_mission_plan(
             is_above_cutoff = el_v >= float(cutoff_deg)
             is_visible_real = el_v >= mask_el
             if (
-                is_visible_real
+                is_above_cutoff
                 and _polar_sky_mask_2d is not None
                 and _polar_sky_mask_2d.ndim == 2
                 and _polar_sky_mask_2d.shape[0] >= 32
@@ -4126,7 +4126,11 @@ def run_gnss_mission_plan(
                     px_sat = int(round(half_pm + r_sat * math.sin(az_rad_sat)))
                     py_sat = int(round(half_pm - r_sat * math.cos(az_rad_sat)))
                     if 0 <= px_sat < n_pm and 0 <= py_sat < n_pm:
-                        if not bool(_polar_sky_mask_2d[py_sat, px_sat]):
+                        _pm_open = bool(_polar_sky_mask_2d[py_sat, px_sat])
+                        if is_photo_only or str(photo_fusion_strategy).strip().lower() == "photo_priority":
+                            # Exact 2D polar mask: hanging traffic lights/poles block ONLY their covered elevations!
+                            is_visible_real = _pm_open
+                        elif is_visible_real and not _pm_open:
                             is_visible_real = False
 
             if is_above_cutoff:

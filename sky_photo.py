@@ -474,6 +474,7 @@ def reproject_to_polar_skyplot(
     north_offset_deg: float = 0.0,
     out_size: int = 640,
     mirror_east_west: bool = True,
+    fisheye_fov_deg: float = 180.0,
     heading_deg: float = 0.0,
     hfov_deg: float = 68.0,
     vfov_deg: float = 52.0,
@@ -510,14 +511,18 @@ def reproject_to_polar_skyplot(
         src_y = ((90.0 - el_deg) / 180.0) * float(h_src - 1)
     elif photo_mode == "fisheye_upward":
         cx_l, cy_l, r_lens = _detect_fisheye_circle(img_rgb)
+        fov_clamped = float(np.clip(_safe_finite_float(fisheye_fov_deg, 180.0), 150.0, 220.0))
+        r_horizon = float(r_lens) * min(1.0, 180.0 / fov_clamped)
         proj_meta["fisheye_center"] = [round(cx_l, 1), round(cy_l, 1)]
         proj_meta["fisheye_radius_px"] = round(r_lens, 1)
+        proj_meta["fisheye_fov_deg"] = round(fov_clamped, 1)
+        proj_meta["fisheye_horizon_radius_px"] = round(r_horizon, 1)
         if mirror_east_west:
             src_az = (-az_deg + float(north_offset_deg)) % 360.0
         else:
             src_az = (az_deg + float(north_offset_deg)) % 360.0
         az_rad = np.radians(src_az)
-        r_src = (1.0 - el_deg / 90.0) * float(r_lens)
+        r_src = (1.0 - el_deg / 90.0) * r_horizon
         src_x = float(cx_l) + r_src * np.sin(az_rad)
         src_y = float(cy_l) - r_src * np.cos(az_rad)
     else:
@@ -718,18 +723,32 @@ def _enforce_radial_horizon_occlusion(
         if not np.any(ray):
             horizon_deg[a] = 90.0
             continue
-        # Walk from zenith (89) down to horizon (0) looking for first solid obstacle (>= 3 consecutive non-sky deg)
+        # Walk from zenith (89) down to horizon (0) looking for ground-connected solid obstacle
+        # Preserve open sky visible underneath thin hanging obstacles (traffic lights / poles <= 12° thick
+        # with >= 8° open sky clearly visible below them!)
         hit_el = 0.0
-        obs_run = 0
-        for e_i in range(len(ray) - 1, -1, -1):
+        e_i = len(ray) - 1
+        while e_i >= 0:
             if not ray[e_i]:
-                obs_run += 1
-                if obs_run >= 3:
-                    # Top of this solid obstacle is at e_i + obs_run
-                    hit_el = float(min(90, e_i + obs_run))
+                top_e = e_i
+                while e_i >= 0 and not ray[e_i]:
+                    e_i -= 1
+                bot_e = e_i + 1
+                thick = top_e - bot_e + 1
+                if thick >= 3:
+                    # Check if there is a wide contiguous open-sky band (>= 8°) below this obstacle
+                    sky_below = 0
+                    k_b = bot_e - 1
+                    while k_b >= 0 and ray[k_b]:
+                        sky_below += 1
+                        k_b -= 1
+                    if thick <= 12 and sky_below >= 8:
+                        # Hanging obstacle (traffic light / arm / branch): keep open sky underneath!
+                        continue
+                    hit_el = float(min(90, top_e + 1))
                     break
             else:
-                obs_run = 0
+                e_i -= 1
         if hit_el > 0.0:
             # Everything below the solid roofline/obstacle (el < hit_el) is occluded
             sky_az_el[a, : int(round(hit_el))] = False
@@ -737,9 +756,9 @@ def _enforce_radial_horizon_occlusion(
         else:
             # No >=3° barrier: check tiny 1-2° obstacle right at horizon rim
             found_el = 0.0
-            for e_i in range(len(ray) - 1):
-                if ray[e_i] and ray[e_i + 1]:
-                    found_el = float(e_i)
+            for e_j in range(len(ray) - 1):
+                if ray[e_j] and ray[e_j + 1]:
+                    found_el = float(e_j)
                     break
             horizon_deg[a] = found_el
 
@@ -747,12 +766,13 @@ def _enforce_radial_horizon_occlusion(
     pad_h = np.concatenate([horizon_deg[-1:], horizon_deg, horizon_deg[:1]])
     horizon_smooth = np.round(np.median(np.lib.stride_tricks.sliding_window_view(pad_h, 3), axis=1), 1)
 
-    # Project occlusion back onto 2D polar_sky_mask so verification overlay also shades white walls red!
+    # Project occlusion back onto 2D polar_sky_mask so verification overlay also shades white walls red,
+    # while keeping hanging obstacles (polar_sky_mask == False above horizon_smooth) marked as obstructed!
     yy, xx = np.mgrid[0:n, 0:n].astype(np.float32)
     dx = xx - half
     dy = yy - half
     r_px = np.hypot(dx, dy)
-    az_px = (np.rint(np.degrees(np.arctan2(dx, -dy))) .astype(np.int32) + 360) % 360
+    az_px = (np.rint(np.degrees(np.arctan2(dx, -dy))).astype(np.int32) + 360) % 360
     el_px = np.clip(90.0 * (1.0 - r_px / max(float(r_max), 1.0)), 0.0, 90.0)
     cleaned_polar_sky = polar_sky_mask & (el_px >= horizon_smooth[az_px])
 
@@ -763,6 +783,36 @@ def _enforce_radial_horizon_occlusion(
     return cleaned_polar_sky, svf_pct, horizon_smooth
 
 
+def _fill_small_interior_sky_holes(sky_mask: np.ndarray, valid_mask: np.ndarray, max_frac: float = 0.0015) -> np.ndarray:
+    """Fill tiny isolated interior obstacle specks (< 0.15% of disc area) completely surrounded by sky."""
+    disc_area = int(np.count_nonzero(valid_mask))
+    if disc_area < 64:
+        return sky_mask
+    max_px = max(8, int(round(float(max_frac) * disc_area)))
+    obs_in = valid_mask & (~sky_mask)
+    if not np.any(obs_in):
+        return sky_mask
+    try:
+        import cv2
+
+        n_lbl, labels, stats_cc, _ = cv2.connectedComponentsWithStats(obs_in.astype(np.uint8), connectivity=8)
+        if n_lbl <= 1:
+            return sky_mask
+        # Pixels touching the outer boundary of valid_mask cannot be interior sky speckles
+        rim_touch = _binary_dilate3(~valid_mask) & obs_in
+        rim_labels = set(np.unique(labels[rim_touch]).tolist()) if np.any(rim_touch) else set()
+        out = sky_mask.copy()
+        for lbl_i in range(1, n_lbl):
+            if lbl_i in rim_labels:
+                continue
+            area_px = int(stats_cc[lbl_i, cv2.CC_STAT_AREA])
+            if area_px <= max_px:
+                out[labels == lbl_i] = True
+        return out
+    except Exception:
+        return sky_mask
+
+
 def _segment_core_4cue(
     rgb_u8: np.ndarray,
     valid_mask: np.ndarray,
@@ -770,9 +820,18 @@ def _segment_core_4cue(
     horizon_rim_mask: np.ndarray,
     *,
     sensitivity: float = 0.0,
+    radial_vignette_comp: bool = False,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Core 4-cue all-weather sky segmentation returning ``(sky_mask, sky_score)``."""
     L, a, b = _rgb_to_lab(rgb_u8)
+    if radial_vignette_comp:
+        h_v, w_v = L.shape
+        cy_v, cx_v = (h_v - 1) * 0.5, (w_v - 1) * 0.5
+        rm_v = max(1.0, (min(h_v, w_v) - 2) * 0.5)
+        yy_v, xx_v = np.mgrid[0:h_v, 0:w_v].astype(np.float32)
+        r_norm = np.clip(np.hypot(xx_v - cx_v, yy_v - cy_v) / rm_v, 0.0, 1.0)
+        # Gentle radial vignetting brightness compensation so darker outer-edge clouds stay classified as sky
+        L = np.clip(L * (1.0 + 0.18 * (r_norm ** 2)), 0.0, 100.0).astype(np.float32)
     grad, lstd = _sobel_and_local_std(L, win=7)
 
     # 1. Adaptive Sky Prototype Sampling (handles sunny blue, white overcast, gray cloudy, twilight)
@@ -833,9 +892,18 @@ def _segment_core_4cue(
     sky_score = np.where(dark_silhouette, sky_score * 0.25, sky_score)
     sky_score = np.where(valid_mask, sky_score, 0.0)
 
+    # Gentle Gaussian smoothing on probability map before thresholding for a crisp, smooth horizon contour
+    try:
+        import cv2
+
+        sky_score_sm = cv2.GaussianBlur(sky_score, (5, 5), 1.0)
+    except Exception:
+        sky_score_sm = sky_score
+    sky_score_sm = np.where(valid_mask, sky_score_sm, 0.0)
+
     sens = max(-1.0, min(1.0, _safe_finite_float(sensitivity, 0.0)))
     thr = float(np.clip(0.52 + 0.22 * sens, 0.18, 0.84))
-    raw_sky = valid_mask & (sky_score >= thr)
+    raw_sky = valid_mask & (sky_score_sm >= thr)
 
     # Cue D: Edge-barrier zenith/top reachability (rejects bright white building walls near horizon!)
     # Strong structural edges (rooflines/eaves/window bands) act as barriers during flood-fill from zenith
@@ -850,13 +918,14 @@ def _segment_core_4cue(
     connected_sky = _binary_dilate3(connected_sky) & raw_sky
 
     # Allow genuine high-confidence sky gaps visible between tree branches (NOT touching horizon rim!)
-    branch_gaps = raw_sky & (sky_score >= min(0.92, thr + 0.20)) & (~horizon_rim_mask)
+    branch_gaps = raw_sky & (sky_score_sm >= min(0.92, thr + 0.20)) & (~horizon_rim_mask)
     # Ensure branch gaps are not attached to horizon-rim white walls
     rim_attached = _connected_to_seeds(raw_sky & (~connected_sky), horizon_rim_mask & raw_sky & (~connected_sky))
     final_sky = (connected_sky | (branch_gaps & (~rim_attached))) & valid_mask
     final_sky = _morph_clean(final_sky) & valid_mask
+    final_sky = _fill_small_interior_sky_holes(final_sky, valid_mask, max_frac=0.0015) & valid_mask
 
-    return final_sky, sky_score
+    return final_sky, sky_score_sm
 
 
 def _clean_phone_sky_mask(sky_mask: np.ndarray) -> np.ndarray:
@@ -927,6 +996,7 @@ def segment_sky_and_obstacles(
     pitch_deg: float = 15.0,
     mirror_east_west: bool = True,
     dual_fisheye_half: str = "auto",
+    fisheye_fov_deg: float | None = None,
     out_size: int = 640,
     exif: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
@@ -952,6 +1022,12 @@ def segment_sky_and_obstacles(
         reproj_mode = eff_mode
         df_selected_half: str | None = None
         df_scores: dict[str, float] | None = None
+        default_fe_fov = 190.0 if eff_mode == "dual_fisheye_360" else 180.0
+        eff_fe_fov = (
+            float(np.clip(_safe_finite_float(fisheye_fov_deg, default_fe_fov), 150.0, 220.0))
+            if fisheye_fov_deg is not None
+            else default_fe_fov
+        )
         if eff_mode == "dual_fisheye_360":
             w_df = int(img_rgb.shape[1])
             mid_df = max(1, w_df // 2)
@@ -969,6 +1045,7 @@ def segment_sky_and_obstacles(
             north_offset_deg=safe_north,
             out_size=safe_out,
             mirror_east_west=bool(mirror_east_west),
+            fisheye_fov_deg=eff_fe_fov,
         )
         n = int(polar_rgb.shape[0])
         half = (n - 1) * 0.5
@@ -994,6 +1071,7 @@ def segment_sky_and_obstacles(
             zenith_seed,
             horizon_rim,
             sensitivity=safe_sens,
+            radial_vignette_comp=(eff_mode in ("dual_fisheye_360", "fisheye_upward")),
         )
         polar_sky_mask, svf_pct, horizon_deg = _enforce_radial_horizon_occlusion(polar_sky_mask, r_max=r_max)
         svf_pct = round(float(np.clip(_safe_finite_float(svf_pct, 0.0), 0.0, 100.0)), 1)
@@ -1007,6 +1085,7 @@ def segment_sky_and_obstacles(
         out_dict = {
             "photo_mode": eff_mode,
             "is_360": True,
+            "fisheye_fov_deg": round(eff_fe_fov, 1),
             "polar_rgb": polar_rgb,
             "polar_jpeg_bytes": buf_pol.getvalue(),
             "polar_sky_mask": polar_sky_mask,

@@ -26,6 +26,23 @@ Kronološki pregled razvoja geodetske spletne platforme **GeoSat Plan**, urejen 
 
 ---
 
+## [2026-12-16] — Kalibracija `>180°` vidnega kota 360° leče, kompenzacija vinjetiranja oblačnih robov in odprava pikic v nebu (`sky_photo.py`, `gnss_plan.py`, `app.py`)
+
+### Izboljšano (`Changed / Improved`)
+- **Kalibracija vidnega kota 360° ribjega oka (`fisheye_fov_deg` v `sky_photo.py`, `app.py`):**
+  - `reproject_to_polar_skyplot` in `segment_sky_and_obstacles` zdaj preslikata pravi horizont (`el = 0°`) na polmer `r_horizon = R_lens * (180° / fisheye_fov_deg)` (privzeto `190°` za `dual_fisheye_360` in `180°` za enojno `fisheye_upward`), kar natančno odreže pas pod horizontom (prsti/ohišje pri `>180°` 360° kamerah) in odpravi precenjevanje elevacije stavb.
+  - Dodan kompakten drsnik **`Vidni kot 360° leče [°]`** (`170°–210°`, korak `5°`) v Delovnem prostoru 4 ob naloženi fotografiji ribjega oka.
+- **Kompenzacija radialnega vinjetiranja in glajenje maske neba (`sky_photo.py`):**
+  - Pred segmentacijo se na svetlosti `L*` uporabi nežna radialna kompenzacija `1 + 0,18 · (r/R)²`, zato temnejši oblačni robovi blizu horizonta niso več lažno izrezani kot ovire.
+  - Verjetnostna mapa se pred pragovanjem rahlo zgladi (`GaussianBlur 5×5`), drobne osamljene pikice sredi neba (`< 0,15 %` površine diska) pa se samodejno zapolnijo (`_fill_small_interior_sky_holes`).
+- **2D maska `polar_sky_mask` za viseče ovire (`sky_photo.py`, `gnss_plan.py`):**
+  - Viseče ovire (semaforji, drogovi debeline `≤ 12°` z odprtim nebom `≥ 8°` spodaj) v `polar_sky_mask` in izračunu vidnosti satelitov zakrijejo samo svoje dejanske elevacije, ne pa odprtega neba pod njimi.
+
+### Prizadeti moduli (`Modules`)
+- `sky_photo.py`, `gnss_plan.py`, `app.py`, `CHANGELOG.md`
+
+---
+
 ## [2026-12-16] — Popravek napake `dual_fisheye_half` pri nalaganju 360° Dual-Fisheye fotografij na Streamlit Cloud
 
 ### Popravljeno (`Fixed`)
