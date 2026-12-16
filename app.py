@@ -11430,6 +11430,12 @@ def _render_gnss_object_network_designer(
                         gnss_res=sel_net_res,
                         lang=lang,
                         key_prefix=f"objnet_{sel_net_id}",
+                        network_context={
+                            "target_polygon_latlon": fp_res.get("polygon_latlon"),
+                            "all_stations": sta_list,
+                            "network_edges": edges_list,
+                            "active_station_label": str(sel_net_id),
+                        },
                     )
                 except Exception as exc:
                     st.error(f"Napaka pri prikazu karte za {sel_net_id}: {exc}")
@@ -12237,10 +12243,31 @@ def _render_ws_gnss_multipoint_mode(
             else:
                 try:
                     _render_gnss_strategy_card(sel_pt_res, lang=lang)
+                    _mp_ll_by_id = {str(s["id"]): [float(s["lat"]), float(s["lon"])] for s in ranked_sts}
+                    _mp_edges_ctx = []
+                    for _lp in (mp_res.get("los_pairs") or []):
+                        _f_id = str(_lp.get("from_id") or "")
+                        _t_id = str(_lp.get("to_id") or "")
+                        if _f_id in _mp_ll_by_id and _t_id in _mp_ll_by_id:
+                            _mp_edges_ctx.append(
+                                {
+                                    "from_label": _f_id,
+                                    "to_label": _t_id,
+                                    "from_latlon": _mp_ll_by_id[_f_id],
+                                    "to_latlon": _mp_ll_by_id[_t_id],
+                                    "dist_m": _lp.get("dist_m"),
+                                    "los_state": str(_lp.get("los_state") or ("clear" if _lp.get("visible") else "blocked")),
+                                }
+                            )
                     _render_gnss_open_sky_map_fragment(
                         gnss_res=sel_pt_res,
                         lang=lang,
                         key_prefix=f"mp_{sel_pid}",
+                        network_context={
+                            "all_stations": ranked_sts,
+                            "network_edges": _mp_edges_ctx,
+                            "active_station_label": str(sel_pid),
+                        },
                     )
                 except Exception as exc:
                     st.error(
@@ -12388,6 +12415,7 @@ def _build_gnss_open_sky_folium_map(
     extra_layer: str = "none",
     open_sky_opacity_pct: int = 45,
     lang: str = "sl",
+    network_context: dict[str, Any] | None = None,
 ) -> folium.Map:
     """Build the Leaflet Open-Sky GNSS suitability + thematic layers (DEM / WorldCover / NDVI / S2 RGB) + satellite projection map."""
     from folium.plugins import Fullscreen
@@ -12646,6 +12674,77 @@ def _build_gnss_open_sky_folium_map(
         t_lbl = t_labels_map[e_i] if e_i < len(t_labels_map) else f"{(e_i * 15) // 60:02d}:{(e_i * 15) % 60:02d}"
         anim_frames.append({"t": t_lbl, "v": vis_cnt, "s": s_rows})
 
+    # Optional full network context (other stations, target object polygon, LoS sightlines)
+    if isinstance(network_context, dict):
+        fg_net_ctx = folium.FeatureGroup(
+            name="🔗 Mreža točk in vizure" if lang == "sl" else "🔗 Network Stations & Sightlines",
+            show=True,
+        )
+        _t_poly = network_context.get("target_polygon_latlon")
+        if _t_poly:
+            folium.Polygon(
+                locations=_t_poly,
+                color="#00E5FF",
+                weight=2.6,
+                fill=True,
+                fill_color="#00E5FF",
+                fill_opacity=0.16,
+                tooltip="🏗️ Ciljni objekt" if lang == "sl" else "🏗️ Target Object",
+            ).add_to(fg_net_ctx)
+
+        for _ed in (network_context.get("network_edges") or []):
+            _from_ll = _ed.get("from_latlon")
+            _to_ll = _ed.get("to_latlon")
+            if not (_from_ll and _to_ll):
+                continue
+            _ls = str(_ed.get("los_state") or "clear")
+            if _ls == "blocked":
+                _ec, _edash, _ew = "#DC2626", "4 5", 1.8
+                _elbl = "Zakrito" if lang == "sl" else "Blocked"
+            elif _ls in ("canopy", "under_canopy"):
+                _ec, _edash, _ew = "#D97706", "7 5", 2.2
+                _elbl = "Pod krošnjami" if lang == "sl" else "Under canopy"
+            else:
+                _ec, _edash, _ew = "#16A34A", None, 2.6
+                _elbl = "Vidno" if lang == "sl" else "Clear"
+            _d_m = _ed.get("dist_m")
+            _d_txt = f" · {float(_d_m):.1f} m" if _d_m is not None else ""
+            folium.PolyLine(
+                locations=[_from_ll, _to_ll],
+                color=_ec,
+                weight=_ew,
+                opacity=0.86,
+                dash_array=_edash,
+                tooltip=f"{_ed.get('from_label', '')} ↔ {_ed.get('to_label', '')}{_d_txt} ({_elbl})",
+            ).add_to(fg_net_ctx)
+
+        _act_lbl = str(network_context.get("active_station_label") or "")
+        for _st_o in (network_context.get("all_stations") or []):
+            _slbl = str(_st_o.get("label") or _st_o.get("id") or "")
+            if not _slbl or _slbl == _act_lbl:
+                continue
+            _sla = _st_o.get("lat")
+            _slo = _st_o.get("lon")
+            if _sla is None or _slo is None:
+                continue
+            _is_gd = bool(_st_o.get("is_gnss_datum", False))
+            _bg = "#2563EB" if _is_gd else "#475569"
+            _bd = "border:2px solid #FBBF24;" if _is_gd else "border:1.8px solid #FFFFFF;"
+            _svf_s = f" · SVF {float(_st_o['svf_pct']):.0f}%" if _st_o.get("svf_pct") is not None else ""
+            folium.Marker(
+                location=[float(_sla), float(_slo)],
+                tooltip=f"📍 {_slbl}{_svf_s}",
+                icon=folium.DivIcon(
+                    html=(
+                        f'<div style="background:{_bg};color:#fff;font-weight:700;font-size:10px;'
+                        f'{_bd}border-radius:50%;width:24px;height:24px;opacity:0.9;'
+                        f'display:flex;align-items:center;justify-content:center;'
+                        f'box-shadow:0 2px 5px rgba(0,0,0,0.4);">{html.escape(_slbl)}</div>'
+                    )
+                ),
+            ).add_to(fg_net_ctx)
+        fg_net_ctx.add_to(m_sky)
+
     folium.LayerControl(position="topright", collapsed=True).add_to(m_sky)
 
     if anim_frames:
@@ -12900,6 +12999,7 @@ def _run_sky_photo_segmentation_cached(
     heading_deg: float | None = None,
     hfov_deg: float = 68.0,
     vfov_deg: float = 52.0,
+    dual_fisheye_half: str = "auto",
 ) -> dict[str, Any]:
     """Cached automatic sky/obstacle segmentation for 360° & field phone photos."""
     _sp_mod = _load_sky_photo_module()
@@ -12913,6 +13013,7 @@ def _run_sky_photo_segmentation_cached(
         hfov_deg=float(hfov_deg),
         vfov_deg=float(vfov_deg),
         mirror_east_west=bool(mirror_east_west),
+        dual_fisheye_half=str(dual_fisheye_half or "auto"),
         out_size=640,
         exif=meta,
     )
@@ -12964,7 +13065,12 @@ def _run_multi_sky_photo_stitch_cached(
 
 
 @st.fragment
-def _render_gnss_open_sky_map_fragment(gnss_res: dict[str, Any], lang: str, key_prefix: str = "ws5") -> None:
+def _render_gnss_open_sky_map_fragment(
+    gnss_res: dict[str, Any],
+    lang: str,
+    key_prefix: str = "ws5",
+    network_context: dict[str, Any] | None = None,
+) -> None:
     """Fragment za satelitsko karto odprtega neba (Esri + S2 RGB / DEM / WorldCover / NDVI + Open-Sky + projekcija satelitov)."""
     tl_df: pd.DataFrame = gnss_res["timeline_df"]
     t_labels = tl_df["time_str"].tolist()
@@ -13066,6 +13172,7 @@ def _render_gnss_open_sky_map_fragment(gnss_res: dict[str, Any], lang: str, key_
         extra_layer="none",
         open_sky_opacity_pct=int(open_sky_opacity_pct),
         lang=lang,
+        network_context=network_context,
     )
     components.html(m_sky.get_root().render(), height=500, scrolling=False)
 
@@ -24532,6 +24639,7 @@ def main() -> None:
 
                     _pm_labels = {
                         "auto": "Samodejno zaznaj" if lang == "sl" else "Auto-detect",
+                        "dual_fisheye_360": "360° dvojno ribje oko (Dual-Fisheye)" if lang == "sl" else "360° dual-fisheye",
                         "fisheye_upward": "360° ribje oko (leča navzgor)" if lang == "sl" else "360° upward fisheye",
                         "equirectangular_360": "360° panorama (2:1)" if lang == "sl" else "360° panorama (2:1)",
                         "standard_phone": "Navadna fotografija (telefon)" if lang == "sl" else "Standard phone photo",
@@ -24600,8 +24708,31 @@ def main() -> None:
 
                     _w_orig_s = int(_sp_exif.get("width_orig") or 0)
                     _h_orig_s = int(_sp_exif.get("height_orig") or 0)
-                    _is_square_fisheye = (_w_orig_s > 0 and _h_orig_s > 0 and 0.88 <= (_w_orig_s / float(_h_orig_s)) <= 1.15)
-                    _show_mirror_cb = (_sp_mode_sel == "fisheye_upward") or (_sp_mode_sel == "auto" and _is_square_fisheye)
+                    _aspect_orig_s = (_w_orig_s / float(_h_orig_s)) if (_w_orig_s > 0 and _h_orig_s > 0) else 0.0
+                    _is_square_fisheye = (0.88 <= _aspect_orig_s <= 1.15)
+                    _is_2to1_s = (1.75 <= _aspect_orig_s <= 2.25)
+                    _show_df_half_sel = (_sp_mode_sel == "dual_fisheye_360") or (_sp_mode_sel == "auto" and _is_2to1_s)
+                    _df_half_labels = {
+                        "auto": "Samodejno" if lang == "sl" else "Auto",
+                        "left": "Leva polovica" if lang == "sl" else "Left half",
+                        "right": "Desna polovica" if lang == "sl" else "Right half",
+                    }
+                    if _show_df_half_sel:
+                        _df_half_sel = st.radio(
+                            "Stran leče proti nebu (360° Dual-Fisheye)" if lang == "sl" else "Sky-facing lens side (360° Dual-Fisheye)",
+                            options=["auto", "left", "right"],
+                            format_func=lambda k: _df_half_labels[k],
+                            index=0,
+                            horizontal=True,
+                            key="ws5_sky_photo_df_half",
+                        )
+                    else:
+                        _df_half_sel = "auto"
+
+                    _show_mirror_cb = (
+                        _sp_mode_sel in ("fisheye_upward", "dual_fisheye_360")
+                        or (_sp_mode_sel == "auto" and (_is_square_fisheye or _is_2to1_s))
+                    )
 
                     if _show_mirror_cb:
                         _pt1, _pt2, _pt3 = st.columns([1.1, 1.1, 0.9], vertical_alignment="center")
@@ -24651,9 +24782,19 @@ def main() -> None:
                             heading_deg=_sp_heading_in,
                             hfov_deg=float(_eff_hf_s),
                             vfov_deg=float(_eff_vf_s),
+                            dual_fisheye_half=str(_df_half_sel),
                         )
                         _det_m = str(_photo_sky_res_run.get("photo_mode") or "auto")
                         _det_lbl = _pm_labels.get(_det_m, _det_m)
+                        if _det_m == "dual_fisheye_360":
+                            _sel_h_df = str(_photo_sky_res_run.get("dual_fisheye_selected_half") or "left")
+                            _side_sl = "leva stran" if _sel_h_df == "left" else "desna stran"
+                            _side_en = "left half" if _sel_h_df == "left" else "right half"
+                            st.success(
+                                f"📷 Zaznana 360° dvojna leča (Dual-Fisheye) — izbrana **{_side_sl}** (nebo)."
+                                if lang == "sl"
+                                else f"📷 Detected 360° Dual-Fisheye — selected **{_side_en}** (sky)."
+                            )
                         _obs_raw = _photo_sky_res_run.get("observed_sector_mask")
                         _hor_raw = _photo_sky_res_run.get("horizon_deg")
                         _obs_arr = np.asarray(_obs_raw if _obs_raw is not None else np.ones(360), dtype=bool)

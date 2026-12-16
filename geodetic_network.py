@@ -1208,6 +1208,7 @@ def optimize_network_around_object(
             target_epsg=target_epsg,
             lidar_data=eff_lidar,
             lidar_dynamic_update=True,
+            use_ortho_ml=True,
         )
         if isinstance(s2_u, dict) and s2_u.get("ok") and s2_u.get("x_coords") is not None:
             x_coords = np.asarray(s2_u["x_coords"], dtype=np.float64)
@@ -1411,19 +1412,19 @@ def optimize_network_around_object(
             score += 65.0
 
         # 2. Enforce 360° angular encirclement around ALL free sides of the object
-        score += 3.0 * encirclement_pct
-        gap_thr = ideal_gap + 35.0
+        score += 5.5 * encirclement_pct
+        gap_thr = ideal_gap + 30.0
         for g_v in ring_gaps:
             if g_v > gap_thr:
-                score -= (g_v - gap_thr) * 9.5
+                score -= (g_v - gap_thr) * 16.0
 
         # 3. Strongly reward closed encircling perimeter traverse (S_0 - S_1 - ... - S_{m-1} - S_0)
         if is_closed_ring:
-            score += 280.0
+            score += 300.0
         score += 45.0 * ring_clear + 18.0 * ring_canopy
 
         # 4. Maximize 2-ray coverage across ALL corners & facade midpoints (target: 100%)
-        score += 5.5 * cov_pct
+        score += 9.0 * cov_pct
 
         # 5. Minimize max(mp) & mean(mp) from exact Qxx adjustment
         max_mp = min(200.0, float(qxx_res["max_mp_mm"]))
@@ -1536,8 +1537,12 @@ def optimize_network_around_object(
             break
         pos_swap = int(rng.integers(0, n_sta))
         cur_set = set(chosen)
-        # 65% of moves swap within the same or adjacent angular sector to preserve/refine the 360° ring!
-        if float(rng.random()) < 0.65 and sector_buckets[pos_swap]:
+        # Anchor each station to its own angular sector whenever valid ground candidates exist there,
+        # preventing one-sided clustering even when a neighboring house pushes a station 20–45 m out!
+        own_sec = [ci for ci in sector_buckets[pos_swap] if ci not in cur_set]
+        if own_sec and float(rng.random()) < 0.85:
+            avail = own_sec
+        elif sector_buckets[pos_swap]:
             adj_pool = (
                 sector_buckets[pos_swap]
                 + sector_buckets[(pos_swap - 1) % n_sta]

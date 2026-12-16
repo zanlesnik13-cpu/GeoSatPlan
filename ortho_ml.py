@@ -224,32 +224,43 @@ def _extract_ortho_features(rgb: np.ndarray) -> np.ndarray:
 
 
 def _rule_based_roof_probability(rgb: np.ndarray, tree_mask: np.ndarray | None = None) -> np.ndarray:
-    """Fallback roof probability when ZERO OSM buildings exist in the orthophoto tile."""
+    """Dedicated Terracotta / Clay-Tile & High-Contrast Compact Gray Roof Detector (CIE Lab + RGB + Sobel).
+
+    Works both standalone (when OSM has 0 buildings) AND fused with in-scene RandomForest so that
+    rural red-tiled houses are NEVER missed even when OSM only maps 1 gray metal-roofed building!
+    """
     rgb_u8 = np.asarray(rgb, dtype=np.uint8)
-    f = rgb_u8.astype(np.float32) / 255.0
+    sm_u8 = cv2.GaussianBlur(rgb_u8, (3, 3), 0.6)
+    f = sm_u8.astype(np.float32) / 255.0
     r, g, b = f[:, :, 0], f[:, :, 1], f[:, :, 2]
-    lab = cv2.cvtColor(rgb_u8, cv2.COLOR_RGB2LAB).astype(np.float32)
+    r255 = sm_u8[:, :, 0].astype(np.float32)
+    g255 = sm_u8[:, :, 1].astype(np.float32)
+    b255 = sm_u8[:, :, 2].astype(np.float32)
+
+    lab = cv2.cvtColor(sm_u8, cv2.COLOR_RGB2LAB).astype(np.float32)
     l_ch = lab[:, :, 0] / 255.0
-    a_ch = lab[:, :, 1] - 128.0  # > 0 = red/magenta (terracotta roofs!)
-    b_ch = lab[:, :, 2] - 128.0  # > 0 = yellow/orange
+    a_ch = lab[:, :, 1] - 128.0  # > 12 = terracotta/red-orange roof
+    b_ch = lab[:, :, 2] - 128.0  # > 10 = warm clay/orange tile
 
     exg = 2.0 * g - r - b
     std_l = _local_std_box(l_ch, ksize=5)
-    smooth_surface = np.clip((0.065 - std_l) / 0.045, 0.0, 1.0)
+    smooth_surface = np.clip((0.080 - std_l) / 0.055, 0.0, 1.0)
 
-    # Terracotta / red-orange tiled roofs (very common in Slovenia/Central Europe)
-    terracotta = np.clip((a_ch - 10.0) / 22.0, 0.0, 1.0) * np.clip((b_ch - 4.0) / 20.0, 0.0, 1.0)
-    # Bright white/light-gray commercial/industrial flat roofs (low ExG, high L*, smooth)
-    bright_roof = np.clip((l_ch - 0.72) / 0.20, 0.0, 1.0) * (exg < 0.03).astype(np.float32) * smooth_surface
-    # Crisp dark slate/metal roofs (low ExG, low saturation, smooth)
-    dark_roof = (
-        ((l_ch > 0.14) & (l_ch < 0.38) & (exg < 0.01) & (np.abs(a_ch) < 8.0) & (np.abs(b_ch) < 10.0)).astype(np.float32)
+    # 1. Terracotta / clay-tile red-orange roofs (distinct from grass, trees, and gray asphalt!)
+    terra_lab = np.clip((a_ch - 10.0) / 16.0, 0.0, 1.0) * np.clip((b_ch - 8.0) / 16.0, 0.0, 1.0)
+    terra_rgb = ((r255 > g255 + 15.0) & (r255 > b255 + 20.0) & (exg < 0.02)).astype(np.float32)
+    terracotta = np.where(terra_rgb > 0.5, np.maximum(terra_lab, 0.72 * smooth_surface), terra_lab * 0.65)
+
+    # 2. Bright/medium uniform gray/metal/flat roofs (low ExG, low saturation, smooth interior)
+    bright_roof = np.clip((l_ch - 0.68) / 0.22, 0.0, 1.0) * (exg < 0.03).astype(np.float32) * smooth_surface
+    dark_slate_roof = (
+        ((l_ch > 0.14) & (l_ch < 0.42) & (exg < 0.01) & (np.abs(a_ch) < 9.0) & (np.abs(b_ch) < 10.0)).astype(np.float32)
         * smooth_surface
-        * 0.65
+        * 0.68
     )
 
-    prob = np.maximum(terracotta * 0.92, np.maximum(bright_roof * 0.80, dark_roof))
-    prob = np.where(exg > 0.06, prob * 0.15, prob)
+    prob = np.maximum(terracotta * 0.94, np.maximum(bright_roof * 0.82, dark_slate_roof))
+    prob = np.where(exg > 0.05, prob * 0.10, prob)
     if tree_mask is not None:
         prob = np.where(np.asarray(tree_mask, dtype=bool), 0.0, prob)
     return np.clip(prob, 0.0, 1.0).astype(np.float32)
@@ -262,16 +273,16 @@ def detect_orthophoto_buildings_ml(
     *,
     pixel_size_m: float = 0.86,
     median_osm_h_m: float = 8.0,
-    prob_threshold: float = 0.62,
+    prob_threshold: float = 0.42,
 ) -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
-    """In-scene self-supervised ML building detector on an RGB orthophoto.
+    """In-scene self-supervised ML + Multi-Roof Spectral/Structural building detector on an RGB orthophoto.
 
-    - When ``osm_building_mask`` contains ``>= 25`` eroded positive pixels, trains a lightweight
-      ``RandomForestClassifier(n_estimators=25, max_depth=8, n_jobs=1, random_state=42)`` directly
-      on the local neighborhood's roof signatures vs. non-building background.
-    - Otherwise falls back to roof color/texture/geometry heuristics.
+    - Trains a lightweight ``RandomForestClassifier(n_estimators=25, max_depth=8, n_jobs=1, random_state=42)``
+      on local OSM roofs (with PU-safe background sampling) AND fuses it with a dedicated
+      Terracotta/Clay-Tile + compact gray geometric roof detector so rural houses with different
+      roof colors than mapped OSM buildings are NEVER missed!
     - Post-processes with morphology + connected-component area (``20–5000 m²``) + solidity (``>= 0.55``)
-      to reject narrow roads/driveways and isolate **unmapped buildings** (``ml_new_buildings_mask``).
+      + aspect/eccentricity rejection (rejecting long thin roads/driveways) to isolate **unmapped buildings**.
 
     Returns ``(bldg_prob, ml_new_buildings_mask, stats)``.
     """
@@ -292,8 +303,10 @@ def detect_orthophoto_buildings_ml(
     osm_eroded = cv2.erode(osm_mask.astype(np.uint8), k3, iterations=1).astype(bool)
     n_pos_avail = int(np.count_nonzero(osm_eroded))
 
+    # Always compute dedicated Terracotta + compact geometric roof probability
+    spectral_prob = _rule_based_roof_probability(rgb, t_mask)
     method_used = "rule_fallback"
-    bldg_prob: np.ndarray
+    bldg_prob: np.ndarray = spectral_prob
 
     if n_pos_avail >= 25:
         try:
@@ -301,7 +314,7 @@ def detect_orthophoto_buildings_ml(
 
             feats = _extract_ortho_features(rgb)  # (H, W, 12)
             # PU-safe negative pool: clearly outside OSM buildings AND exclude pixels spectrally
-            # close to known OSM roofs (which may be unmapped buildings!)
+            # close to known OSM roofs OR strong terracotta roofs (which may be unmapped houses!)
             osm_dil = cv2.dilate(osm_mask.astype(np.uint8), np.ones((5, 5), np.uint8), iterations=1).astype(bool)
             flat_f = feats.reshape(-1, feats.shape[-1])
             pos_idx = np.flatnonzero(osm_eroded)
@@ -312,8 +325,8 @@ def detect_orthophoto_buildings_ml(
             pos_mad = np.maximum(np.median(np.abs(pos_rgb_lab - pos_med), axis=0), 0.035)
             z_dist = np.mean(np.abs(flat_f[:, :6] - pos_med) / pos_mad, axis=1).reshape(h, w)
 
-            # Reliable non-buildings: vegetated pixels (ExG > 0.04 or trees) OR spectrally distinct from roofs
-            reliable_neg = (~osm_dil) & ((feats[:, :, 8] > 0.04) | t_mask | (z_dist > 1.8))
+            # Reliable non-buildings: vegetated pixels (ExG > 0.04 or trees) OR spectrally distinct from roofs & terracotta
+            reliable_neg = (~osm_dil) & (spectral_prob < 0.45) & ((feats[:, :, 8] > 0.04) | t_mask | (z_dist > 1.8))
             neg_idx = np.flatnonzero(reliable_neg)
             if neg_idx.size < 50:
                 neg_idx = np.flatnonzero(~osm_dil)
@@ -342,20 +355,17 @@ def detect_orthophoto_buildings_ml(
                     hs, ws = h // 2, w // 2
                     feats_ds = cv2.resize(feats, (ws, hs), interpolation=cv2.INTER_AREA)
                     probs_ds = clf.predict_proba(feats_ds.reshape(-1, feats.shape[-1]))[:, 1].reshape(hs, ws)
-                    bldg_prob = cv2.resize(probs_ds.astype(np.float32), (w, h), interpolation=cv2.INTER_LINEAR)
+                    rf_prob = cv2.resize(probs_ds.astype(np.float32), (w, h), interpolation=cv2.INTER_LINEAR)
                 else:
-                    bldg_prob = clf.predict_proba(flat_f)[:, 1].reshape(h, w).astype(np.float32)
+                    rf_prob = clf.predict_proba(flat_f)[:, 1].reshape(h, w).astype(np.float32)
 
-                # Suppress obvious tree crowns
-                bldg_prob = np.where(t_mask, bldg_prob * 0.25, bldg_prob)
+                # Suppress obvious tree crowns, then fuse RF with dedicated multi-roof spectral detector!
+                rf_prob = np.where(t_mask, rf_prob * 0.25, rf_prob)
+                bldg_prob = np.maximum(rf_prob, spectral_prob * 0.90)
                 method_used = "random_forest_in_scene"
-            else:
-                bldg_prob = _rule_based_roof_probability(rgb, t_mask)
         except Exception as exc:
             logger.debug("In-scene RandomForest fallback to heuristics: %s", exc)
-            bldg_prob = _rule_based_roof_probability(rgb, t_mask)
-    else:
-        bldg_prob = _rule_based_roof_probability(rgb, t_mask)
+            bldg_prob = spectral_prob
 
     # Post-processing: threshold -> morphological open/close -> connected-component geometry filter
     cand_bin = (bldg_prob >= float(prob_threshold)).astype(np.uint8)
@@ -380,7 +390,7 @@ def detect_orthophoto_buildings_ml(
         bw = max(1, int(stats_cc[lbl_i, cv2.CC_STAT_WIDTH]))
         bh = max(1, int(stats_cc[lbl_i, cv2.CC_STAT_HEIGHT]))
         aspect = max(bw, bh) / float(min(bw, bh))
-        if aspect > 6.5:
+        if aspect > 5.5:
             # Reject long narrow linear strips (roads, sidewalks, walls)
             continue
 
@@ -395,6 +405,11 @@ def detect_orthophoto_buildings_ml(
             continue
         solidity = float(cv2.contourArea(cnt)) / hull_area
         if solidity < 0.55:
+            continue
+
+        # Oriented bounding box elongation check (rejects diagonal roads too!)
+        (_, _), (rw, rh), _ = cv2.minAreaRect(cnt)
+        if min(rw, rh) > 0.5 and (max(rw, rh) / min(rw, rh)) > 5.0:
             continue
 
         ml_new_mask[labels == lbl_i] = True

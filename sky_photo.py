@@ -34,7 +34,7 @@ try:
 except Exception:  # pragma: no cover - optional fallback
     _HEIF_REGISTERED = False
 
-PHOTO_MODES: tuple[str, ...] = ("auto", "fisheye_upward", "equirectangular_360", "standard_phone")
+PHOTO_MODES: tuple[str, ...] = ("auto", "dual_fisheye_360", "fisheye_upward", "equirectangular_360", "standard_phone")
 
 __all__ = [
     "PHOTO_MODES",
@@ -42,6 +42,7 @@ __all__ = [
     "compute_fov_from_focal_35mm",
     "load_sky_image",
     "detect_photo_mode",
+    "select_dual_fisheye_sky_half",
     "reproject_to_polar_skyplot",
     "render_obstacle_overlay",
     "segment_sky_and_obstacles",
@@ -268,20 +269,60 @@ def load_sky_image(
         return arr, meta
 
 
+def _is_dual_fisheye_image(gray: np.ndarray) -> bool:
+    """Return True if a ~2:1 image contains two side-by-side circular fisheye discs with black corners."""
+    h, w = int(gray.shape[0]), int(gray.shape[1])
+    if h < 32 or w < 64:
+        return False
+    aspect = float(w) / float(max(1, h))
+    if not (1.75 <= aspect <= 2.25):
+        return False
+    mid = w // 2
+    left_g = gray[:, :mid]
+    right_g = gray[:, mid:]
+    ch = max(4, int(round(0.08 * h)))
+    cw = max(4, int(round(0.08 * mid)))
+
+    def _half_corners_dark(hg: np.ndarray) -> bool:
+        hh, hw = int(hg.shape[0]), int(hg.shape[1])
+        c_mean = float(
+            np.mean(
+                np.concatenate(
+                    [
+                        hg[:ch, :cw].ravel(),
+                        hg[:ch, -cw:].ravel(),
+                        hg[-ch:, :cw].ravel(),
+                        hg[-ch:, -cw:].ravel(),
+                    ]
+                )
+            )
+        )
+        ctr = hg[hh // 4 : (3 * hh) // 4, hw // 4 : (3 * hw) // 4]
+        ctr_mean = float(np.mean(ctr)) if ctr.size else 0.0
+        return c_mean < 28.0 and ctr_mean > 45.0
+
+    return _half_corners_dark(left_g) and _half_corners_dark(right_g)
+
+
 def detect_photo_mode(
     img_rgb: np.ndarray,
     exif: dict[str, Any] | None = None,
 ) -> str:
-    """Auto-detect photo geometry: ``equirectangular_360``, ``fisheye_upward``, or ``standard_phone``."""
+    """Auto-detect photo geometry: ``dual_fisheye_360``, ``equirectangular_360``, ``fisheye_upward``, or ``standard_phone``."""
     h, w = int(img_rgb.shape[0]), int(img_rgb.shape[1])
     aspect = float(w) / float(max(1, h))
+    gray = (0.299 * img_rgb[:, :, 0] + 0.587 * img_rgb[:, :, 1] + 0.114 * img_rgb[:, :, 2]).astype(np.float32)
+
+    # 1. Check raw side-by-side dual-fisheye (Ricoh Theta / Insta360 / Gear 360) BEFORE equirectangular!
+    if _is_dual_fisheye_image(gray):
+        return "dual_fisheye_360"
+
     if isinstance(exif, dict) and exif.get("is_equirectangular"):
         return "equirectangular_360"
     if 1.85 <= aspect <= 2.15:
         return "equirectangular_360"
 
-    # Check for circular dark vignette corners characteristic of upward-facing circular fisheye
-    gray = (0.299 * img_rgb[:, :, 0] + 0.587 * img_rgb[:, :, 1] + 0.114 * img_rgb[:, :, 2]).astype(np.float32)
+    # Check for circular dark vignette corners characteristic of single upward-facing circular fisheye
     c_sz = max(8, min(h, w) // 12)
     corners = np.concatenate(
         [
@@ -297,6 +338,72 @@ def detect_photo_mode(
     if (0.88 <= aspect <= 1.15) or has_dark_corners:
         return "fisheye_upward"
     return "standard_phone"
+
+
+def select_dual_fisheye_sky_half(
+    left_rgb: np.ndarray,
+    right_rgb: np.ndarray,
+) -> tuple[str, dict[str, float]]:
+    """Automatically choose which half (``'left'`` or ``'right'``) of a dual-fisheye image faces the sky.
+
+    Works in BOTH sunny blue sky AND white/gray overcast cloudy weather by combining:
+    - Mean CIE luminance ``L*`` inside the central zenith/nadir disc (``r <= 0.48 * R``)
+    - Smoothness (low Sobel gradient magnitude & low local variance)
+    - Low warm/green ground chroma (penalizing grass ``ExG`` and warm ground ``b* > 8``)
+    """
+    def _score_half(half_rgb: np.ndarray) -> dict[str, float]:
+        hh, hw = int(half_rgb.shape[0]), int(half_rgb.shape[1])
+        cx, cy, r_lens = _detect_fisheye_circle(half_rgb)
+        r_eval = max(10.0, 0.48 * float(r_lens))
+        yy, xx = np.mgrid[0:hh, 0:hw].astype(np.float32)
+        disc = np.hypot(xx - float(cx), yy - float(cy)) <= r_eval
+        if not np.any(disc):
+            disc = np.ones((hh, hw), dtype=bool)
+
+        L_ch, a_ch, b_ch = _rgb_to_lab(half_rgb)
+        arr_f = half_rgb.astype(np.float32) / 255.0
+        r_c, g_c, b_c = arr_f[:, :, 0], arr_f[:, :, 1], arr_f[:, :, 2]
+        exg = 2.0 * g_c - r_c - b_c
+        gray = 0.299 * r_c + 0.587 * g_c + 0.114 * b_c
+
+        # Fast central-difference gradient magnitude
+        gx = np.zeros_like(gray)
+        gy = np.zeros_like(gray)
+        gx[:, 1:-1] = (gray[:, 2:] - gray[:, :-2]) * 0.5
+        gy[1:-1, :] = (gray[2:, :] - gray[:-2, :]) * 0.5
+        grad_mag = np.hypot(gx, gy)
+
+        mean_L = _safe_finite_float(np.mean(L_ch[disc]), 0.0)          # [0..100]
+        mean_grad = _safe_finite_float(np.mean(grad_mag[disc]), 0.2)   # [0..1]
+        std_L = _safe_finite_float(np.std(L_ch[disc]), 20.0)
+        mean_b = _safe_finite_float(np.mean(b_ch[disc]), 0.0)          # cool blue < 0, warm > 0
+        mean_a = _safe_finite_float(np.mean(a_ch[disc]), 0.0)
+        mean_exg = _safe_finite_float(np.mean(exg[disc]), 0.0)
+
+        lum_norm = float(np.clip(mean_L / 100.0, 0.0, 1.0))
+        smooth_norm = float(1.0 / (1.0 + mean_grad * 22.0)) * 0.65 + float(1.0 / (1.0 + std_L / 18.0)) * 0.35
+        # Reward cool/neutral sky (b* <= 8), penalize green grass (ExG > 0.03) and warm soil/asphalt
+        cool_neutral = float(np.clip((10.0 - mean_b) / 22.0, 0.0, 1.0))
+        green_pen = float(np.clip((mean_exg - 0.03) / 0.15, 0.0, 1.0))
+        warm_pen = float(np.clip((max(mean_a, mean_b) - 8.0) / 20.0, 0.0, 1.0))
+
+        sky_score = (0.48 * lum_norm) + (0.34 * smooth_norm) + (0.18 * cool_neutral) - (0.30 * green_pen) - (0.18 * warm_pen)
+        return {
+            "score": round(float(sky_score), 4),
+            "mean_L": round(mean_L, 2),
+            "mean_grad": round(mean_grad, 4),
+            "mean_b": round(mean_b, 2),
+        }
+
+    s_l = _score_half(left_rgb)
+    s_r = _score_half(right_rgb)
+    chosen = "left" if s_l["score"] >= s_r["score"] else "right"
+    return chosen, {
+        "left_score": s_l["score"],
+        "right_score": s_r["score"],
+        "left_L": s_l["mean_L"],
+        "right_L": s_r["mean_L"],
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -819,10 +926,11 @@ def segment_sky_and_obstacles(
     vfov_deg: float = 52.0,
     pitch_deg: float = 15.0,
     mirror_east_west: bool = True,
+    dual_fisheye_half: str = "auto",
     out_size: int = 640,
     exif: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Segment sky vs. obstacles for 360° fisheye, 360° equirectangular, or standard phone photos."""
+    """Segment sky vs. obstacles for 360° dual-fisheye, 360° fisheye, 360° equirectangular, or standard phone photos."""
     eff_mode = str(photo_mode or "auto").strip().lower()
     if eff_mode not in PHOTO_MODES or eff_mode == "auto":
         eff_mode = detect_photo_mode(img_rgb, exif=exif)
@@ -839,10 +947,25 @@ def segment_sky_and_obstacles(
         raw_h = _safe_finite_float(heading_deg, float("nan"))
         heading_deg = raw_h if math.isfinite(raw_h) else None
 
-    if eff_mode in ("fisheye_upward", "equirectangular_360"):
+    if eff_mode in ("dual_fisheye_360", "fisheye_upward", "equirectangular_360"):
+        work_rgb = img_rgb
+        reproj_mode = eff_mode
+        df_selected_half: str | None = None
+        df_scores: dict[str, float] | None = None
+        if eff_mode == "dual_fisheye_360":
+            w_df = int(img_rgb.shape[1])
+            mid_df = max(1, w_df // 2)
+            left_rgb = img_rgb[:, :mid_df]
+            right_rgb = img_rgb[:, mid_df:]
+            req_half = str(dual_fisheye_half or "auto").strip().lower()
+            auto_half, df_scores = select_dual_fisheye_sky_half(left_rgb, right_rgb)
+            df_selected_half = req_half if req_half in ("left", "right") else auto_half
+            work_rgb = left_rgb if df_selected_half == "left" else right_rgb
+            reproj_mode = "fisheye_upward"
+
         polar_rgb, valid_circle, proj_meta = reproject_to_polar_skyplot(
-            img_rgb,
-            eff_mode,
+            work_rgb,
+            reproj_mode,
             north_offset_deg=safe_north,
             out_size=safe_out,
             mirror_east_west=bool(mirror_east_west),
@@ -881,7 +1004,7 @@ def segment_sky_and_obstacles(
         buf_pol = io.BytesIO()
         Image.fromarray(polar_rgb, mode="RGB").save(buf_pol, format="JPEG", quality=88)
 
-        return {
+        out_dict = {
             "photo_mode": eff_mode,
             "is_360": True,
             "polar_rgb": polar_rgb,
@@ -898,6 +1021,10 @@ def segment_sky_and_obstacles(
             "photo_open_sky_pct": svf_pct,
             "proj_meta": proj_meta,
         }
+        if df_selected_half is not None:
+            out_dict["dual_fisheye_selected_half"] = df_selected_half
+            out_dict["dual_fisheye_scores"] = df_scores
+        return out_dict
 
     # Standard rectangular phone photo (4:3, 16:9, 3:4)
     h_p, w_p = int(img_rgb.shape[0]), int(img_rgb.shape[1])

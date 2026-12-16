@@ -26,6 +26,27 @@ Kronološki pregled razvoja geodetske spletne platforme **GeoSat Plan**, urejen 
 
 ---
 
+## [2026-12-16] — Samodejna zaznava 360° dvojnega ribjega oka (Dual-Fisheye), prikaz mreže in vizur na karti posamezne točke ter okrepljena ML zaznava podeželskih streh in 360° obroča
+
+### Dodano (`Added`)
+- **Samodejna zaznava surovih 360° posnetkov z dvojnim ribjim okom (`dual_fisheye_360` v `sky_photo.py`, `app.py`):**
+  - `detect_photo_mode` pred 2:1 panoramo samodejno prepozna 2:1 posnetke z dvema krožnima lečama in črnimi robnimi koti (npr. Ricoh Theta, Insta360, Gear 360).
+  - `select_dual_fisheye_sky_half` s kombinacijo svetlosti `L*`, gladkosti gradientov in barvne nevtralnosti (deluje tako v jasnem kot v oblačnem vremenu) samodejno izbere stran leče, usmerjeno proti nebu (`left` ali `right`), jo izreže in obdela z natančno projekcijo `fisheye_upward`.
+  - V UI je dodana možnost **`360° dvojno ribje oko (Dual-Fisheye)`** ter 3-stopenjski preklopnik **`Stran leče proti nebu`** (`Samodejno`, `Leva polovica`, `Desna polovica`) in statusna značka izbrane polovice.
+- **Kontekst celotne mreže na karti posamezne točke (`app.py`):**
+  - V `Avtomatska mreža okoli objekta (Qxx)` (in v standardnem načinu `Več točk` → `Posamezna točka`) se na animirani karti posamezne točke zdaj v preklopnem sloju **`🔗 Mreža točk in vizure`** (`show=True` privzeto) vedno izrišejo tudi ostale točke mreže (`G1, G2, M3..Mn`), tloris ciljnega objekta in 3D tahimetrične vizure (`LoS`).
+
+### Izboljšano (`Changed / Improved`)
+- **Zanesljivejša zaznava nemapiranih podeželskih hiš (`ortho_ml.py`, `geodetic_network.py`):**
+  - `detect_orthophoto_buildings_ml` zdaj kombinira samonadzorovani `RandomForest` (prag `0,42`) z namenskim detektorjem opečnatih/terakota in kompaktnih sivih streh (`CIE Lab + RGB + gladkost + zavrnitev ozkih cest prek minAreaRect`), tako da rdeče in sive podeželske hiše niso več spregledane niti kadar ima OSM v okolici le eno sivo stavbo.
+- **Močnejše 360° obkrožanje objekta v `optimize_network_around_object` (`geodetic_network.py`):**
+  - Povišane uteži 2-vizurne pokritosti oglišč/fasad (`9,0×`), 360° obkrožanja (`5,5×`) in kazni za prazne kotne sektorje (`16,0×`) ter zasidranje zamenjav Faze 2 znotraj lastnega sektorja (`85 %`), kar prepreči kopičenje točk le na eni strani objekta.
+
+### Prizadeti moduli (`Modules`)
+- `sky_photo.py`, `ortho_ml.py`, `geodetic_network.py`, `app.py`, `README.md`, `CHANGELOG.md`
+
+---
+
 ## [2026-12-16] — Strojno učenje (ML) na ortofotu `0,25 m` za zaznavo dodatnih stavb in dreves + časovna posodobitev s Sentinel-2 (`ortho_ml.py`)
 
 ### Dodano (`Added`)
