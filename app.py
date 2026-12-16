@@ -11379,6 +11379,38 @@ def _render_gnss_object_network_designer(
             st.session_state["_ws_pending_switch"] = WS_AI
             st.rerun()
 
+    # 1-Click Qxx Geodetski elaborat (.html printable to PDF + .md)
+    _qel_c1, _qel_c2 = st.columns(2)
+    try:
+        from report_generator import build_network_elaborat_html, build_network_elaborat_md
+        _qnet_html_b = build_network_elaborat_html(net_res_cur, lang=lang)
+        _qnet_md_b = build_network_elaborat_md(net_res_cur, lang=lang)
+        with _qel_c1:
+            st.download_button(
+                "📄 Prenesi Qxx Geodetski elaborat (.html / tisk v PDF)"
+                if lang == "sl"
+                else "📄 Download Qxx Geodetic Network Report (.html / Print to PDF)",
+                data=_qnet_html_b,
+                file_name="GeoSatPlan_Qxx_Elaborat.html",
+                mime="text/html",
+                type="primary",
+                width="stretch",
+                key="ws5_objnet_dl_elaborat_html",
+            )
+        with _qel_c2:
+            st.download_button(
+                "📝 Prenesi povzetek Qxx elaborata (.md)"
+                if lang == "sl"
+                else "📝 Download Qxx Report Summary (.md)",
+                data=_qnet_md_b,
+                file_name="GeoSatPlan_Qxx_Elaborat.md",
+                mime="text/markdown",
+                width="stretch",
+                key="ws5_objnet_dl_elaborat_md",
+            )
+    except Exception as _qrep_err:
+        st.caption(f"Qxx elaborat ni na voljo: {_qrep_err}")
+
     # --- Direct Integrated 4-Tab Per-Station GNSS Analysis (Obstacle Mask, Animated Skyplot, 24h DOP & Downloads) ---
     per_pt_net: dict[str, Any] = net_res_cur.get("per_point_results") or {}
     if per_pt_net:
@@ -13399,6 +13431,36 @@ def _render_gnss_dop_tab(
             key=f"{key_prefix}_gnss_dl_json",
         )
 
+    from report_generator import build_geodetic_elaborat_html, build_geodetic_elaborat_md
+
+    _elab_ctx_t3 = {
+        "gnss_res": gnss_res,
+        "rinex_val": st.session_state.get("ws5_rinex_val_result"),
+        "location_name": st.session_state.get("gnss_location_name") or gnss_res.get("station_id") or "GNSS",
+    }
+    el1, el2 = st.columns([1.6, 1.0])
+    with el1:
+        st.download_button(
+            label="📄 Prenesi celoten Geodetski elaborat (.html / tisk v PDF)"
+            if lang == "sl"
+            else "📄 Download Full Geodetic Report (.html / Print to PDF)",
+            data=build_geodetic_elaborat_html(_elab_ctx_t3, lang=lang),
+            file_name=f"Geodetski_Elaborat_GNSS{sta_sfx}_{gnss_res['plan_date']}.html",
+            mime="text/html",
+            type="secondary",
+            width="stretch",
+            key=f"{key_prefix}_gnss_dl_elab_html",
+        )
+    with el2:
+        st.download_button(
+            label="📝 Prenesi povzetek elaborata (.md)" if lang == "sl" else "📝 Download Report Summary (.md)",
+            data=build_geodetic_elaborat_md(_elab_ctx_t3, lang=lang),
+            file_name=f"Geodetski_Elaborat_GNSS{sta_sfx}_{gnss_res['plan_date']}.md",
+            mime="text/markdown",
+            width="stretch",
+            key=f"{key_prefix}_gnss_dl_elab_md",
+        )
+
 
 @st.cache_data(show_spinner=False, max_entries=4)
 def _parse_rinex_obs_cached(file_bytes: bytes, filename: str) -> dict[str, Any]:
@@ -13449,16 +13511,32 @@ def _render_gnss_rinex_validation_tab(
 
     rinex_data: dict[str, Any] | None = None
     if rnx_file is not None:
-        try:
-            rnx_bytes = bytes(rnx_file.getvalue())
-            rinex_data = _parse_rinex_obs_cached(rnx_bytes, str(rnx_file.name))
-        except Exception as exc:
-            st.error(
-                f"Napaka pri branju RINEX datoteke: {exc}"
-                if lang == "sl"
-                else f"RINEX parsing error: {exc}"
-            )
-            rinex_data = None
+        _rnx_sig = (str(rnx_file.name), int(getattr(rnx_file, "size", 0) or 0))
+        _rnx_cache = st.session_state.get("rinex_parsed_cache")
+        if isinstance(_rnx_cache, dict) and _rnx_cache.get("sig") == _rnx_sig and isinstance(_rnx_cache.get("data"), dict):
+            rinex_data = _rnx_cache["data"]
+        else:
+            try:
+                rnx_bytes = bytes(rnx_file.getvalue())
+                rinex_data = _parse_rinex_obs_cached(rnx_bytes, str(rnx_file.name))
+                st.session_state["rinex_parsed_cache"] = {"sig": _rnx_sig, "data": rinex_data}
+            except Exception as exc:
+                st.error(
+                    f"Napaka pri branju RINEX datoteke: {exc}"
+                    if lang == "sl"
+                    else f"RINEX parsing error: {exc}"
+                )
+                rinex_data = None
+    else:
+        _rnx_cache = st.session_state.get("rinex_parsed_cache")
+        if isinstance(_rnx_cache, dict) and isinstance(_rnx_cache.get("data"), dict):
+            rinex_data = _rnx_cache["data"]
+
+    if "ws5_rinex_val_cutoff" not in st.session_state:
+        st.session_state["ws5_rinex_val_cutoff"] = int(max(0, min(45, round(float(cutoff_deg)))))
+    tab4_cutoff_deg: float = float(st.session_state.get("ws5_rinex_val_cutoff", int(round(float(cutoff_deg)))))
+    filter_cutoff_val: bool = bool(st.session_state.get("ws5_rinex_val_filter_cutoff", True))
+    excl_unhealthy_val: bool = bool(st.session_state.get("ws5_rinex_val_excl_unhealthy", True))
 
     if rinex_data is not None:
         hdr = rinex_data["header"]
@@ -13490,7 +13568,7 @@ def _render_gnss_rinex_validation_tab(
         st.markdown(
             f'<div style="background:#F8FAFC;border:1px solid #CBD5E1;border-radius:12px;'
             f'padding:10px 14px;margin:6px 0 10px 0;font-size:12.5px;color:#0F172A;line-height:1.6;">'
-            f'<b>📄 {html.escape(str(hdr.get("filename") or rnx_file.name))}</b> · '
+            f'<b>📄 {html.escape(str(hdr.get("filename") or (rnx_file.name if rnx_file else "RINEX")))}</b> · '
             f'RINEX <b>v{float(hdr.get("version", 0.0)):.2f}</b> · '
             f'<b>{"Sprejemnik / Antena" if lang == "sl" else "Receiver / Antenna"}:</b> {html.escape(rec_ant)}<br>'
             f'<b>⏱️ {"Čas meritev" if lang == "sl" else "Observation span"}:</b> '
@@ -13524,12 +13602,32 @@ def _render_gnss_rinex_validation_tab(
             if has_photo_loaded and use_photo_val:
                 st.caption("📷 Vključena terenska fotografija neba" if lang == "sl" else "📷 Field sky photo included")
 
-        opt_f1, opt_f2 = st.columns([1.15, 1.2])
-        with opt_f1:
+        _prev_val_r = st.session_state.get("ws5_rinex_val_result")
+        _det_min_el = _prev_val_r.get("min_rinex_el_deg") if isinstance(_prev_val_r, dict) else None
+        opt_s1, opt_s2, opt_s3 = st.columns([1.15, 1.05, 1.15], vertical_alignment="bottom")
+        with opt_s1:
+            tab4_cutoff_deg = float(
+                st.slider(
+                    "Kot odseka za RINEX primerjavo (Cutoff) [°]"
+                    if lang == "sl"
+                    else "Elevation Cutoff for RINEX Comparison [°]",
+                    min_value=0,
+                    max_value=45,
+                    step=1,
+                    key="ws5_rinex_val_cutoff",
+                )
+            )
+            if _det_min_el is not None and math.isfinite(float(_det_min_el)):
+                st.caption(
+                    f"📐 Min. elevacija v RINEX: **{float(_det_min_el):.1f}°** (premik drsnika takoj posodobi rezultate)"
+                    if lang == "sl"
+                    else f"📐 Min. elevation in RINEX: **{float(_det_min_el):.1f}°** (slider updates results instantly)"
+                )
+        with opt_s2:
             filter_cutoff_val = st.checkbox(
-                f"Primerjaj samo nad izbranim kotom odseka (Cutoff: {float(cutoff_deg):.0f}°)"
+                f"Primerjaj samo nad Cutoff ({tab4_cutoff_deg:.0f}°)"
                 if lang == "sl"
-                else f"Compare only above selected cutoff angle (Cutoff: {float(cutoff_deg):.0f}°)",
+                else f"Compare only above Cutoff ({tab4_cutoff_deg:.0f}°)",
                 value=True,
                 key="ws5_rinex_val_filter_cutoff",
                 help=(
@@ -13538,11 +13636,11 @@ def _render_gnss_rinex_validation_tab(
                     else "Satellites tracked by the receiver below the selected elevation cutoff are not falsely counted as FN."
                 ),
             )
-        with opt_f2:
+        with opt_s3:
             excl_unhealthy_val = st.checkbox(
-                "Izključi satelite brez opazovanj pri >45° (npr. E14/E18) iz statistike ovir"
+                "Izključi satelite brez opazovanj pri >45° (npr. E14/E18)"
                 if lang == "sl"
-                else "Exclude satellites with 0 obs above 45° (e.g. E14/E18) from obstacle stats",
+                else "Exclude 0-obs satellites above 45° (e.g. E14/E18)",
                 value=True,
                 key="ws5_rinex_val_excl_unhealthy",
                 help=(
@@ -13704,7 +13802,7 @@ def _render_gnss_rinex_validation_tab(
                         rinex_data,
                         orbits_data,
                         hor_mask,
-                        elev_mask_deg=float(cutoff_deg),
+                        elev_mask_deg=float(tab4_cutoff_deg),
                         polar_sky_mask=polar_mask_arr,
                         use_polar_sky_mask=use_polar_2d,
                         filter_below_cutoff=bool(filter_cutoff_val),
@@ -13733,8 +13831,7 @@ def _render_gnss_rinex_validation_tab(
                             "change_overlay_bounds_4326": sim_for_overlays.get("change_overlay_bounds_4326") or _s2_v.get("change_overlay_bounds_4326") or _bnds_v,
                             "svf_pct": sim_for_overlays.get("svf_pct"),
                         }
-                    val_res["map_overlays"] = map_ov
-                    val_res["rinex_meta"] = {
+                    rinex_meta_d = {
                         "filename": hdr.get("filename"),
                         "version": hdr.get("version"),
                         "receiver_type": hdr.get("receiver_type"),
@@ -13748,6 +13845,24 @@ def _render_gnss_rinex_validation_tab(
                         "duration_min": rinex_data["duration_min"],
                         "constellations": rinex_data.get("observed_constellations") or [],
                     }
+                    val_res["map_overlays"] = map_ov
+                    val_res["rinex_meta"] = rinex_meta_d
+                    st.session_state["ws5_rinex_val_inputs_cache"] = {
+                        "rinex_data": rinex_data,
+                        "orbits_data": orbits_data,
+                        "hor_mask": hor_mask,
+                        "polar_mask_arr": polar_mask_arr,
+                        "use_polar_2d": use_polar_2d,
+                        "model_lbl_sl": model_lbl_sl,
+                        "model_lbl_en": model_lbl_en,
+                        "map_ov": map_ov,
+                        "rinex_meta": rinex_meta_d,
+                    }
+                    st.session_state["ws5_rinex_val_eval_sig"] = (
+                        float(tab4_cutoff_deg),
+                        bool(filter_cutoff_val),
+                        bool(excl_unhealthy_val),
+                    )
                     st.session_state["ws5_rinex_val_result"] = val_res
                     val_st.update(
                         label="Validacija z RINEX meritvami uspešno zaključena! (Lokacija in 3D model sinhronizirana z zavihki 1–3.)"
@@ -13763,6 +13878,30 @@ def _render_gnss_rinex_validation_tab(
                         expanded=True,
                     )
                     st.error(str(exc))
+
+    # --- Instant (< 0.2 s) Live Re-Evaluation when Tab 4 Cutoff Slider or Filter Checkboxes Change ---
+    _cached_in = st.session_state.get("ws5_rinex_val_inputs_cache")
+    _cur_eval_sig = (float(tab4_cutoff_deg), bool(filter_cutoff_val), bool(excl_unhealthy_val))
+    if isinstance(_cached_in, dict) and st.session_state.get("ws5_rinex_val_eval_sig") != _cur_eval_sig:
+        try:
+            _re_val = compare_prediction_with_rinex(
+                _cached_in["rinex_data"],
+                _cached_in["orbits_data"],
+                _cached_in["hor_mask"],
+                elev_mask_deg=float(tab4_cutoff_deg),
+                polar_sky_mask=_cached_in.get("polar_mask_arr"),
+                use_polar_sky_mask=bool(_cached_in.get("use_polar_2d", False)),
+                filter_below_cutoff=bool(filter_cutoff_val),
+                exclude_unhealthy_prns=bool(excl_unhealthy_val),
+                model_label_sl=str(_cached_in.get("model_lbl_sl") or "3D model ovir"),
+                model_label_en=str(_cached_in.get("model_lbl_en") or "3D obstacle model"),
+            )
+            _re_val["map_overlays"] = _cached_in.get("map_ov") or {}
+            _re_val["rinex_meta"] = _cached_in.get("rinex_meta") or {}
+            st.session_state["ws5_rinex_val_result"] = _re_val
+            st.session_state["ws5_rinex_val_eval_sig"] = _cur_eval_sig
+        except Exception:
+            pass
 
     # --- Render Validation Results ---
     val_res_cur: dict[str, Any] | None = st.session_state.get("ws5_rinex_val_result")
@@ -13981,13 +14120,7 @@ def _render_gnss_rinex_validation_tab(
             tooltip=f"📡 RINEX ({rmeta.get('filename') or 'obs'})",
         ).add_to(m_rnx)
         folium.LayerControl(collapsed=True).add_to(m_rnx)
-        st_folium(
-            m_rnx,
-            height=380,
-            use_container_width=True,
-            returned_objects=[],
-            key="ws5_rinex_val_obs_map",
-        )
+        components.html(m_rnx._repr_html_(), height=420, scrolling=False)
 
     # Chart 1 — 4-State Validation Polar Skyplot
     st.markdown(
@@ -14292,6 +14425,52 @@ def _render_gnss_rinex_validation_tab(
             )
             st.session_state["pending_workspace"] = "ws_ai"
             st.rerun()
+
+    # 1-Click Geodetski elaborat (.html printable to PDF + .md)
+    st.markdown(
+        "#### 📄 Geodetski elaborat (celotno poročilo za tisk / PDF)"
+        if lang == "sl"
+        else "#### 📄 Geodetic Survey Report (Printable HTML / PDF)"
+    )
+    _el_r1, _el_r2 = st.columns(2)
+    try:
+        from report_generator import build_geodetic_elaborat_html, build_geodetic_elaborat_md
+        _gnss_res_for_rep = st.session_state.get("ws5_gnss_result")
+        _elab_ctx = {
+            "location_name": str(rmeta.get("marker_name") or rmeta.get("filename") or st.session_state.get("gnss_location_name") or "GNSS točka"),
+            "lat": float(rmeta.get("lat") or station_lat),
+            "lon": float(rmeta.get("lon") or station_lon),
+            "gnss_res": _gnss_res_for_rep if isinstance(_gnss_res_for_rep, dict) and _gnss_res_for_rep else None,
+            "rinex_val": val_res_cur,
+        }
+        _elab_html_b = build_geodetic_elaborat_html(_elab_ctx, lang=lang)
+        _elab_md_b = build_geodetic_elaborat_md(_elab_ctx, lang=lang)
+        with _el_r1:
+            st.download_button(
+                "📄 Prenesi celoten Geodetski elaborat (.html / tisk v PDF)"
+                if lang == "sl"
+                else "📄 Download Full Geodetic Report (.html / Print to PDF)",
+                data=_elab_html_b,
+                file_name=f"GeoSatPlan_Elaborat_{base_fn}.html",
+                mime="text/html",
+                type="primary",
+                width="stretch",
+                key="ws5_rinex_val_dl_elaborat_html",
+            )
+        with _el_r2:
+            st.download_button(
+                "📝 Prenesi povzetek elaborata (.md)"
+                if lang == "sl"
+                else "📝 Download Report Summary (.md)",
+                data=_elab_md_b,
+                file_name=f"GeoSatPlan_Elaborat_{base_fn}.md",
+                mime="text/markdown",
+                width="stretch",
+                key="ws5_rinex_val_dl_elaborat_md",
+            )
+    except Exception as _rep_err:
+        st.caption(f"Elaborat ni na voljo: {_rep_err}")
+
 
 
 @st.fragment

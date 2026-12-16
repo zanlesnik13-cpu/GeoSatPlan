@@ -26,6 +26,26 @@ Kronološki pregled razvoja geodetske spletne platforme **GeoSat Plan**, urejen 
 
 ---
 
+## [2026-12-16] — Odprava zatikanja zemljevida pri RINEX validaciji, lokalni drsnik `Cutoff` v Zavihku 4 in 1-klik generator `Geodetski elaborat`
+
+### Dodano (`Added`)
+- **Nov modul `report_generator.py` — 1-klik generator geodetskega elaborata (`📄 Geodetski elaborat`):**
+  - Generira samostojen, za tisk A4/PDF oblikovan **HTML elaborat** (`@page` / `@media print` CSS + vgrajeni vektorski **SVG Polar Skyplot** in **SVG graf števila satelitov in PDOP** za RINEX sejo) ter čist **Markdown povzetek (`.md`)** brez težkih odvisnosti (samo Python stdlib + NumPy).
+  - Podpira tako **celoten GNSS + 3D model ovir + 360° fotografija + RINEX validacija elaborat** (`build_geodetic_elaborat_html` / `build_geodetic_elaborat_md` v Zavihku 3 in Zavihku 4) kot **Qxx elaborat geodetske mreže okoli objekta** (`build_network_elaborat_html` / `build_network_elaborat_md` v `Avtomatska mreža okoli objekta`).
+  - Vključuje samodejni strokovni geodetski zaključek z analizo točnosti, PDOP in azimutnih odstopanj (vključno z oceno povprečnega roba FN pri elevaciji ovir).
+- **Lokalni drsnik `Kot odseka za RINEX primerjavo (Cutoff) [°]` (`0°–45°`) neposredno v Zavihku 4 (`app.py`):**
+  - Prikazuje zaznano najnižjo elevacijo v RINEX datoteki (`Min. elevacija v RINEX: X,X°`) in ob premiku drsnika ali preklopu filtrov v `< 0,2 s` v živo ponovno izračuna validacijski Skyplot, Ganttov diagram, KPI kartice in tabele iz predpomnjenih vhodov (`ws5_rinex_val_inputs_cache`) brez ponovnega branja RINEX ali prenosa SP3 orbit.
+
+### Izboljšano (`Changed / Improved`)
+- **Odprava zatikanja zemljevida pri velikih (50+ MB) RINEX datotekah (`app.py`):**
+  - Razčlenjena vsebina RINEX se predpomni po podpisu `(ime_datoteke, velikost)` v `st.session_state["rinex_parsed_cache"]`, zato se `rnx_file.getvalue()` in `parse_rinex_obs(...)` nikoli več ne ponavljata ob klikih na zemljevid, premiku drsnikov ali preklopu zavihkov.
+  - Vgrajeni 3D zemljevid ovir v Zavihku 4 se izrisuje prek statičnega `components.html(m_rnx._repr_html_(), height=420)` brez dvosmernih Streamlit rerun dogodkov (`st_folium`).
+
+### Prizadeti moduli (`Modules`)
+- `report_generator.py` (nov), `app.py`, `README.md`, `CHANGELOG.md`
+
+---
+
 ## [2026-12-15] — 360° sklenjen obroč okoli vseh strani objekta, stroga izločitev sosednjih streh (`≥ 2,5 m`) in pravi 3D SVF sloj v zavihkih po točkah
 
 ### Dodano (`Added`)
