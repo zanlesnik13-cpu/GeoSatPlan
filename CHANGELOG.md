@@ -26,6 +26,23 @@ Kronološki pregled razvoja geodetske spletne platforme **GeoSat Plan**, urejen 
 
 ---
 
+## [2026-12-16] — Strojno učenje (ML) na ortofotu `0,25 m` za zaznavo dodatnih stavb in dreves + časovna posodobitev s Sentinel-2 (`ortho_ml.py`)
+
+### Dodano (`Added`)
+- **Nov lahek ML modul `ortho_ml.py` (NumPy + OpenCV + `scikit-learn` RandomForest, varno znotraj 1 GB RAM brez PyTorch/TensorFlow):**
+  - **`fetch_orthophoto_patch`:** samodejno zajame `512 × 512` RGB izrez (`±220 m`) iz uradnega **GURS DOF 0,25 m WMS** (v Sloveniji) ali globalno iz **Esri World Imagery** (`EPSG:3857`), predpomnjen v `@st.cache_data(max_entries=2, ttl=900)`.
+  - **`detect_orthophoto_trees`:** na visoki ločljivosti združuje vegetacijska indeksa `ExG` in `VARI` z lokalno teksturo in notranjim samozasenčenjem krošenj (`7×7` kontrast), s čimer zanesljivo loči 3D krošnje dreves od ravnih travnikov.
+  - **`detect_orthophoto_buildings_ml`:** samonadzorovano učenje v prizoru (*in-scene self-supervised learning*) — iz 12 značilnosti (`RGB`, `CIE Lab`, `HSV`, `ExG`, `Sobel`, lokalna `5×5` varianca) in znanih lokalnih streh OSM nauči lahek `RandomForestClassifier(n_estimators=25, max_depth=8)` (ali barvno/geometrijsko hevristiko, če OSM stavb ni) ter z morfološkim filtriranjem površine (`20–5000 m²`) in kompaktnosti (`solidity ≥ 0,55`) zazna **nemapirane stavbe** (`ml_new_buildings_mask`).
+  - **`apply_sentinel2_change_updates`:** uskladi model ovir z najnovejšim brezoblačnim **Sentinel-2 (10 m)** — posekana drevesa (`NDVI < 0,26`, `ΔNDVI < -0,22`) izniči (`tree_h = 0`), novogradnje (`ΔNDVI < -0,22`, `ΔNDBI > 0,12`, `NDBI > 0,02`) pa doda kot nove ovire (`8,5 m`).
+- **Integracija v 3D model ovir in UI (`gnss_plan.py`, `app.py`, `i18n.py`, `requirements.txt`):**
+  - Nova kljukica **`🧠 ML zaznava dodatnih stavb in dreves iz ortofota (0,25 m) + posodobitev s Sentinel-2`** v `Nastavitve modela ovir` (privzeto vklopljena).
+  - Nov preklopni sloj **`🧠 ML zaznane stavbe (ortofoto) & S2 spremembe`** v `LayerControl` (`show=False` privzeto; magenta = ML nemapirane stavbe, jantarna = S2 novogradnje, cijan = S2 poseki) ter 1-vrstični povzetek zaznanih sprememb pod zemljevidom.
+
+### Prizadeti moduli (`Modules`)
+- `ortho_ml.py` (nov), `gnss_plan.py`, `app.py`, `i18n.py`, `requirements.txt`, `README.md`, `CHANGELOG.md`
+
+---
+
 ## [2026-12-16] — Odprava sivega zemljevida in manjkajočega `LayerControl` v `Avtomatska mreža okoli objekta (Qxx)` ter enotna privzeta elevacijska maska `10°`
 
 ### Popravljeno (`Fixed`)

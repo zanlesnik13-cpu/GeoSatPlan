@@ -12551,6 +12551,18 @@ def _build_gnss_open_sky_folium_map(
             name="🟠 Zaznane spremembe (novogradnje / poseki)" if lang == "sl" else "🟠 Detected Changes (new buildings / felling)",
         ).add_to(m_sky)
 
+    ml_ov_uri = gnss_res.get("ortho_ml_overlay_uri") or (s2_inf.get("ortho_ml_overlay_uri") if isinstance(s2_inf, dict) else None)
+    ml_ov_bnds = gnss_res.get("ortho_ml_bounds_4326") or (s2_inf.get("ortho_ml_bounds_4326") if isinstance(s2_inf, dict) else None) or open_sky_bnds
+    if ml_ov_uri and ml_ov_bnds:
+        folium.raster_layers.ImageOverlay(
+            image=ml_ov_uri,
+            bounds=ml_ov_bnds,
+            opacity=0.82,
+            zindex=325,
+            show=False,
+            name="🧠 ML zaznane stavbe (ortofoto) & S2 spremembe" if lang == "sl" else "🧠 ML Detected Buildings (Orthophoto) & S2 Changes",
+        ).add_to(m_sky)
+
     # Distance rings around station (100 m, 200 m, 280 m)
     for r_m, dash_a in ((100, "4 4"), (200, "4 4"), (280, "2 6")):
         folium.Circle(
@@ -13098,6 +13110,23 @@ def _render_gnss_open_sky_map_fragment(gnss_res: dict[str, Any], lang: str, key_
             ch_msg = str(ch_det.get("warning_sl" if lang == "sl" else "warning_en") or "").strip()
             if ch_msg:
                 st.info(f"🔄 {ch_msg}")
+        _ml_inf = gnss_res.get("ortho_ml_info") or (s2_inf.get("ortho_ml_info") if isinstance(s2_inf, dict) else None)
+        if isinstance(_ml_inf, dict) and _ml_inf.get("ok"):
+            _ml_cnt = int(_ml_inf.get("ml_extra_building_count") or 0)
+            _ml_bm2 = float(_ml_inf.get("ml_extra_building_m2") or 0.0)
+            _ml_s2_nb = float(_ml_inf.get("s2_newbuild_m2") or 0.0)
+            _ml_s2_cl = float(_ml_inf.get("s2_cleared_tree_m2") or 0.0)
+            if _ml_cnt > 0 or _ml_s2_nb > 0.0 or _ml_s2_cl > 0.0:
+                _s2_tot = _ml_s2_nb + _ml_s2_cl
+                st.caption(
+                    f"🧠 **ML ortofoto ({_ml_inf.get('ortho_source', '0,25 m')}):** "
+                    f"+{_ml_cnt} nemapiranih stavb ({_ml_bm2:.0f} m²) · "
+                    f"S2 posodobitev: {_s2_tot:.0f} m² (novogradnje {_ml_s2_nb:.0f} m², posek {_ml_s2_cl:.0f} m²)"
+                    if lang == "sl"
+                    else f"🧠 **Orthophoto ML ({_ml_inf.get('ortho_source', '0.25 m')}):** "
+                    f"+{_ml_cnt} unmapped buildings ({_ml_bm2:.0f} m²) · "
+                    f"S2 update: {_s2_tot:.0f} m² (new build {_ml_s2_nb:.0f} m², cleared {_ml_s2_cl:.0f} m²)"
+                )
         if isinstance(near_pt, dict):
             st.info(
                 f"🎯 **{'Predlagana najbližja odprta točka' if lang == 'sl' else 'Nearest Optimal Open-Sky Point'}:** "
@@ -24317,6 +24346,11 @@ def main() -> None:
                         step=1,
                         key="tab7_bldg_h",
                     )
+                gnss_use_ortho_ml = st.checkbox(
+                    t("gnss_use_ortho_ml_label", lang=lang),
+                    value=True,
+                    key="tab7_use_ortho_ml",
+                )
 
             from lidar_gurs import get_gurs_lidar_tile_info
 
@@ -25152,6 +25186,7 @@ def main() -> None:
                         lidar_data=_lidar_data_run,
                         lidar_dynamic_update=bool(_lidar_dyn_toggle),
                         auto_fetch_lidar=bool(_lidar_auto_toggle and not _lidar_files),
+                        use_ortho_ml=bool(gnss_use_ortho_ml),
                         progress_cb=_on_gnss_prog,
                     )
                     _emit_step(3)

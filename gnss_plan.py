@@ -2688,6 +2688,21 @@ def fetch_copernicus_dem_mask(
     return mask_deg, h_sta, ok
 
 
+try:
+    import streamlit as _st_ortho
+    _ortho_cache_dec = _st_ortho.cache_data(max_entries=2, ttl=900, show_spinner=False)
+except Exception:
+    def _ortho_cache_dec(fn):  # type: ignore[misc]
+        return fn
+
+
+@_ortho_cache_dec
+def _cached_fetch_orthophoto_patch(lat_r: float, lon_r: float, radius_m: float = 220.0) -> tuple[Any, Any, str, dict[str, Any]]:
+    from ortho_ml import fetch_orthophoto_patch
+
+    return fetch_orthophoto_patch(float(lat_r), float(lon_r), radius_m=float(radius_m), size_px=512, timeout=8.0)
+
+
 def fetch_sentinel2_obstacle_mask(
     lat_deg: float,
     lon_deg: float,
@@ -2700,6 +2715,7 @@ def fetch_sentinel2_obstacle_mask(
     target_epsg: str = CRS_D96TM,
     lidar_data: dict[str, Any] | None = None,
     lidar_dynamic_update: bool = True,
+    use_ortho_ml: bool = True,
 ) -> dict[str, Any]:
     """Stream the clearest 10 m Sentinel-2 L2A scene + ESA WorldCover 10 m + optional 2 m GURS LiDAR.
 
@@ -3192,6 +3208,77 @@ def fetch_sentinel2_obstacle_mask(
                         except Exception:
                             change_overlay_uri = None
 
+                    # Optional In-Scene Orthophoto ML (0.25 m GURS DOF / Esri) + Sentinel-2 Temporal Change Fusion
+                    ortho_ml_info: dict[str, Any] = {}
+                    ortho_ml_overlay_uri: str | None = None
+                    ortho_ml_bounds: list[list[float]] | None = None
+                    if use_ortho_ml and not lidar_ok:
+                        try:
+                            from ortho_ml import run_ortho_ml_fusion
+
+                            _o_rgb, _o_bnds, _o_src, _o_meta = _cached_fetch_orthophoto_patch(
+                                round(float(lat_deg), 4), round(float(lon_deg), 4), radius_m=220.0
+                            )
+                            _base_t_for_ml = (
+                                meta_canopy_eff
+                                if meta_canopy_eff is not None
+                                else osm_tree_h_5m
+                            )
+                            ml_res = run_ortho_ml_fusion(
+                                lat_deg,
+                                lon_deg,
+                                x_eff,
+                                y_eff,
+                                target_epsg,
+                                osm_bldg_h_arr=osm_bldg_h_5m,
+                                tree_h_arr=_base_t_for_ml,
+                                s2_ndvi_latest=ndvi_eff,
+                                s2_ndbi_latest=ndbi_eff,
+                                radius_m=220.0,
+                                prefetched_rgb=_o_rgb,
+                                prefetched_geo_meta=_o_meta,
+                                prefetched_bounds=_o_bnds,
+                                prefetched_source=_o_src,
+                            )
+                            if isinstance(ml_res, dict) and ml_res.get("ok"):
+                                _ml_b_extra = ml_res.get("ml_extra_bldg_h_grid")
+                                if _ml_b_extra is not None and np.any(_ml_b_extra > 0.5):
+                                    if osm_bldg_h_5m is None:
+                                        osm_bldg_h_5m = _ml_b_extra.astype(np.float32)
+                                    else:
+                                        osm_bldg_h_5m = np.where(
+                                            osm_bldg_h_5m <= 0.5,
+                                            np.maximum(osm_bldg_h_5m, _ml_b_extra),
+                                            osm_bldg_h_5m,
+                                        ).astype(np.float32)
+                                _ml_t_extra = ml_res.get("ml_extra_tree_h_grid")
+                                if _ml_t_extra is not None and np.any(_ml_t_extra > 0.5):
+                                    if osm_tree_h_5m is None:
+                                        osm_tree_h_5m = _ml_t_extra.astype(np.float32)
+                                    else:
+                                        osm_tree_h_5m = np.maximum(osm_tree_h_5m, _ml_t_extra).astype(np.float32)
+                                _s2_cl_ml = ml_res.get("s2_cleared_mask")
+                                if _s2_cl_ml is not None and np.any(_s2_cl_ml):
+                                    cleared_canopy_mask = (
+                                        (cleared_canopy_mask | _s2_cl_ml)
+                                        if cleared_canopy_mask is not None
+                                        else _s2_cl_ml
+                                    )
+                                ortho_ml_overlay_uri = ml_res.get("ml_overlay_uri")
+                                ortho_ml_bounds = open_sky_bounds_eff if ortho_ml_overlay_uri else None
+                                ortho_ml_info = {
+                                    "ok": True,
+                                    "ortho_source": ml_res.get("ortho_source") or "",
+                                    "ml_method": ml_res.get("ml_method") or "",
+                                    "ml_extra_building_m2": float(ml_res.get("ml_extra_building_m2") or 0.0),
+                                    "ml_extra_building_count": int(ml_res.get("ml_extra_building_count") or 0),
+                                    "ml_refined_tree_m2": float(ml_res.get("ml_refined_tree_m2") or 0.0),
+                                    "s2_newbuild_m2": float(ml_res.get("s2_newbuild_m2") or 0.0),
+                                    "s2_cleared_tree_m2": float(ml_res.get("s2_cleared_tree_m2") or 0.0),
+                                }
+                        except Exception as ml_exc:
+                            logger.debug("Orthophoto ML fusion skipped: %s", ml_exc)
+
                     ix0_eff = int(np.argmin(np.abs(x_eff - float(sta_e)))) if x_eff.size else 0
                     iy0_eff = int(np.argmin(np.abs(y_eff - float(sta_n)))) if y_eff.size else 0
 
@@ -3210,6 +3297,9 @@ def fetch_sentinel2_obstacle_mask(
                         meta_canopy_h_arr=meta_canopy_eff,
                         cleared_canopy_mask=cleared_canopy_mask,
                     )
+                    if ortho_ml_info.get("ok"):
+                        _o_tag = "Ortofoto ML (0,25 m)" if "GURS" in str(ortho_ml_info.get("ortho_source", "")) else "Ortofoto ML (Esri)"
+                        lc_source = f"{lc_source} + {_o_tag} + Sentinel-2 spremembe"
                     if meta_canopy_eff is None and "Meta/WRI" not in str(lc_source):
                         lc_source = f"{lc_source} (Meta/WRI GEE nedostopen)"
                     obs_mask, obs_cls = compute_obstacle_mask_from_s2_indices(
@@ -3259,6 +3349,9 @@ def fetch_sentinel2_obstacle_mask(
                     "lidar_active": lidar_ok,
                     "change_overlay_uri": change_overlay_uri,
                     "change_overlay_bounds_4326": change_overlay_bounds,
+                    "ortho_ml_info": ortho_ml_info if not lidar_ok else {},
+                    "ortho_ml_overlay_uri": ortho_ml_overlay_uri if not lidar_ok else None,
+                    "ortho_ml_bounds_4326": ortho_ml_bounds if not lidar_ok else None,
                     "worldcover_arr": wc_eff,
                     "green_refl": green_eff,
                     "swir1_refl": swir1_eff,
@@ -3583,6 +3676,7 @@ def run_gnss_mission_plan(
     lidar_data: dict[str, Any] | None = None,
     lidar_dynamic_update: bool = True,
     auto_fetch_lidar: bool = False,
+    use_ortho_ml: bool = True,
     method_hint: str = "auto",
     progress_cb: Callable[[float, str], None] | None = None,
 ) -> dict[str, Any]:
@@ -3736,6 +3830,7 @@ def run_gnss_mission_plan(
             target_epsg=target_epsg,
             lidar_data=lidar_data if has_valid_lidar else None,
             lidar_dynamic_update=bool(lidar_dynamic_update),
+            use_ortho_ml=bool(use_ortho_ml),
         )
         # If Sentinel-2 STAC failed but GURS LiDAR is available, run LiDAR + OSM fusion directly!
         if not s2_info.get("ok") and has_valid_lidar and lidar_data is not None:
@@ -4283,6 +4378,9 @@ def run_gnss_mission_plan(
         "lidar_fallback_note_en": lidar_fallback_note_en,
         "change_overlay_uri": s2_info.get("change_overlay_uri"),
         "change_overlay_bounds_4326": s2_info.get("change_overlay_bounds_4326"),
+        "ortho_ml_info": s2_info.get("ortho_ml_info"),
+        "ortho_ml_overlay_uri": s2_info.get("ortho_ml_overlay_uri"),
+        "ortho_ml_bounds_4326": s2_info.get("ortho_ml_bounds_4326"),
         "meta_canopy_status": s2_info.get("meta_canopy_status"),
         "meta_canopy_overlay_uri": s2_info.get("meta_canopy_overlay_uri"),
         "meta_canopy_bounds_4326": s2_info.get("meta_canopy_bounds_4326"),
