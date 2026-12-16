@@ -26,6 +26,16 @@ Kronološki pregled razvoja geodetske spletne platforme **GeoSat Plan**, urejen 
 
 ---
 
+## [2026-12-16] — Popravek napake `dual_fisheye_half` pri nalaganju 360° Dual-Fisheye fotografij na Streamlit Cloud
+
+### Popravljeno (`Fixed`)
+- **Odpravljena napaka `segment_sky_and_obstacles() got an unexpected keyword argument 'dual_fisheye_half'` (`app.py`, `sky_photo.py`):** `_load_sky_photo_module()` zdaj ob vročem nalaganju (*hot-deploy*) na Streamlit Cloud preveri prisotnost `select_dual_fisheye_sky_half`, parametra `dual_fisheye_half` v podpisu `segment_sky_and_obstacles(...)` ter čas spremembe datoteke (`mtime`) in samodejno znova naloži `sky_photo`, tako da zastarel modul v `sys.modules` nikoli več ne povzroči napake.
+
+### Prizadeti moduli (`Modules`)
+- `app.py`, `sky_photo.py`, `CHANGELOG.md`
+
+---
+
 ## [2026-12-16] — Samodejna zaznava 360° dvojnega ribjega oka (Dual-Fisheye), prikaz mreže in vizur na karti posamezne točke ter okrepljena ML zaznava podeželskih streh in 360° obroča
 
 ### Dodano (`Added`)

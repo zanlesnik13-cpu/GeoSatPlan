@@ -13024,14 +13024,40 @@ def _run_sky_photo_segmentation_cached(
 def _load_sky_photo_module() -> Any:
     """Import sky_photo safely, reloading if Streamlit Cloud cached an older module version during hot deploy."""
     import importlib
+    import inspect
+    import os
     import sky_photo as _sp_mod
 
-    if (
+    needs_reload = (
         not hasattr(_sp_mod, "average_exif_locations")
         or not hasattr(_sp_mod, "stitch_multi_sky_photos")
         or not hasattr(_sp_mod, "compute_fov_from_focal_35mm")
-    ):
+        or not hasattr(_sp_mod, "select_dual_fisheye_sky_half")
+    )
+    if not needs_reload:
+        try:
+            sig_params = inspect.signature(_sp_mod.segment_sky_and_obstacles).parameters
+            if "dual_fisheye_half" not in sig_params:
+                needs_reload = True
+        except Exception:
+            needs_reload = True
+    if not needs_reload:
+        try:
+            sp_file = getattr(_sp_mod, "__file__", None)
+            cur_mtime = os.path.getmtime(sp_file) if sp_file and os.path.exists(sp_file) else None
+            cached_mtime = getattr(_sp_mod, "_geosat_loaded_mtime", None)
+            if cur_mtime is not None and cached_mtime is not None and cur_mtime != cached_mtime:
+                needs_reload = True
+        except Exception:
+            pass
+    if needs_reload:
         _sp_mod = importlib.reload(_sp_mod)
+    try:
+        sp_file = getattr(_sp_mod, "__file__", None)
+        if sp_file and os.path.exists(sp_file):
+            setattr(_sp_mod, "_geosat_loaded_mtime", os.path.getmtime(sp_file))
+    except Exception:
+        pass
     return _sp_mod
 
 
