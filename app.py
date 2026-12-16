@@ -10695,20 +10695,7 @@ def _render_gnss_object_network_designer(
         max_zoom=21,
     )
     _ObjFullscreen(position="topleft").add_to(m_obj)
-    for k_b in BASEMAP_KEYS:
-        spec_b = BASEMAP_SPECS[k_b]
-        tkw: dict[str, Any] = {
-            "tiles": spec_b["tiles"],
-            "name": t(spec_b["label_key"], lang=lang),
-            "overlay": False,
-            "control": True,
-            "show": (k_b == "satellite" and not in_si_cur),
-            "max_zoom": int(spec_b["max_zoom"]),
-        }
-        if spec_b["attr"]:
-            tkw["attr"] = spec_b["attr"]
-        folium.TileLayer(**tkw).add_to(m_obj)
-    add_gurs_dof_basemap(m_obj, lang=lang, show=in_si_cur)
+    _add_standard_basemaps(m_obj, active_key="satellite", lang=lang)
 
     if manual_draw_obj:
         _ObjDraw(
@@ -10757,7 +10744,7 @@ def _render_gnss_object_network_designer(
             center=st.session_state["objnet_map_center"],
             zoom=int(st.session_state["objnet_map_zoom"]),
             height=430,
-            width=None,
+            use_container_width=True,
             returned_objects=["all_drawings", "last_active_drawing"] if manual_draw_obj else ["last_clicked"],
             key="gnss_objnet_draw_map" if manual_draw_obj else "gnss_objnet_click_map",
         )
@@ -10917,7 +10904,7 @@ def _render_gnss_object_network_designer(
                     )
                     net_res = compute_network_per_station_gnss(
                         net_res,
-                        elev_mask_deg=float(st.session_state.get("ws5_cutoff", 15.0)),
+                        elev_mask_deg=float(st.session_state.get("ws5_cutoff", 10.0)),
                         use_live_tle=True,
                     )
                     st.session_state["ws5_objnet_result"] = net_res
@@ -11042,20 +11029,7 @@ def _render_gnss_object_network_designer(
         max_zoom=21,
     )
     _ObjFullscreen(position="topleft").add_to(m_net)
-    for k_b in BASEMAP_KEYS:
-        spec_b = BASEMAP_SPECS[k_b]
-        tkw = {
-            "tiles": spec_b["tiles"],
-            "name": t(spec_b["label_key"], lang=lang),
-            "overlay": False,
-            "control": True,
-            "show": (k_b == "satellite" and not in_si_res),
-            "max_zoom": int(spec_b["max_zoom"]),
-        }
-        if spec_b["attr"]:
-            tkw["attr"] = spec_b["attr"]
-        folium.TileLayer(**tkw).add_to(m_net)
-    add_gurs_dof_basemap(m_net, lang=lang, show=in_si_res)
+    _add_standard_basemaps(m_net, active_key="satellite", lang=lang)
 
     if has_svf_ov:
         folium.raster_layers.ImageOverlay(
@@ -11252,7 +11226,7 @@ def _render_gnss_object_network_designer(
                 re_res = re_adjust_network_from_edited_stations(net_res_cur, ed_payload, ellipse_scale=float(ell_scale))
                 re_res = compute_network_per_station_gnss(
                     re_res,
-                    elev_mask_deg=float(st.session_state.get("ws5_cutoff", 15.0)),
+                    elev_mask_deg=float(st.session_state.get("ws5_cutoff", 10.0)),
                     use_live_tle=True,
                 )
             st.session_state["ws5_objnet_result"] = re_res
@@ -11887,7 +11861,7 @@ def _render_ws_gnss_multipoint_mode(
             "Elevacijska maska [°]" if lang == "sl" else "Elevation cutoff [°]",
             min_value=5,
             max_value=30,
-            value=15,
+            value=10,
             step=1,
             key="ws5_mp_cutoff",
         )
@@ -16886,7 +16860,7 @@ def _render_ai_chat_analysis_fragment(
                     pw_g["tab7_plan_date"] = datetime.strptime(str(g_res.get("plan_date", "")), "%Y-%m-%d").date()
                 except Exception:
                     pass
-                pw_g["tab7_cutoff_deg"] = int(round(float(g_res.get("cutoff_deg", 15.0))))
+                pw_g["tab7_cutoff_deg"] = int(round(float(g_res.get("cutoff_deg", 10.0))))
                 pw_g["ws5_gnss_session_hours"] = (
                     int(g_res.get("session_start_hour", 6)),
                     int(g_res.get("session_end_hour", 18)),
@@ -24316,7 +24290,7 @@ def main() -> None:
                     t("gnss_cutoff_label"),
                     min_value=5,
                     max_value=30,
-                    value=15,
+                    value=10,
                     step=1,
                     key="tab7_cutoff_deg",
                 )
@@ -25297,7 +25271,7 @@ def main() -> None:
                     "session_start_hour": _q_sh,
                     "session_end_hour": _q_eh,
                     "ant_height_m": float(gnss_res.get("ant_height_m", 2.0)),
-                    "cutoff_deg": float(gnss_res.get("cutoff_deg", 15.0)),
+                    "cutoff_deg": float(gnss_res.get("cutoff_deg", 10.0)),
                     "constellations": list(gnss_res.get("constellations") or list(GNSS_CONSTELLATIONS)),
                     "location_name": _q_loc or f"WGS84 ({_q_lat:.6f}°, {_q_lon:.6f}°)",
                     "gnss_result": gnss_res,

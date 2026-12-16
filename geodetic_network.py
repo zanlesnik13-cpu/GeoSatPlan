@@ -1260,7 +1260,7 @@ def optimize_network_around_object(
                 station_e=cent_e,
                 station_n=cent_n,
                 terrain_mask_deg=terrain_mask_c,
-                cutoff_deg=15.0,
+                cutoff_deg=10.0,
                 ant_height_m=h_inst_m,
                 target_epsg=target_epsg,
                 prebuilt_obs_h=obs_h_grid,
@@ -1909,7 +1909,7 @@ def compute_network_per_station_gnss(
     net_res: dict[str, Any],
     *,
     dt_utc: Any = None,
-    elev_mask_deg: float = 15.0,
+    elev_mask_deg: float = 10.0,
     constellations: Sequence[str] | None = None,
     use_live_tle: bool = True,
 ) -> dict[str, Any]:

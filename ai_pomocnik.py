@@ -2518,7 +2518,7 @@ def build_analysis_context_dict(
                 "ephemeris_epoch_utc": str(ep_m.get("ephemeris_epoch_utc") or ""),
                 "constellations": list(g_res.get("constellations") or list(GNSS_CONSTELLATIONS)),
                 "plan_date": str(g_res.get("plan_date") or ""),
-                "cutoff_deg": float(g_res.get("cutoff_deg", 15.0)),
+                "cutoff_deg": float(g_res.get("cutoff_deg", 10.0)),
                 "kp_info": kp_i,
                 "strategy": strat,
                 "horizon_sectors_top": horizon_sectors[:5],
@@ -3783,7 +3783,7 @@ def execute_ai_plan(
             c for c in (plan.get("constellations") or list(GNSS_CONSTELLATIONS))
             if c in GNSS_CONSTELLATIONS
         ) or tuple(GNSS_CONSTELLATIONS)
-        gnss_cutoff = float(_sfloat(plan.get("cutoff_deg"), 15.0))
+        gnss_cutoff = float(_sfloat(plan.get("cutoff_deg"), 10.0))
         gnss_cutoff = max(5.0, min(35.0, gnss_cutoff))
         gnss_sh = max(0, min(23, int(_sint(plan.get("start_hour"), 7))))
         gnss_eh = max(gnss_sh + 1, min(24, int(_sint(plan.get("end_hour"), 18))))
@@ -6551,7 +6551,7 @@ def extract_gnss_plan_params(message: str) -> dict[str, Any]:
             pass
 
     # Elevation cutoff mask
-    cutoff_deg = 15.0
+    cutoff_deg = 10.0
     m_cut = re.search(r"(?:mask[aeu]?|cutoff|elevacij\w*)\s*(?:kot\w*)?\s*(\d{1,2})\s*°?", norm)
     if m_cut:
         try:
@@ -8635,7 +8635,7 @@ def _generate_local_conversational_reply(
                     f"### 3. Kako prilagoditi in izboljšati izmero na terenu\n"
                     f"- **Optimalna časovna okna:** **{wins}**.\n"
                     f"- **Nastavitve sprejemnika:** vklopite vse 4 sisteme (`GPS + GLONASS + Galileo + BeiDou`), "
-                    f"uporabite višji drog (`2,5–3,0 m`) ali stativ ter preverite elevacijsko masko (`{analysis_context.get('cutoff_deg', 15):.0f}°`).{sug_line}\n\n"
+                    f"uporabite višji drog (`2,5–3,0 m`) ali stativ ter preverite elevacijsko masko (`{analysis_context.get('cutoff_deg', 10):.0f}°`).{sug_line}\n\n"
                     f"### 4. Predlog za naslednji korak\n"
                     f"- Priložite terensko fotografijo neba s stojišča za lokalno preverbo previsov/daljnovodov ali prenesite RINEX/SP3/EOM efemeride za ta datum."
                 )
@@ -9333,7 +9333,7 @@ def build_replay_spec(
             "start_hour": int(_sint(g_res.get("session_start_hour", plan.get("start_hour")), 7)),
             "end_hour": int(_sint(g_res.get("session_end_hour", plan.get("end_hour")), 18)),
             "ant_height_m": float(_sfloat(g_res.get("ant_height_m", plan.get("ant_height_m")), 2.0)),
-            "cutoff_deg": float(_sfloat(g_res.get("cutoff_deg", plan.get("cutoff_deg")), 15.0)),
+            "cutoff_deg": float(_sfloat(g_res.get("cutoff_deg", plan.get("cutoff_deg")), 10.0)),
             "constellations": list(g_res.get("constellations") or plan.get("constellations") or list(GNSS_CONSTELLATIONS)),
             "method_hint": str(plan.get("method_hint") or "auto"),
             "photo_obstruction_summary": photo_summary_str,
@@ -9507,7 +9507,7 @@ def reconstruct_plan_without_llm(
             norm_plan["start_hour"] = int(_sint(spec.get("start_hour"), 7))
             norm_plan["end_hour"] = int(_sint(spec.get("end_hour"), 18))
             norm_plan["ant_height_m"] = float(_sfloat(spec.get("ant_height_m"), 2.0))
-            norm_plan["cutoff_deg"] = float(_sfloat(spec.get("cutoff_deg"), 15.0))
+            norm_plan["cutoff_deg"] = float(_sfloat(spec.get("cutoff_deg"), 10.0))
             norm_plan["constellations"] = list(spec.get("constellations") or list(GNSS_CONSTELLATIONS))
             norm_plan["method_hint"] = str(spec.get("method_hint") or "auto")
             if spec.get("target_epsg") is not None:

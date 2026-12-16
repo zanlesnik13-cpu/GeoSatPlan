@@ -316,7 +316,7 @@ def build_geodetic_elaborat_html(context: dict[str, Any], *, lang: str = "sl") -
     cutoff_val = (
         rinex_val.get("elev_mask_deg")
         if (rinex_val and rinex_val.get("elev_mask_deg") is not None)
-        else (gnss_res.get("cutoff_deg") if gnss_res else 15.0)
+        else (gnss_res.get("cutoff_deg") if gnss_res else 10.0)
     )
     model_src = (
         (rinex_val.get("model_label_sl" if lang == "sl" else "model_label_en") if rinex_val else None)

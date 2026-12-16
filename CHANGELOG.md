@@ -26,6 +26,22 @@ Kronološki pregled razvoja geodetske spletne platforme **GeoSat Plan**, urejen 
 
 ---
 
+## [2026-12-16] — Odprava sivega zemljevida in manjkajočega `LayerControl` v `Avtomatska mreža okoli objekta (Qxx)` ter enotna privzeta elevacijska maska `10°`
+
+### Popravljeno (`Fixed`)
+- **Zanesljiva podlaga in vedno viden `LayerControl` v `Avtomatska mreža okoli objekta (Qxx)` (`app.py`):**
+  - Tako na zemljevidu za izbor objekta (`m_obj`) kot na zemljevidu rezultatov optimizirane mreže (`m_net`) je zdaj z `_add_standard_basemaps(..., active_key="satellite")` privzeta vidna podlaga vedno **`Satelitska podlaga (Esri)`** (`show=True`), medtem ko so **`🇸🇮 Ortofoto GURS (0,25 m)`**, **`Topografska karta`** in **`OpenStreetMap`** na voljo za preklop v `LayerControl` (`position="topright", collapsed=True`). Tako zemljevid na Streamlit Cloud in tablici nikoli več ne ostane prazen siv ob izpadu/zakasnitvi GURS WMS strežnika.
+  - Na zemljevidu izbora objekta (`m_obj`) je `width=None` nadomeščen z `use_container_width=True`, da je gumb `LayerControl` zgoraj desno vedno viden in dostopen tudi na ožjih zaslonih.
+
+### Izboljšano (`Changed / Improved`)
+- **Enotna privzeta elevacijska maska (`Kot odseka / Cutoff`) nastavljena na `10°` povsod (prej `15°`):**
+  - Posodobljeni privzeti parametri drsnikov in funkcij v načinih `Ena točka`, `Več točk / Območje izmere`, `Avtomatska mreža okoli objekta (Qxx)`, Zavihek 4 (`Validacija z RINEX meritvami`), `AI pomočnik` in `Geodetski elaborat` (`app.py`, `gnss_plan.py`, `geodetic_network.py`, `report_generator.py`, `ai_pomocnik.py`).
+
+### Prizadeti moduli (`Modules`)
+- `app.py`, `gnss_plan.py`, `geodetic_network.py`, `report_generator.py`, `ai_pomocnik.py`, `CHANGELOG.md`
+
+---
+
 ## [2026-12-16] — Odprava zatikanja zemljevida pri RINEX validaciji, lokalni drsnik `Cutoff` v Zavihku 4 in 1-klik generator `Geodetski elaborat`
 
 ### Dodano (`Added`)

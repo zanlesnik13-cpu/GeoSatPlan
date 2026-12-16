@@ -3398,7 +3398,7 @@ def compute_gnss_ephemeris_window(
     plan_date: date,
     *,
     constellations: Sequence[str] = CONSTELLATIONS,
-    cutoff_deg: float = 15.0,
+    cutoff_deg: float = 10.0,
     start_hour: int = 0,
     end_hour: int = 24,
     step_minutes: int = 15,
@@ -3562,7 +3562,7 @@ def run_gnss_mission_plan(
     lon_deg: float,
     plan_date: date,
     constellations: Sequence[str] = CONSTELLATIONS,
-    cutoff_deg: float = 15.0,
+    cutoff_deg: float = 10.0,
     ant_height_m: float = 2.0,
     station_height_override_m: float | None = None,
     canopy_h_m: float = 20.0,
@@ -4415,7 +4415,7 @@ def compute_open_sky_suitability_grid(
     green_refl: np.ndarray | None = None,
     swir1_refl: np.ndarray | None = None,
     terrain_mask_deg: np.ndarray | None = None,
-    cutoff_deg: float = 15.0,
+    cutoff_deg: float = 10.0,
     ant_height_m: float = 2.0,
     canopy_h_m: float = 20.0,
     building_h_m: float = 14.0,
@@ -5828,7 +5828,7 @@ def build_gnss_field_report_txt(
             if coords_all.get("d48_y") is not None:
                 lines.append(f"D48/GK (EPSG:3912): Y = {coords_all['d48_y']:,.2f} m, X = {coords_all['d48_x']:,.2f} m")
             lines.append(f"UTM {coords_all.get('utm_zone')}{coords_all.get('utm_hemi')} (EPSG:{coords_all.get('utm_epsg')}): E = {coords_all.get('utm_e', 0):,.2f} m, N = {coords_all.get('utm_n', 0):,.2f} m")
-        lines.append(f"Višina stojišča H: {g_sum.get('station_elev_m', 0):.1f} m | Antena: {gnss_res.get('ant_height_m', 2.0):.1f} m | Maska: {gnss_res.get('cutoff_deg', 15.0):.0f}°")
+        lines.append(f"Višina stojišča H: {g_sum.get('station_elev_m', 0):.1f} m | Antena: {gnss_res.get('ant_height_m', 2.0):.1f} m | Maska: {gnss_res.get('cutoff_deg', 10.0):.0f}°")
         lines.append(f"Konstelacije: {', '.join(gnss_res.get('constellations') or [])}")
         lines.append(f"Vir efemerid: {ep_meta.get('source_name', '')} | Epoha: {ep_meta.get('ephemeris_epoch_utc', '')}")
         lines.append(f"Sky View Factor (SVF): {g_sum.get('svf_pct', 0):.1f} % | Zastiranje neba: {g_sum.get('sky_blocked_pct', 0):.1f} %")
@@ -5853,7 +5853,7 @@ def build_gnss_field_report_txt(
             if coords_all.get("d48_y") is not None:
                 lines.append(f"D48/GK (EPSG:3912): Y = {coords_all['d48_y']:,.2f} m, X = {coords_all['d48_x']:,.2f} m")
             lines.append(f"UTM {coords_all.get('utm_zone')}{coords_all.get('utm_hemi')} (EPSG:{coords_all.get('utm_epsg')}): E = {coords_all.get('utm_e', 0):,.2f} m, N = {coords_all.get('utm_n', 0):,.2f} m")
-        lines.append(f"Station Elev H: {g_sum.get('station_elev_m', 0):.1f} m | Antenna: {gnss_res.get('ant_height_m', 2.0):.1f} m | Cutoff: {gnss_res.get('cutoff_deg', 15.0):.0f}°")
+        lines.append(f"Station Elev H: {g_sum.get('station_elev_m', 0):.1f} m | Antenna: {gnss_res.get('ant_height_m', 2.0):.1f} m | Cutoff: {gnss_res.get('cutoff_deg', 10.0):.0f}°")
         lines.append(f"Constellations: {', '.join(gnss_res.get('constellations') or [])}")
         lines.append(f"Ephemeris Source: {ep_meta.get('source_name_en', ep_meta.get('source_name', ''))} | Epoch: {ep_meta.get('ephemeris_epoch_utc', '')}")
         lines.append(f"Sky View Factor (SVF): {g_sum.get('svf_pct', 0):.1f}% | Sky Blocked: {g_sum.get('sky_blocked_pct', 0):.1f}%")
@@ -6693,7 +6693,7 @@ def _find_network_best_open_sky(
 def analyze_multipoint_gnss_and_los(
     points: list[dict[str, Any]],
     dt_utc: datetime | None = None,
-    elev_mask_deg: float = 15.0,
+    elev_mask_deg: float = 10.0,
     constellations: Sequence[str] | None = None,
     auto_lidar: bool = True,
     *,
