@@ -26,6 +26,27 @@ Kronološki pregled razvoja geodetske spletne platforme **GeoSat Plan**, urejen 
 
 ---
 
+## [2026-12-17] — Vžig ciljnega objekta v 3D mrežo ovir, izločitev trave v GrabCut, baza `G1–G2 ≥ 25 m`, ohranjen zoom v `Več točk` in prednastavitve 360° leče
+
+### Popravljeno (`Fixed`)
+- **Vžig ciljnega objekta v 3D `obs_h_grid` pred SVF in LoS (`_burn_target_object_into_obstacle_grid` v `geodetic_network.py`):**
+  - Vsak z ortofotom zaznan ali ročno narisan ciljni objekt (tudi če manjka v OSM) se takoj rasterizira kot trdna stavba (`cls = 2`, `h ≥ 9,0 m` oziroma mediana sosednjih stavb) še pred izračunom SVF, kandidatnih stojišč in 3D LoS, zato vizure nikoli več ne gredo skozi ciljno stavbo in je objekt jasno viden kot rdeča ovira na SVF karti.
+- **Odprava prelivanja v travo pri segmentaciji objekta na ortofotu (`geodetic_network.py`):**
+  - Kadar uporabnik klikne na ne-vegetacijsko streho (`ExG < 15`), `detect_object_footprint` pred zagonom `cv2.grabCut` označi vse močno zelene piksle trave/dreves (`ExG > 18` in `G > R + 6`) kot zanesljivo ozadje (`cv2.GC_BGD`), kar prepreči prelivanje tlorisa v okoliške travnike.
+- **Zanesljiva minimalna baza GNSS datuma `G1–G2 ≥ 25 m` (`geodetic_network.py`):**
+  - Izbira para GNSS točk (`best_gnss_pair`) strogo nagrajuje razmik `≥ 25 m` in nasprotni strani objekta (`az_sep ≥ 110°`) ter kaznuje baze `< 25 m`.
+- **Ohranjen zoom in središče zemljevida med podnačini `Več točk` (`app.py`):**
+  - Podnačini `Dodajaj točke s klikom`, `Nariši območje izmere` in `Avtomatska mreža okoli objekta (Qxx)` zdaj delijo enoten `mp_map_center` in `mp_map_zoom` (privzeto `17`, ob zaznavi objekta `18`), tako da preklapljanje nikoli ne odzoomira ali preskoči pogleda.
+
+### Izboljšano (`Changed / Improved`)
+- **Jasne prednastavitve `Kalibracija 360° leče` (`app.py`):**
+  - Surov drsnik `170°–210°` je nadomeščen s preglednim izbirnikom prednastavitev (`Standardna dvojna 360° kamera 190°`, `Polkrogelna leča ribje oko 180°`, `Široka dvojna 360° leča 200°`, `Ročno (napredno)`) in pojasnilnim namigom.
+
+### Prizadeti moduli (`Modules`)
+- `geodetic_network.py`, `app.py`, `CHANGELOG.md`
+
+---
+
 ## [2026-12-16] — Kalibracija `>180°` vidnega kota 360° leče, kompenzacija vinjetiranja oblačnih robov in odprava pikic v nebu (`sky_photo.py`, `gnss_plan.py`, `app.py`)
 
 ### Izboljšano (`Changed / Improved`)

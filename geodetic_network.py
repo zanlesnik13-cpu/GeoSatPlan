@@ -265,6 +265,15 @@ def _segment_object_grabcut(
     h, w = patch_rgb.shape[:2]
     cx, cy = w // 2, h // 2
 
+    # Compute ExG (2G - R - B) to detect grass/vegetation around roofs
+    r_f = patch_rgb[:, :, 0].astype(np.float32)
+    g_f = patch_rgb[:, :, 1].astype(np.float32)
+    b_f = patch_rgb[:, :, 2].astype(np.float32)
+    exg = 2.0 * g_f - r_f - b_f
+    center_exg = float(np.median(exg[max(0, cy - 4) : min(h, cy + 5), max(0, cx - 4) : min(w, cx + 5)]))
+    clicked_non_veg = center_exg < 15.0
+    strong_green = (exg > 18.0) & (g_f > r_f + 6.0)
+
     # Compute LAB distance to central 11x11 seed patch for smart probable-foreground initialization
     lab = cv2.cvtColor(patch_rgb, cv2.COLOR_RGB2LAB).astype(np.float32)
     seed_patch = lab[max(0, cy - 5) : min(h, cy + 6), max(0, cx - 5) : min(w, cx + 6)]
@@ -287,7 +296,13 @@ def _segment_object_grabcut(
     inner_vals = lab_dist[rad_sq <= inner_r * inner_r]
     thr = float(np.clip(np.percentile(inner_vals, 30), 14.0, 34.0))
     prob_fg = (lab_dist <= thr) & (rad_sq <= inner_r * inner_r)
+    if clicked_non_veg:
+        prob_fg &= ~strong_green
     mask[prob_fg] = cv2.GC_PR_FGD
+
+    # Mark all strong green grass/tree pixels as definite background BEFORE GrabCut!
+    if clicked_non_veg:
+        mask[strong_green & (rad_sq > 16)] = cv2.GC_BGD
 
     # Tight 9x9 center circle = definite foreground
     mask[rad_sq <= 25] = cv2.GC_FGD
@@ -300,6 +315,8 @@ def _segment_object_grabcut(
         return None, []
 
     fg = np.where((mask == cv2.GC_FGD) | (mask == cv2.GC_PR_FGD), 255, 0).astype(np.uint8)
+    if clicked_non_veg:
+        fg[strong_green] = 0
     kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
     fg = cv2.morphologyEx(fg, cv2.MORPH_CLOSE, kernel, iterations=2)
     fg = cv2.morphologyEx(fg, cv2.MORPH_OPEN, kernel, iterations=1)
@@ -1123,6 +1140,69 @@ def _make_edge_record(su: dict[str, Any], sv: dict[str, Any], los_state: str) ->
     }
 
 
+def _burn_target_object_into_obstacle_grid(
+    object_footprint: dict[str, Any],
+    obs_h_grid: np.ndarray,
+    obs_cls_grid: np.ndarray,
+    x_coords: np.ndarray,
+    y_coords: np.ndarray,
+    target_epsg: str,
+    default_height_m: float = 9.0,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Rasterize the detected or manually drawn target object polygon into ``obs_h_grid`` & ``obs_cls_grid``.
+
+    Guarantees that even when the target building is NOT mapped in OSM, it acts as a solid 3D
+    building obstacle (``cls = 2``, ``h >= 9.0 m``) for SVF, candidate exclusion, and 3D LoS!
+    """
+    h_out = np.asarray(obs_h_grid, dtype=np.float32).copy()
+    c_out = np.asarray(obs_cls_grid, dtype=np.uint8).copy()
+    gh, gw = h_out.shape[:2]
+    if gh < 2 or gw < 2 or x_coords.size != gw or y_coords.size != gh:
+        return h_out, c_out
+
+    poly_xy = object_footprint.get("polygon_xy")
+    if not poly_xy and object_footprint.get("polygon_latlon"):
+        poly_xy = [
+            transform_coords(float(lo), float(la), EPSG_WGS84, target_epsg)
+            for la, lo in object_footprint["polygon_latlon"]
+        ]
+    if not poly_xy or len(poly_xy) < 3:
+        return h_out, c_out
+
+    x0, x1 = float(x_coords[0]), float(x_coords[-1])
+    y0, y1 = float(y_coords[0]), float(y_coords[-1])
+    if abs(x1 - x0) < 1e-6 or abs(y1 - y0) < 1e-6:
+        return h_out, c_out
+
+    pts_px = []
+    for px_e, px_n in poly_xy:
+        ci = int(round(((float(px_e) - x0) / (x1 - x0)) * float(gw - 1)))
+        ri = int(round(((float(px_n) - y0) / (y1 - y0)) * float(gh - 1)))
+        pts_px.append([ci, ri])
+    poly_i32 = np.asarray(pts_px, dtype=np.int32).reshape((-1, 1, 2))
+
+    import cv2
+
+    obj_mask = np.zeros((gh, gw), dtype=np.uint8)
+    cv2.fillPoly(obj_mask, [poly_i32], 255)
+    cent = object_footprint.get("center_xy")
+    if cent is not None:
+        cc = int(round(((float(cent[0]) - x0) / (x1 - x0)) * float(gw - 1)))
+        rc = int(round(((float(cent[1]) - y0) / (y1 - y0)) * float(gh - 1)))
+        if 0 <= rc < gh and 0 <= cc < gw:
+            obj_mask[rc, cc] = 255
+
+    m_bool = obj_mask > 0
+    if not np.any(m_bool):
+        return h_out, c_out
+
+    nearby_b = h_out[(c_out == 2) & (h_out >= 3.0) & (~m_bool)]
+    est_h = float(np.clip(float(np.median(nearby_b)), 6.0, 16.0)) if nearby_b.size >= 4 else float(default_height_m)
+    h_out[m_bool] = np.maximum(h_out[m_bool], est_h)
+    c_out[m_bool] = 2
+    return h_out, c_out
+
+
 def optimize_network_around_object(
     object_footprint: dict[str, Any],
     *,
@@ -1169,6 +1249,9 @@ def optimize_network_around_object(
         obs_cls_grid = np.asarray(
             prebuilt_grid.get("obs_cls_grid", np.zeros_like(obs_h_grid, dtype=np.uint8)),
             dtype=np.uint8,
+        )
+        obs_h_grid, obs_cls_grid = _burn_target_object_into_obstacle_grid(
+            object_footprint, obs_h_grid, obs_cls_grid, x_coords, y_coords, target_epsg
         )
         svf_grid_pre = prebuilt_grid.get("svf_grid")
         model_source_sl = str(prebuilt_grid.get("source_label") or "Sintetični 3D model (test)")
@@ -1245,6 +1328,11 @@ def optimize_network_around_object(
             obs_h_grid = np.zeros((y_coords.size, x_coords.size), dtype=np.float32)
             obs_cls_grid = np.zeros((y_coords.size, x_coords.size), dtype=np.uint8)
             ground_h_grid = np.full((y_coords.size, x_coords.size), float(dem_h_c if dem_ok else 300.0), dtype=np.float32)
+
+        # Always burn detected/drawn target object into 3D building grid BEFORE SVF, candidate pool & 3D LoS!
+        obs_h_grid, obs_cls_grid = _burn_target_object_into_obstacle_grid(
+            object_footprint, obs_h_grid, obs_cls_grid, x_coords, y_coords, target_epsg
+        )
 
         svf_grid_pre = None
         os_info_cached: dict[str, Any] | None = None
@@ -1367,7 +1455,7 @@ def optimize_network_around_object(
         ring_vis_links = ring_clear + ring_canopy
         is_closed_ring = bool(ring_vis_links == m and m >= 3)
 
-        # Pick 2 well-separated high-SVF GNSS datum stations (prefer angular separation >= 70° across the ring!)
+        # Pick 2 well-separated high-SVF GNSS datum stations (strictly prefer baseline >= 25 m & opposite sides!)
         best_gnss_pair = sorted(range(m), key=lambda k_i: svfs[k_i], reverse=True)[:2]
         best_g_score = -1e9
         for a_i in range(m):
@@ -1378,14 +1466,16 @@ def optimize_network_around_object(
                 if az_sep > 180.0:
                     az_sep = 360.0 - az_sep
                 g_sc = (svfs[a_i] + svfs[b_i]) + (22.0 if vis_ab == 2 else (8.0 if vis_ab == 1 else 0.0))
-                if az_sep >= 70.0:
+                if az_sep >= 110.0:
+                    g_sc += 55.0
+                elif az_sep >= 70.0:
                     g_sc += 35.0
                 else:
-                    g_sc -= (70.0 - az_sep) * 0.6
-                if 25.0 <= d_ab <= 220.0:
-                    g_sc += 18.0
-                elif d_ab < 18.0:
-                    g_sc -= 30.0
+                    g_sc -= (70.0 - az_sep) * 0.8
+                if 25.0 <= d_ab <= 240.0:
+                    g_sc += 140.0
+                elif d_ab < 25.0:
+                    g_sc -= (25.0 - d_ab) * 14.0
                 if g_sc > best_g_score:
                     best_g_score = g_sc
                     best_gnss_pair = [a_i, b_i]

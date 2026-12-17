@@ -10668,10 +10668,11 @@ def _render_gnss_object_network_designer(
         "2️⃣ (Optional) adjust parameters below and run Qxx network optimization."
     )
 
-    if "objnet_map_center" not in st.session_state or not isinstance(st.session_state["objnet_map_center"], (list, tuple)):
-        st.session_state["objnet_map_center"] = [float(g_lat_cur), float(g_lon_cur)]
-    if "objnet_map_zoom" not in st.session_state:
-        st.session_state["objnet_map_zoom"] = 18
+    # Share ONE persistent center & zoom across ALL Več točk sub-modes (Click / Polygon / Auto Object Network)
+    if "mp_map_center" not in st.session_state or not isinstance(st.session_state["mp_map_center"], (list, tuple)):
+        st.session_state["mp_map_center"] = [float(g_lat_cur), float(g_lon_cur)]
+    if "mp_map_zoom" not in st.session_state:
+        st.session_state["mp_map_zoom"] = 17
     if "_objnet_last_click_sig" not in st.session_state:
         st.session_state["_objnet_last_click_sig"] = None
 
@@ -10684,12 +10685,13 @@ def _render_gnss_object_network_designer(
     )
 
     cur_fp: dict[str, Any] | None = st.session_state.get("ws5_objnet_footprint")
-    c_lat_m, c_lon_m = float(st.session_state["objnet_map_center"][0]), float(st.session_state["objnet_map_center"][1])
+    c_lat_m, c_lon_m = float(st.session_state["mp_map_center"][0]), float(st.session_state["mp_map_center"][1])
+    c_zoom_m = max(17, int(st.session_state["mp_map_zoom"])) if isinstance(cur_fp, dict) and cur_fp.get("ok") else int(st.session_state["mp_map_zoom"])
     in_si_cur = bool(is_inside_slovenia(c_lat_m, c_lon_m))
 
     m_obj = folium.Map(
         location=[c_lat_m, c_lon_m],
-        zoom_start=int(st.session_state["objnet_map_zoom"]),
+        zoom_start=c_zoom_m,
         tiles=None,
         control_scale=True,
         max_zoom=21,
@@ -10741,8 +10743,8 @@ def _render_gnss_object_network_designer(
         ret_obj = st_folium(
             m_obj,
             feature_group_to_add=obj_fg,
-            center=st.session_state["objnet_map_center"],
-            zoom=int(st.session_state["objnet_map_zoom"]),
+            center=st.session_state["mp_map_center"],
+            zoom=c_zoom_m,
             height=430,
             use_container_width=True,
             returned_objects=["all_drawings", "last_active_drawing"] if manual_draw_obj else ["last_clicked"],
@@ -10774,7 +10776,8 @@ def _render_gnss_object_network_designer(
                         with st.spinner("Pripravljam ročno narisan tloris objekta..." if lang == "sl" else "Processing drawn object footprint..."):
                             fp_new = detect_object_footprint(c_la_d, c_lo_d, manual_polygon_latlon=poly_ll_m)
                         st.session_state["ws5_objnet_footprint"] = fp_new
-                        st.session_state["objnet_map_center"] = [fp_new["center_lat"], fp_new["center_lon"]]
+                        st.session_state["mp_map_center"] = [fp_new["center_lat"], fp_new["center_lon"]]
+                        st.session_state["mp_map_zoom"] = 18
                         st.rerun()
     else:
         if isinstance(ret_obj, dict) and isinstance(ret_obj.get("last_clicked"), dict):
@@ -10791,7 +10794,8 @@ def _render_gnss_object_network_designer(
                     ):
                         fp_new = detect_object_footprint(float(clk_la), float(clk_lo), patch_radius_m=60.0)
                     st.session_state["ws5_objnet_footprint"] = fp_new
-                    st.session_state["objnet_map_center"] = [fp_new["center_lat"], fp_new["center_lon"]]
+                    st.session_state["mp_map_center"] = [fp_new["center_lat"], fp_new["center_lon"]]
+                    st.session_state["mp_map_zoom"] = 18
                     st.rerun()
 
     # Compact 2-column detected-object info strip (left = status, right = crisp 220 px thumbnail)
@@ -11581,7 +11585,7 @@ def _render_ws_gnss_multipoint_mode(
     if "mp_map_center" not in st.session_state or not isinstance(st.session_state["mp_map_center"], (list, tuple)):
         st.session_state["mp_map_center"] = [float(g_lat_cur), float(g_lon_cur)]
     if "mp_map_zoom" not in st.session_state:
-        st.session_state["mp_map_zoom"] = 16
+        st.session_state["mp_map_zoom"] = 17
     if "_mp_consumed_clicks" not in st.session_state or not isinstance(st.session_state["_mp_consumed_clicks"], set):
         st.session_state["_mp_consumed_clicks"] = set()
 
@@ -24749,8 +24753,37 @@ def main() -> None:
                         _sp_mode_sel in ("fisheye_upward", "dual_fisheye_360")
                         or (_sp_mode_sel == "auto" and (_is_square_fisheye or _is_2to1_s))
                     )
+                    _fe_preset_labels = {
+                        "dual_190": (
+                            "Standardna dvojna 360° kamera (190° — Ricoh Theta / Insta360 / Gear 360, priporočeno)"
+                            if lang == "sl"
+                            else "Standard Dual 360° Camera (190° — Ricoh Theta / Insta360 / Gear 360, recommended)"
+                        ),
+                        "hemi_180": (
+                            "Polkrogelna leča ribje oko (180°)"
+                            if lang == "sl"
+                            else "Hemispherical Fisheye Lens (180°)"
+                        ),
+                        "wide_200": (
+                            "Široka dvojna 360° leča (200° — močno prekrivanje)"
+                            if lang == "sl"
+                            else "Wide Dual 360° Lens (200° — strong overlap)"
+                        ),
+                        "manual": (
+                            "Ročno (napredno)"
+                            if lang == "sl"
+                            else "Manual (advanced)"
+                        ),
+                    }
+                    _fe_preset_help = (
+                        "Večina dvojnih 360° kamer zajame ~190°, da se leči prekrivata (zato se na robu vidijo prsti/tla). "
+                        "Privzeta nastavitev 190° samodejno odreže območje pod horizontom 0°."
+                        if lang == "sl"
+                        else "Most dual 360° cameras capture ~190° per lens for overlap (showing fingers/ground at the rim). "
+                        "The 190° default automatically crops everything below the 0° horizon."
+                    )
                     if _show_df_half_sel:
-                        _df_c1, _df_c2 = st.columns([1.2, 1.0], vertical_alignment="center")
+                        _df_c1, _df_c2 = st.columns([1.05, 1.35], vertical_alignment="center")
                         with _df_c1:
                             _df_half_sel = st.radio(
                                 "Stran leče proti nebu (360° Dual-Fisheye)" if lang == "sl" else "Sky-facing lens side (360° Dual-Fisheye)",
@@ -24761,6 +24794,15 @@ def main() -> None:
                                 key="ws5_sky_photo_df_half",
                             )
                         with _df_c2:
+                            _fe_preset_sel = st.selectbox(
+                                "Kalibracija 360° leče" if lang == "sl" else "360° Lens Calibration",
+                                options=["dual_190", "hemi_180", "wide_200", "manual"],
+                                format_func=lambda k: _fe_preset_labels[k],
+                                index=0,
+                                key="ws5_sky_photo_fe_preset_df",
+                                help=_fe_preset_help,
+                            )
+                        if _fe_preset_sel == "manual":
                             _fe_fov_sel: float | None = float(
                                 st.slider(
                                     "Vidni kot 360° leče [°]" if lang == "sl" else "360° lens FOV [°]",
@@ -24769,27 +24811,33 @@ def main() -> None:
                                     value=190,
                                     step=5,
                                     key="ws5_sky_photo_fe_fov_df",
-                                    help=(
-                                        "Večina 360° kamer (Ricoh Theta, Insta360, Gear 360) zajame 190°–200° na lečo; "
-                                        "povečajte vrednost, da odrežete pas pod horizontom (0°)."
-                                        if lang == "sl"
-                                        else "Most 360° cameras (Ricoh Theta, Insta360, Gear 360) capture 190°–200° per lens; "
-                                        "increase to crop the below-horizon rim cleanly."
-                                    ),
                                 )
                             )
+                        else:
+                            _fe_fov_sel = {"dual_190": 190.0, "hemi_180": 180.0, "wide_200": 200.0}.get(_fe_preset_sel, 190.0)
                     elif _show_mirror_cb:
                         _df_half_sel = "auto"
-                        _fe_fov_sel = float(
-                            st.slider(
-                                "Vidni kot 360° leče [°]" if lang == "sl" else "360° lens FOV [°]",
-                                min_value=170,
-                                max_value=210,
-                                value=180,
-                                step=5,
-                                key="ws5_sky_photo_fe_fov_single",
-                            )
+                        _fe_preset_sel = st.selectbox(
+                            "Kalibracija 360° leče" if lang == "sl" else "360° Lens Calibration",
+                            options=["hemi_180", "dual_190", "wide_200", "manual"],
+                            format_func=lambda k: _fe_preset_labels[k],
+                            index=0,
+                            key="ws5_sky_photo_fe_preset_single",
+                            help=_fe_preset_help,
                         )
+                        if _fe_preset_sel == "manual":
+                            _fe_fov_sel = float(
+                                st.slider(
+                                    "Vidni kot 360° leče [°]" if lang == "sl" else "360° lens FOV [°]",
+                                    min_value=170,
+                                    max_value=210,
+                                    value=180,
+                                    step=5,
+                                    key="ws5_sky_photo_fe_fov_single",
+                                )
+                            )
+                        else:
+                            _fe_fov_sel = {"dual_190": 190.0, "hemi_180": 180.0, "wide_200": 200.0}.get(_fe_preset_sel, 180.0)
                     else:
                         _df_half_sel = "auto"
                         _fe_fov_sel = None
