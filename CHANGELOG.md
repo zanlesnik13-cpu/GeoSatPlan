@@ -26,6 +26,28 @@ Kronološki pregled razvoja geodetske spletne platforme **GeoSat Plan**, urejen 
 
 ---
 
+## [2026-12-17] — Pogoj `NCC ≥ 0,35` za vertikalni zamik `dy`, višji privzeti naklon `0,5×`, nočna segmentacija neba in opozorilo za šibko svetlobo
+
+### Dodano (`Added`)
+- **Samodejni nočni / mrakovi način segmentacije (`_segment_core_4cue` v `sky_photo.py`):**
+  - Kadar je mediana svetlosti neba v zenitu `L* < 38`, algoritem samodejno preklopi na nočne uteži (močnejša utež lokalni teksturi/gradientu, zavračanje toplih uličnih svetilk/osvetljenih oken in strožja robna pregrada `grad > 4,2 | lstd > 3,8`), da temne neosvetljene stavbe in drevesa ne zdrsnejo v nočno nebo.
+- **Prikaz vertikalnega razpona elevacije in namig za nočne / šibko prekrite posnetke (`app.py`):**
+  - Napis sestavljene panorame prikazuje točen elevacijski razpon (`Elevacija fotografij: +X° do +Y°`), pod poravnavo pa se pri `NCC < 0,25` ali `is_low_light == True` izpiše kratek terenski namig za fino nastavitev naklona in občutljivosti.
+
+### Izboljšano (`Changed / Improved`)
+- **Pogoj `NCC ≥ 0,35` in omejitev `|dy| ≤ 4 %` višine slike (`stitch_multi_sky_photos` v `sky_photo.py`):**
+  - Parno vertikalno poravnavo `dy` se uporabi izključno pri zanesljivem ujemanju (`pair_ncc ≥ 0,35`, sicer `dy = 0`), vsi zamiki so centrirani na ničelno povprečje in omejeni na `±4 %` višine slike.
+- **Višji privzeti naklon kamere za ultra-širokokotne leče (`compute_default_camera_pitch_deg` v `sky_photo.py`):**
+  - Privzeti naklon je nastavljen na `round(vfov_deg * 0,48)` (omejen na `[25°, 52°]`), kar ohrani celotne stavbe nad `0°` tudi pri `0,5×` objektivih.
+
+### Popravljeno (`Fixed`)
+- Odpravljeno vertikalno lezenje `dy` pri šumnem nočnem ujemanju (`NCC < 0,25`) in rezanje spodnjega dela stavb pri sestavljanju `0,5×` panoram.
+
+### Prizadeti moduli (`Modules`)
+- `sky_photo.py`, `app.py`
+
+---
+
 ## [2026-12-17] — Popravek naklona kamere pri sestavljanju panoram, resnična pokritost obzorja, CLAHE nočno ujemanje in zaščita 4:3 nočnih posnetkov
 
 ### Dodano (`Added`)

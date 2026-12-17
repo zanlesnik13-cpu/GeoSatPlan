@@ -469,9 +469,9 @@ def _detect_fisheye_circle(img_rgb: np.ndarray) -> tuple[float, float, float]:
 
 
 def compute_default_camera_pitch_deg(vfov_deg: float) -> float:
-    """Compute default upward camera pitch [deg] so the 0° horizon sits near the bottom ~8% of the photo."""
+    """Compute default upward camera pitch [deg] so the 0° horizon sits at the bottom edge of the photo."""
     vf = max(15.0, min(110.0, _safe_finite_float(vfov_deg, 52.0)))
-    return round(float(np.clip(vf * 0.42, 10.0, 55.0)), 1)
+    return round(float(np.clip(vf * 0.48, 25.0, 52.0)), 1)
 
 
 def reproject_to_polar_skyplot(
@@ -868,39 +868,60 @@ def _segment_core_4cue(
     L_sky = _safe_finite_float(np.median(L[sky_proto_mask]), 70.0)
     a_sky = _safe_finite_float(np.median(a[sky_proto_mask]), 0.0)
     b_sky = _safe_finite_float(np.median(b[sky_proto_mask]), -5.0)
+    is_low_light = bool(L_sky < 38.0)
 
-    sL = max(12.0, _safe_finite_float(np.std(L[sky_proto_mask]), 8.0) * 2.2)
-    sa = max(7.0, _safe_finite_float(np.std(a[sky_proto_mask]), 5.0) * 2.2)
-    sb = max(9.0, _safe_finite_float(np.std(b[sky_proto_mask]), 6.0) * 2.2)
+    sL = max(8.0 if is_low_light else 12.0, _safe_finite_float(np.std(L[sky_proto_mask]), 8.0) * 2.2)
+    sa = max(5.5 if is_low_light else 7.0, _safe_finite_float(np.std(a[sky_proto_mask]), 5.0) * 2.2)
+    sb = max(6.5 if is_low_light else 9.0, _safe_finite_float(np.std(b[sky_proto_mask]), 6.0) * 2.2)
 
     # Cue A: CIE Lab color distance to adaptive sky prototype
     dE = np.sqrt(((L - L_sky) / sL) ** 2 + ((a - a_sky) / sa) ** 2 + ((b - b_sky) / sb) ** 2)
-    cue_color = np.exp(-0.5 * (dE / 1.85) ** 2).astype(np.float32)
+    cue_color = np.exp(-0.5 * (dE / (1.55 if is_low_light else 1.85)) ** 2).astype(np.float32)
 
-    # Gentle green-foliage & warm-brick suppression when sky prototype itself is neutral/blue
-    if a_sky > -6.0 and b_sky < 6.0:
+    if is_low_light:
+        # Night/dusk: penalize warm streetlight-lit facades/windows (yellow/orange a*, b*) & bright artificial lights
+        warm_night = np.clip((b - (b_sky + 4.5)) / 12.0, 0.0, 0.75) + np.clip((a - (a_sky + 4.5)) / 12.0, 0.0, 0.55)
+        lit_window = np.clip((L - (L_sky + 12.0)) / 15.0, 0.0, 0.75)
+        cue_color = np.clip(cue_color - warm_night - lit_window, 0.0, 1.0)
+    elif a_sky > -6.0 and b_sky < 6.0:
+        # Daylight: gentle green-foliage & warm-brick suppression when sky prototype is neutral/blue
         veg_pen = np.clip((-a - 7.0) / 15.0, 0.0, 0.65)
         warm_pen = np.clip((b - 10.0) / 20.0, 0.0, 0.60)
         cue_color = np.clip(cue_color - veg_pen - warm_pen, 0.0, 1.0)
 
-    # Cue B: Local smoothness / low texture (clouds & blue sky are smooth; foliage/roofs/facades are textured)
-    tex = 0.65 * (grad / 16.0) + 0.35 * (lstd / 11.0)
+    # Cue B: Local smoothness / low texture (night sky is smooth; dark buildings/trees/windows have edges/texture)
+    if is_low_light:
+        tex = 0.70 * (grad / 8.5) + 0.30 * (lstd / 6.0)
+    else:
+        tex = 0.65 * (grad / 16.0) + 0.35 * (lstd / 11.0)
     cue_smooth = np.exp(-0.5 * tex * tex).astype(np.float32)
 
     # Cue C: Luminance & Backlit Obstacle Separation (Otsu + relative drop from zenith brightness)
     L_otsu = _otsu_threshold(L[valid_mask]) if np.any(valid_mask) else 50.0
-    L_cut = min(L_sky - 14.0, max(L_otsu * 0.90, L_sky - 28.0))
-    cue_lum = (1.0 / (1.0 + np.exp(-(L - L_cut) / 7.5))).astype(np.float32)
-
-    sky_score = np.nan_to_num(
-        (0.50 * cue_color + 0.25 * cue_smooth + 0.25 * cue_lum).astype(np.float32),
-        nan=0.0,
-        posinf=1.0,
-        neginf=0.0,
-    )
-    # Strongly suppress clearly dark backlit silhouettes (trees/poles/buildings against bright sky)
-    dark_silhouette = (L < (L_sky - 26.0)) & (L < 58.0)
-    sky_score = np.where(dark_silhouette, sky_score * 0.25, sky_score)
+    if is_low_light:
+        L_cut = max(3.5, min(L_sky - 4.5, max(L_otsu * 0.85, L_sky - 10.0)))
+        cue_lum = (1.0 / (1.0 + np.exp(-(L - L_cut) / 3.8))).astype(np.float32)
+        sky_score = np.nan_to_num(
+            (0.34 * cue_color + 0.44 * cue_smooth + 0.22 * cue_lum).astype(np.float32),
+            nan=0.0,
+            posinf=1.0,
+            neginf=0.0,
+        )
+        # Pitch-dark unlit buildings/trees darker than night sky must NOT be swallowed into sky
+        dark_silhouette = (L < max(4.0, L_sky - 6.5))
+        sky_score = np.where(dark_silhouette, sky_score * 0.22, sky_score)
+    else:
+        L_cut = min(L_sky - 14.0, max(L_otsu * 0.90, L_sky - 28.0))
+        cue_lum = (1.0 / (1.0 + np.exp(-(L - L_cut) / 7.5))).astype(np.float32)
+        sky_score = np.nan_to_num(
+            (0.50 * cue_color + 0.25 * cue_smooth + 0.25 * cue_lum).astype(np.float32),
+            nan=0.0,
+            posinf=1.0,
+            neginf=0.0,
+        )
+        # Strongly suppress clearly dark backlit silhouettes (trees/poles/buildings against bright sky)
+        dark_silhouette = (L < (L_sky - 26.0)) & (L < 58.0)
+        sky_score = np.where(dark_silhouette, sky_score * 0.25, sky_score)
     sky_score = np.where(valid_mask, sky_score, 0.0)
 
     # Gentle Gaussian smoothing on probability map before thresholding for a crisp, smooth horizon contour
@@ -913,12 +934,14 @@ def _segment_core_4cue(
     sky_score_sm = np.where(valid_mask, sky_score_sm, 0.0)
 
     sens = max(-1.0, min(1.0, _safe_finite_float(sensitivity, 0.0)))
-    thr = float(np.clip(0.52 + 0.22 * sens, 0.18, 0.84))
+    thr = float(np.clip((0.55 if is_low_light else 0.52) + 0.22 * sens, 0.18, 0.84))
     raw_sky = valid_mask & (sky_score_sm >= thr)
 
-    # Cue D: Edge-barrier zenith/top reachability (rejects bright white building walls near horizon!)
-    # Strong structural edges (rooflines/eaves/window bands) act as barriers during flood-fill from zenith
-    edge_barrier = (grad > 8.5) | (lstd > 7.5)
+    # Cue D: Edge-barrier zenith/top reachability (rejects bright white walls & dark night buildings!)
+    if is_low_light:
+        edge_barrier = (grad > 4.2) | (lstd > 3.8)
+    else:
+        edge_barrier = (grad > 8.5) | (lstd > 7.5)
     passable = raw_sky & (~edge_barrier)
     seeds_strict = sky_proto_mask & raw_sky
     if np.count_nonzero(seeds_strict) < 10:
@@ -1076,6 +1099,8 @@ def segment_sky_and_obstacles(
             if _safe_finite_float(np.median(L_chk[zenith_seed]), 50.0) < _safe_finite_float(np.percentile(L_chk[mid_cone], 75), 50.0) - 15.0:
                 zenith_seed = mid_cone
 
+        zenith_med_L = _safe_finite_float(np.median(L_chk[zenith_seed]), 60.0) if np.any(zenith_seed) else 60.0
+        is_low_light_360 = bool(zenith_med_L < 38.0)
         polar_sky_mask, sky_score = _segment_core_4cue(
             polar_rgb,
             valid_circle,
@@ -1096,6 +1121,8 @@ def segment_sky_and_obstacles(
         out_dict = {
             "photo_mode": eff_mode,
             "is_360": True,
+            "is_low_light": is_low_light_360,
+            "zenith_median_L": round(zenith_med_L, 1),
             "fisheye_fov_deg": round(eff_fe_fov, 1),
             "polar_rgb": polar_rgb,
             "polar_jpeg_bytes": buf_pol.getvalue(),
@@ -1123,6 +1150,9 @@ def segment_sky_and_obstacles(
     top_seed[: max(4, int(round(0.25 * h_p))), :] = True
     bottom_rim = np.zeros((h_p, w_p), dtype=bool)
     bottom_rim[int(round(0.88 * h_p)) :, :] = True
+    L_top_chk, _, _ = _rgb_to_lab(img_rgb[: max(4, int(round(0.25 * h_p))), :, :])
+    top_med_L = _safe_finite_float(np.median(L_top_chk), 60.0) if L_top_chk.size else 60.0
+    is_low_light_phone = bool(top_med_L < 38.0)
 
     rect_sky_mask, sky_score = _segment_core_4cue(
         img_rgb,
@@ -1204,6 +1234,8 @@ def segment_sky_and_obstacles(
     return {
         "photo_mode": "standard_phone",
         "is_360": False,
+        "is_low_light": is_low_light_phone,
+        "zenith_median_L": round(top_med_L, 1),
         "polar_rgb": polar_rgb,
         "polar_jpeg_bytes": buf_pol.getvalue(),
         "polar_sky_mask": rect_sky_mask,
@@ -1222,6 +1254,8 @@ def segment_sky_and_obstacles(
         "hfov_deg": hfov,
         "vfov_deg": vfov,
         "pitch_deg": round(pitch, 1),
+        "photo_el_min_deg": round(max(-90.0, pitch - 0.5 * vfov), 1),
+        "photo_el_max_deg": round(min(90.0, pitch + 0.5 * vfov), 1),
         "proj_meta": proj_meta,
     }
 
@@ -2215,8 +2249,8 @@ def stitch_multi_sky_photos(
             for i, (ov, _dy, _ncc) in enumerate(chain_ov_dy_ncc)
         ]
         dy_steps_deg = [
-            dy * (0.5 * (vfovs[i] + vfovs[i + 1]))
-            for i, (_ov, dy, _ncc) in enumerate(chain_ov_dy_ncc)
+            (dy * (0.5 * (vfovs[i] + vfovs[i + 1]))) if ncc >= 0.35 else 0.0
+            for i, (_ov, dy, ncc) in enumerate(chain_ov_dy_ncc)
         ]
         hf_w = 0.5 * (hfovs[-1] + hfovs[0])
         wrap_step_deg = max(8.0, (1.0 - wrap_ov_dy_ncc[0]) * hf_w) if wrap_ov_dy_ncc[2] >= 0.25 else (sum(step_degs) / max(1, len(step_degs)))
@@ -2232,6 +2266,7 @@ def stitch_multi_sky_photos(
             else 0.0
         )
 
+        max_dy_clamp = 0.04 * vfov_med  # Strict +/- 4% of photo height so no photo drifts off horizon
         if is_closed_ring:
             scale_360 = 360.0 / max(1e-3, raw_ring_sum)
             az_list = [anchor_az0]
@@ -2243,13 +2278,10 @@ def stitch_multi_sky_photos(
             dy_cum = [0.0]
             for d_y in dy_steps_deg:
                 dy_cum.append(dy_cum[-1] + d_y)
-            dy_closure = dy_cum[-1] + (wrap_ov_dy_ncc[1] * vfov_med if wrap_ov_dy_ncc[2] >= 0.25 else 0.0)
-            dy_deg_list = [
-                float(np.clip(dy_cum[i] - (dy_closure * float(i) / float(n_photos)), -0.15 * vfov_med, 0.15 * vfov_med))
-                for i in range(n_photos)
-            ]
-            mean_dy = float(np.mean(dy_deg_list))
-            dy_deg_list = [d - mean_dy for d in dy_deg_list]
+            dy_closure = dy_cum[-1] + (wrap_ov_dy_ncc[1] * vfov_med if wrap_ov_dy_ncc[2] >= 0.35 else 0.0)
+            dy_raw_list = [dy_cum[i] - (dy_closure * float(i) / float(n_photos)) for i in range(n_photos)]
+            mean_dy = float(np.mean(dy_raw_list))
+            dy_deg_list = [float(np.clip(d - mean_dy, -max_dy_clamp, max_dy_clamp)) for d in dy_raw_list]
             covered_azimuth_deg = 360.0
         else:
             az_list = [anchor_az0]
@@ -2261,7 +2293,7 @@ def stitch_multi_sky_photos(
             for d_y in dy_steps_deg:
                 dy_cum.append(dy_cum[-1] + d_y)
             mean_dy = float(np.mean(dy_cum))
-            dy_deg_list = [float(np.clip(d - mean_dy, -0.15 * vfov_med, 0.15 * vfov_med)) for d in dy_cum]
+            dy_deg_list = [float(np.clip(d - mean_dy, -max_dy_clamp, max_dy_clamp)) for d in dy_cum]
             covered_azimuth_deg = round(min(360.0, raw_arc_span), 1)
 
         if alignment_method == "exif_compass_2d_refined":
@@ -2578,6 +2610,9 @@ def stitch_multi_sky_photos(
             "detected_hfov_deg": round(hfov_med, 1),
             "detected_vfov_deg": round(vfov_med, 1),
             "pitch_deg": round(float(pitch), 1),
+            "photo_el_min_deg": round(max(-90.0, float(pitch) - 0.5 * vfov_med), 1),
+            "photo_el_max_deg": round(min(90.0, float(pitch) + 0.5 * vfov_med), 1),
+            "dy_deg_list": [round(float(d), 2) for d in dy_deg_list],
             "mean_obstacle_elev_deg": mean_obs_el_m,
             "detected_lens_label": lens_labels[0] if lens_labels else "",
             "stitched_panorama_rgb": pano_disp_rgb,

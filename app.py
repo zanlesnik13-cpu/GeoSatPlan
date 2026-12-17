@@ -25243,7 +25243,12 @@ def main() -> None:
                                 or ""
                             )
                             _det_hfov_m = float(_photo_sky_res_run.get("detected_hfov_deg", 68.0))
+                            _det_vfov_m = float(_photo_sky_res_run.get("detected_vfov_deg", 52.0))
                             _det_lens_m = str(_photo_sky_res_run.get("detected_lens_label") or "")
+                            _el_min_m = float(_photo_sky_res_run.get("photo_el_min_deg", _mp_pitch_val - 0.5 * _det_vfov_m))
+                            _el_max_m = float(_photo_sky_res_run.get("photo_el_max_deg", min(90.0, _mp_pitch_val + 0.5 * _det_vfov_m)))
+                            _el_min_str = f"{_el_min_m:+.0f}°"
+                            _el_max_str = f"{_el_max_m:+.0f}°"
 
                             if _photo_sky_res_run.get("stitched_panorama_overlay_jpeg"):
                                 _gap_note_sl = " · sivo šrafirano = nefotografirano" if _cov_deg < 355.0 else ""
@@ -25251,9 +25256,9 @@ def main() -> None:
                                 st.image(
                                     _photo_sky_res_run["stitched_panorama_overlay_jpeg"],
                                     caption=(
-                                        f"Sestavljeni panoramski predogled zaznanih ovir ({_cov_deg:.0f}° pokritost · HFOV {_det_hfov_m:.0f}° · naklon {_mp_pitch_val:.0f}° · rdeča = ovire, zelena = nebo, rumena = horizont{_gap_note_sl})"
+                                        f"Sestavljeni panoramski predogled zaznanih ovir ({_cov_deg:.0f}° pokritost · HFOV {_det_hfov_m:.0f}° · Elevacija fotografij: {_el_min_str} do {_el_max_str} · rdeča = ovire, zelena = nebo, rumena = horizont{_gap_note_sl})"
                                         if lang == "sl"
-                                        else f"Stitched panorama obstacle verification ({_cov_deg:.0f}° coverage · HFOV {_det_hfov_m:.0f}° · pitch {_mp_pitch_val:.0f}° · red = obstacles, green = sky, yellow = horizon{_gap_note_en})"
+                                        else f"Stitched panorama obstacle verification ({_cov_deg:.0f}° coverage · HFOV {_det_hfov_m:.0f}° · Photo elevation: {_el_min_str} to {_el_max_str} · red = obstacles, green = sky, yellow = horizon{_gap_note_en})"
                                     ),
                                     width="stretch",
                                 )
@@ -25291,6 +25296,14 @@ def main() -> None:
                                 st.caption(
                                     f"🧭 **{'Poravnava' if lang == 'sl' else 'Alignment'}:** {_align_lbl}{_lens_cap}"
                                 )
+                                _ncc_m = float(_photo_sky_res_run.get("mean_match_score", 0.0))
+                                _low_light_m = bool(_photo_sky_res_run.get("is_low_light", False))
+                                if _ncc_m < 0.25 or _low_light_m:
+                                    st.caption(
+                                        f"💡 Zaznan temnejši posnetek ali šibkejše prekrivanje (NCC {_ncc_m:.2f}) — za najbolj natančno masko ovir priporočamo dnevne posnetke ali fino nastavitev drsnikov \"Naklon kamere navzgor\" in \"Občutljivost zaznave ovir\"."
+                                        if lang == "sl"
+                                        else f"💡 Darker scene or weak overlap detected (NCC {_ncc_m:.2f}) — for the most accurate obstacle mask, use daylight photos or fine-tune \"Camera upward pitch\" and \"Obstacle sensitivity\"."
+                                    )
                                 st.caption(
                                     "🗺️ Smeri posameznih fotografij (#1, #2, …) so prikazane na zemljevidu lokacije zgoraj."
                                     if lang == "sl"
