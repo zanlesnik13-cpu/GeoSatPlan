@@ -833,6 +833,7 @@ def _parse_overpass_obstacles(elements: list[dict[str, Any]]) -> dict[str, list[
     buildings: list[dict[str, Any]] = []
     trees: list[dict[str, Any]] = []
     tree_rows: list[dict[str, Any]] = []
+    roads: list[dict[str, Any]] = []
     seen_ids: set[tuple[str, int]] = set()
 
     for el in elements:
@@ -872,6 +873,23 @@ def _parse_overpass_obstacles(elements: list[dict[str, Any]]) -> dict[str, list[
                     {
                         "coords_4326": pts,
                         "height_m": _parse_osm_tree_height(tags, default_m=11.0),
+                    }
+                )
+            continue
+
+        if el_type == "way" and "highway" in tags:
+            seen_ids.add((el_type, el_id))
+            geom = el.get("geometry") or []
+            pts = [
+                (float(pt["lon"]), float(pt["lat"]))
+                for pt in geom
+                if isinstance(pt, dict) and "lon" in pt and "lat" in pt
+            ]
+            if len(pts) >= 2:
+                roads.append(
+                    {
+                        "coords_4326": pts,
+                        "highway": str(tags.get("highway") or "").strip().lower(),
                     }
                 )
             continue
@@ -933,7 +951,7 @@ def _parse_overpass_obstacles(elements: list[dict[str, Any]]) -> dict[str, list[
                         }
                     )
 
-    return {"buildings": buildings, "trees": trees, "tree_rows": tree_rows}
+    return {"buildings": buildings, "trees": trees, "tree_rows": tree_rows, "roads": roads}
 
 
 def _parse_overpass_buildings(elements: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -1069,6 +1087,7 @@ def _fetch_osm_obstacles_uncached(
         f'  relation["building"]({south:.6f},{west:.6f},{north:.6f},{east:.6f});\n'
         f'  node["natural"="tree"]({south:.6f},{west:.6f},{north:.6f},{east:.6f});\n'
         f'  way["natural"="tree_row"]({south:.6f},{west:.6f},{north:.6f},{east:.6f});\n'
+        f'  way["highway"]({south:.6f},{west:.6f},{north:.6f},{east:.6f});\n'
         ");\n"
         "out geom;"
     )
@@ -1096,6 +1115,7 @@ def _fetch_osm_obstacles_uncached(
                 "buildings": parsed["buildings"],
                 "trees": parsed["trees"],
                 "tree_rows": parsed["tree_rows"],
+                "roads": parsed.get("roads") or [],
                 "source": ep_url,
             }
         except Exception:
@@ -1117,12 +1137,13 @@ def _fetch_osm_obstacles_uncached(
                     "buildings": parsed["buildings"],
                     "trees": parsed["trees"],
                     "tree_rows": parsed["tree_rows"],
+                    "roads": parsed.get("roads") or [],
                     "source": "openstreetmap.org/api/0.6",
                 }
     except Exception:
         pass
 
-    return {"ok": False, "buildings": [], "trees": [], "tree_rows": [], "source": "unavailable"}
+    return {"ok": False, "buildings": [], "trees": [], "tree_rows": [], "roads": [], "source": "unavailable"}
 
 
 def _fetch_osm_buildings_uncached(lat: float, lon: float, radius_m: float = 380.0) -> dict[str, Any]:
@@ -3234,6 +3255,9 @@ def fetch_sentinel2_obstacle_mask(
                                 tree_h_arr=_base_t_for_ml,
                                 s2_ndvi_latest=ndvi_eff,
                                 s2_ndbi_latest=ndbi_eff,
+                                worldcover_arr=wc_eff,
+                                osm_roads=(osm_res.get("roads") if osm_ok and isinstance(osm_res, dict) else None),
+                                osm_buildings_count=len(osm_polys_metric) if osm_polys_metric else 0,
                                 radius_m=220.0,
                                 prefetched_rgb=_o_rgb,
                                 prefetched_geo_meta=_o_meta,

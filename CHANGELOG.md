@@ -26,6 +26,28 @@ Kronološki pregled razvoja geodetske spletne platforme **GeoSat Plan**, urejen 
 
 ---
 
+## [2026-12-17] — Izločitev OSM cest in travnikov ter visokonatančno zaznavanje podeželskih streh v `ortho_ml.py`
+
+### Dodano (`Added`)
+- **Trda izločitev OSM cest (`way["highway"]`) (`gnss_plan.py`, `ortho_ml.py`):**
+  - `_fetch_osm_obstacles_uncached` in `_parse_overpass_obstacles` v isti poizvedbi Overpass pridobita tudi OSM cestno mrežo (`roads`: `coords_4326`, `highway`), ki jo `rasterize_osm_roads_mask` rasterizira z varnostnim pasom (`2,0 m` poti/steze, `3,2 m` kolovozi, `5,5 m` asfaltne in servisne ceste) ter popolnoma izniči ML in Sentinel-2 zaznave stavb na cestah.
+- **Dvojni detektor streh z zahtevo po senci / kontrastu roba (`_detect_dual_roof_candidates` v `ortho_ml.py`):**
+  - Detektor A zaznava opečnate/terakota poševne strehe (`a* > 10`, `b* > 8`, `R > G + 14`, `R > B + 20`, `L* ∈ [22, 82]`, `ExG < 0`), Detektor B pa temno sive / pločevinaste / svetlo sive gladke strehe (`S < 0,22`), ki jih obvezno preverja z mejno vrženo senco (`L* < 28`), močnim svetlostnim kontrastom roba (`ΔL* > 14`) ali okrepitvijo razreda pozidanosti ESA WorldCover (`50`).
+
+### Izboljšano (`Changed / Improved`)
+- **Strogo zavračanje trave in pokošenih senenih travnikov (`_compute_vegetation_meadow_mask` v `ortho_ml.py`):**
+  - Pred detekcijo streh izloči zeleno vegetacijo in rumeno-zelene pokošene travnike (`ExG > 10` ali `(G > R ∧ G > B)` ali `HSV H ∈ [35°, 170°]` pri `S > 0,14`).
+- **Omejitev `RandomForest` na območja z ≥ 3 OSM stavbami in strožja geometrija komponent (`detect_orthophoto_buildings_ml`):**
+  - In-scene `RandomForestClassifier` se sproži samo pri `≥ 3` OSM stavbah (`prob ≥ 0,62`, negativni vzorci iz cest, travnikov, krošenj in senc); vsaka komponenta mora opraviti filter `cv2.minAreaRect` (`35–1800 m²`, širina `≥ 4,5 m`, razmerje stranic `≤ 3,8`, `solidity ≥ 0,62`, `rectangularity ≥ 0,48`), kar zanesljivo odstrani podolgovate cestne trakove.
+
+### Popravljeno (`Fixed`)
+- Odpravljene lažne rdeče/magenta ML zaznave stavb po dolžini asfaltnih cest in po pokošenih travnikih na podeželskih ortofotih ter izboljšan odpoklic nevrisanih podeželskih hiš tudi pri `0` OSM stavbah.
+
+### Prizadeti moduli (`Modules`)
+- `ortho_ml.py`, `gnss_plan.py`
+
+---
+
 ## [2026-12-17] — Vžig ciljnega objekta v 3D mrežo ovir, izločitev trave v GrabCut, baza `G1–G2 ≥ 25 m`, ohranjen zoom v `Več točk` in prednastavitve 360° leče
 
 ### Popravljeno (`Fixed`)

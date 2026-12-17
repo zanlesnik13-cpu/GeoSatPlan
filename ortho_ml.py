@@ -223,47 +223,127 @@ def _extract_ortho_features(rgb: np.ndarray) -> np.ndarray:
     ).astype(np.float32)
 
 
-def _rule_based_roof_probability(rgb: np.ndarray, tree_mask: np.ndarray | None = None) -> np.ndarray:
-    """Dedicated Terracotta / Clay-Tile & High-Contrast Compact Gray Roof Detector (CIE Lab + RGB + Sobel).
+def rasterize_osm_roads_mask(
+    osm_roads: list[dict[str, Any]] | None,
+    geo_meta: dict[str, Any],
+) -> np.ndarray:
+    """Rasterize buffered OSM ``highway=*`` roads as a hard negative exclusion mask on the orthophoto grid."""
+    sz = int(geo_meta.get("size_px", 512))
+    mask = np.zeros((sz, sz), dtype=np.uint8)
+    if not osm_roads or not geo_meta:
+        return np.zeros((sz, sz), dtype=bool)
 
-    Works both standalone (when OSM has 0 buildings) AND fused with in-scene RandomForest so that
-    rural red-tiled houses are NEVER missed even when OSM only maps 1 gray metal-roofed building!
-    """
-    rgb_u8 = np.asarray(rgb, dtype=np.uint8)
+    ortho_crs = str(geo_meta.get("crs") or EPSG_D96TM)
+    min_x, max_x = float(geo_meta["min_x"]), float(geo_meta["max_x"])
+    min_y, max_y = float(geo_meta["min_y"]), float(geo_meta["max_y"])
+    px_m = max(0.1, float(geo_meta.get("pixel_size_m") or ((max_x - min_x) / max(1, sz))))
+    if abs(max_x - min_x) < 1e-6 or abs(max_y - min_y) < 1e-6:
+        return np.zeros((sz, sz), dtype=bool)
+
+    narrow_hw = {"footway", "path", "steps", "bridleway", "cycleway", "pedestrian"}
+    track_hw = {"track"}
+
+    for rd in osm_roads:
+        if not isinstance(rd, dict):
+            continue
+        coords = rd.get("coords_4326") or []
+        if len(coords) < 2:
+            continue
+        hw = str(rd.get("highway") or "").strip().lower()
+        if hw in narrow_hw:
+            buf_m = 2.0
+        elif hw in track_hw:
+            buf_m = 3.2
+        else:
+            buf_m = 5.5
+        thickness_px = max(2, int(round((2.0 * buf_m) / px_m)))
+
+        pts_px = []
+        for lon_v, lat_v in coords:
+            try:
+                ox, oy = transform_coords(float(lon_v), float(lat_v), EPSG_WGS84, ortho_crs)
+                ci = int(round(((ox - min_x) / (max_x - min_x)) * float(sz - 1)))
+                ri = int(round(((max_y - oy) / (max_y - min_y)) * float(sz - 1)))
+                pts_px.append([ci, ri])
+            except Exception:
+                continue
+        if len(pts_px) >= 2:
+            arr_p = np.asarray(pts_px, dtype=np.int32).reshape((-1, 1, 2))
+            cv2.polylines(mask, [arr_p], isClosed=False, color=255, thickness=thickness_px)
+
+    return mask > 0
+
+
+def _compute_vegetation_meadow_mask(rgb_u8: np.ndarray) -> np.ndarray:
+    """Strict rejection mask for green grass, yellow-green mowed hay meadows, and foliage."""
     sm_u8 = cv2.GaussianBlur(rgb_u8, (3, 3), 0.6)
-    f = sm_u8.astype(np.float32) / 255.0
-    r, g, b = f[:, :, 0], f[:, :, 1], f[:, :, 2]
-    r255 = sm_u8[:, :, 0].astype(np.float32)
-    g255 = sm_u8[:, :, 1].astype(np.float32)
-    b255 = sm_u8[:, :, 2].astype(np.float32)
+    r = sm_u8[:, :, 0].astype(np.float32)
+    g = sm_u8[:, :, 1].astype(np.float32)
+    b = sm_u8[:, :, 2].astype(np.float32)
+    exg_255 = 2.0 * g - r - b
+
+    hsv = cv2.cvtColor(sm_u8, cv2.COLOR_RGB2HSV)
+    # OpenCV Hue is [0..179] = degrees / 2 -> [35°..170°] == [17.5..85.0]; S > 0.14 == S > 36
+    h_deg = hsv[:, :, 0].astype(np.float32) * 2.0
+    s_norm = hsv[:, :, 1].astype(np.float32) / 255.0
+
+    is_green_exg = exg_255 > 10.0
+    is_green_dom = (g > r) & (g > b)
+    is_hay_or_meadow = (h_deg >= 35.0) & (h_deg <= 170.0) & (s_norm > 0.14)
+    return (is_green_exg | is_green_dom | is_hay_or_meadow)
+
+
+def _detect_dual_roof_candidates(
+    rgb_u8: np.ndarray,
+    excl_mask: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """High-precision Dual Roof Detector (works even with ZERO OSM buildings!).
+
+    Returns ``(terra_mask, gray_mask, L_star_100)`` where:
+    - ``terra_mask``: Terracotta / red-orange / brown-red pitched roofs (CIE Lab + RGB)
+    - ``gray_mask``: Compact low-chroma smooth slate/anthracite/metal/bright-gray roof candidates
+    - ``L_star_100``: CIE L* luminance in ``[0, 100]`` for cast-shadow & contrast gating
+    """
+    sm_u8 = cv2.GaussianBlur(rgb_u8, (3, 3), 0.6)
+    r = sm_u8[:, :, 0].astype(np.float32)
+    g = sm_u8[:, :, 1].astype(np.float32)
+    b = sm_u8[:, :, 2].astype(np.float32)
+    exg_255 = 2.0 * g - r - b
 
     lab = cv2.cvtColor(sm_u8, cv2.COLOR_RGB2LAB).astype(np.float32)
-    l_ch = lab[:, :, 0] / 255.0
-    a_ch = lab[:, :, 1] - 128.0  # > 12 = terracotta/red-orange roof
-    b_ch = lab[:, :, 2] - 128.0  # > 10 = warm clay/orange tile
+    L_100 = lab[:, :, 0] * (100.0 / 255.0)
+    a_ch = lab[:, :, 1] - 128.0
+    b_ch = lab[:, :, 2] - 128.0
 
-    exg = 2.0 * g - r - b
-    std_l = _local_std_box(l_ch, ksize=5)
-    smooth_surface = np.clip((0.080 - std_l) / 0.055, 0.0, 1.0)
+    hsv = cv2.cvtColor(sm_u8, cv2.COLOR_RGB2HSV)
+    s_norm = hsv[:, :, 1].astype(np.float32) / 255.0
 
-    # 1. Terracotta / clay-tile red-orange roofs (distinct from grass, trees, and gray asphalt!)
-    terra_lab = np.clip((a_ch - 10.0) / 16.0, 0.0, 1.0) * np.clip((b_ch - 8.0) / 16.0, 0.0, 1.0)
-    terra_rgb = ((r255 > g255 + 15.0) & (r255 > b255 + 20.0) & (exg < 0.02)).astype(np.float32)
-    terracotta = np.where(terra_rgb > 0.5, np.maximum(terra_lab, 0.72 * smooth_surface), terra_lab * 0.65)
+    std_l = _local_std_box(L_100 / 100.0, ksize=3)
+    smooth_ok = std_l < 0.085
 
-    # 2. Bright/medium uniform gray/metal/flat roofs (low ExG, low saturation, smooth interior)
-    bright_roof = np.clip((l_ch - 0.68) / 0.22, 0.0, 1.0) * (exg < 0.03).astype(np.float32) * smooth_surface
-    dark_slate_roof = (
-        ((l_ch > 0.14) & (l_ch < 0.42) & (exg < 0.01) & (np.abs(a_ch) < 9.0) & (np.abs(b_ch) < 10.0)).astype(np.float32)
-        * smooth_surface
-        * 0.68
+    # Detector A: Terracotta / Red-Orange / Brown-Red Pitched Roofs
+    terra_mask = (
+        (~excl_mask)
+        & (a_ch > 10.0)
+        & (b_ch > 8.0)
+        & (r > g + 14.0)
+        & (r > b + 20.0)
+        & (L_100 >= 22.0)
+        & (L_100 <= 82.0)
+        & (exg_255 < 0.0)
     )
 
-    prob = np.maximum(terracotta * 0.94, np.maximum(bright_roof * 0.82, dark_slate_roof))
-    prob = np.where(exg > 0.05, prob * 0.10, prob)
-    if tree_mask is not None:
-        prob = np.where(np.asarray(tree_mask, dtype=bool), 0.0, prob)
-    return np.clip(prob, 0.0, 1.0).astype(np.float32)
+    # Detector B: Dark Slate / Anthracite / Metal / Bright-Gray Roofs (low chroma, smooth interior)
+    gray_mask = (
+        (~excl_mask)
+        & (~terra_mask)
+        & (s_norm < 0.22)
+        & (L_100 >= 16.0)
+        & (L_100 <= 92.0)
+        & (exg_255 < 2.0)
+        & smooth_ok
+    )
+    return terra_mask, gray_mask, L_100
 
 
 def detect_orthophoto_buildings_ml(
@@ -271,23 +351,28 @@ def detect_orthophoto_buildings_ml(
     osm_building_mask: np.ndarray | None = None,
     tree_mask: np.ndarray | None = None,
     *,
+    road_exclusion_mask: np.ndarray | None = None,
+    worldcover_built_mask: np.ndarray | None = None,
+    osm_buildings_count: int | None = None,
     pixel_size_m: float = 0.86,
     median_osm_h_m: float = 8.0,
-    prob_threshold: float = 0.42,
+    prob_threshold: float = 0.62,
 ) -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
-    """In-scene self-supervised ML + Multi-Roof Spectral/Structural building detector on an RGB orthophoto.
+    """High-precision Dual Roof + In-Scene ML building detector with hard road & meadow exclusion.
 
-    - Trains a lightweight ``RandomForestClassifier(n_estimators=25, max_depth=8, n_jobs=1, random_state=42)``
-      on local OSM roofs (with PU-safe background sampling) AND fuses it with a dedicated
-      Terracotta/Clay-Tile + compact gray geometric roof detector so rural houses with different
-      roof colors than mapped OSM buildings are NEVER missed!
-    - Post-processes with morphology + connected-component area (``20–5000 m²``) + solidity (``>= 0.55``)
-      + aspect/eccentricity rejection (rejecting long thin roads/driveways) to isolate **unmapped buildings**.
-
-    Returns ``(bldg_prob, ml_new_buildings_mask, stats)``.
+    1. Hard-excludes OSM roads (``road_exclusion_mask``), green/yellow-green meadows, and tree crowns.
+    2. Runs Detector A (Terracotta pitched roofs) + Detector B (shadow/contrast-gated gray/slate roofs).
+    3. When ``>= 3`` OSM buildings exist in the tile, additionally trains a lightweight
+       ``RandomForestClassifier(n_estimators=25, max_depth=8)`` (threshold ``>= 0.62``) with roads,
+       meadows, trees, and shadows explicitly included in the negative class.
+    4. Applies strict metric building shape filtering (``cv2.minAreaRect``):
+       ``35–1800 m²``, ``width >= 4.5 m``, ``aspect <= 3.8``, ``solidity >= 0.62``, ``rectangularity >= 0.48``.
     """
-    h, w = rgb.shape[:2]
-    px_area_m2 = max(0.05, float(pixel_size_m) ** 2)
+    rgb_u8 = np.asarray(rgb, dtype=np.uint8)
+    h, w = rgb_u8.shape[:2]
+    px_m = max(0.10, float(pixel_size_m))
+    px_area_m2 = px_m * px_m
+
     osm_mask = (
         np.asarray(osm_building_mask, dtype=bool)
         if osm_building_mask is not None and osm_building_mask.shape[:2] == (h, w)
@@ -298,43 +383,59 @@ def detect_orthophoto_buildings_ml(
         if tree_mask is not None and tree_mask.shape[:2] == (h, w)
         else np.zeros((h, w), dtype=bool)
     )
+    rd_mask = (
+        np.asarray(road_exclusion_mask, dtype=bool)
+        if road_exclusion_mask is not None and road_exclusion_mask.shape[:2] == (h, w)
+        else np.zeros((h, w), dtype=bool)
+    )
+    wc_built = (
+        np.asarray(worldcover_built_mask, dtype=bool)
+        if worldcover_built_mask is not None and worldcover_built_mask.shape[:2] == (h, w)
+        else None
+    )
+
+    veg_meadow_mask = _compute_vegetation_meadow_mask(rgb_u8)
+    hard_excl = rd_mask | t_mask | veg_meadow_mask
+
+    # Dual high-precision roof detectors (work even with ZERO OSM buildings!)
+    terra_cand, gray_cand, L_100 = _detect_dual_roof_candidates(rgb_u8, hard_excl)
 
     k3 = np.ones((3, 3), np.uint8)
     osm_eroded = cv2.erode(osm_mask.astype(np.uint8), k3, iterations=1).astype(bool)
     n_pos_avail = int(np.count_nonzero(osm_eroded))
 
-    # Always compute dedicated Terracotta + compact geometric roof probability
-    spectral_prob = _rule_based_roof_probability(rgb, t_mask)
-    method_used = "rule_fallback"
-    bldg_prob: np.ndarray = spectral_prob
+    # Count distinct OSM building components in tile if count wasn't explicitly passed
+    if osm_buildings_count is None:
+        n_osm_cc, _, _, _ = cv2.connectedComponentsWithStats(osm_mask.astype(np.uint8), connectivity=8)
+        eff_osm_cnt = max(0, int(n_osm_cc) - 1)
+    else:
+        eff_osm_cnt = int(osm_buildings_count)
 
-    if n_pos_avail >= 25:
+    method_used = "dual_roof_geometry"
+    rf_cand = np.zeros((h, w), dtype=bool)
+    bldg_prob = np.where(terra_cand, 0.90, np.where(gray_cand, 0.65, 0.0)).astype(np.float32)
+
+    # Train in-scene RandomForest ONLY when >= 3 OSM buildings exist (prevents single-roof bias!)
+    if eff_osm_cnt >= 3 and n_pos_avail >= 40:
         try:
             from sklearn.ensemble import RandomForestClassifier
 
-            feats = _extract_ortho_features(rgb)  # (H, W, 12)
-            # PU-safe negative pool: clearly outside OSM buildings AND exclude pixels spectrally
-            # close to known OSM roofs OR strong terracotta roofs (which may be unmapped houses!)
+            feats = _extract_ortho_features(rgb_u8)
             osm_dil = cv2.dilate(osm_mask.astype(np.uint8), np.ones((5, 5), np.uint8), iterations=1).astype(bool)
             flat_f = feats.reshape(-1, feats.shape[-1])
             pos_idx = np.flatnonzero(osm_eroded)
 
-            # Spectral prototype of known OSM roofs (RGB + Lab channels 0..5)
-            pos_rgb_lab = flat_f[pos_idx, :6]
-            pos_med = np.median(pos_rgb_lab, axis=0)
-            pos_mad = np.maximum(np.median(np.abs(pos_rgb_lab - pos_med), axis=0), 0.035)
-            z_dist = np.mean(np.abs(flat_f[:, :6] - pos_med) / pos_mad, axis=1).reshape(h, w)
-
-            # Reliable non-buildings: vegetated pixels (ExG > 0.04 or trees) OR spectrally distinct from roofs & terracotta
-            reliable_neg = (~osm_dil) & (spectral_prob < 0.45) & ((feats[:, :, 8] > 0.04) | t_mask | (z_dist > 1.8))
+            # Negative samples strictly drawn from roads, grass/meadows, trees, and dark shadows
+            dark_shadow = L_100 < 24.0
+            reliable_neg = (~osm_dil) & (rd_mask | veg_meadow_mask | t_mask | dark_shadow)
             neg_idx = np.flatnonzero(reliable_neg)
-            if neg_idx.size < 50:
-                neg_idx = np.flatnonzero(~osm_dil)
+            if neg_idx.size < 80:
+                neg_idx = np.flatnonzero((~osm_dil) & (~terra_cand))
 
-            if pos_idx.size >= 25 and neg_idx.size >= 50:
+            if pos_idx.size >= 40 and neg_idx.size >= 80:
                 rng = np.random.default_rng(42)
                 n_pos = min(1200, pos_idx.size)
-                n_neg = min(1800, neg_idx.size)
+                n_neg = min(2000, neg_idx.size)
                 sel_pos = rng.choice(pos_idx, size=n_pos, replace=False) if pos_idx.size > n_pos else pos_idx
                 sel_neg = rng.choice(neg_idx, size=n_neg, replace=False) if neg_idx.size > n_neg else neg_idx
 
@@ -350,7 +451,6 @@ def detect_orthophoto_buildings_ml(
                 )
                 clf.fit(X_tr, y_tr)
 
-                # Predict on 2x downsampled grid when large (> 320 px) for ultra-fast < 0.15 s inference
                 if max(h, w) > 320:
                     hs, ws = h // 2, w // 2
                     feats_ds = cv2.resize(feats, (ws, hs), interpolation=cv2.INTER_AREA)
@@ -359,62 +459,108 @@ def detect_orthophoto_buildings_ml(
                 else:
                     rf_prob = clf.predict_proba(flat_f)[:, 1].reshape(h, w).astype(np.float32)
 
-                # Suppress obvious tree crowns, then fuse RF with dedicated multi-roof spectral detector!
-                rf_prob = np.where(t_mask, rf_prob * 0.25, rf_prob)
-                bldg_prob = np.maximum(rf_prob, spectral_prob * 0.90)
-                method_used = "random_forest_in_scene"
+                rf_prob = np.where(hard_excl, 0.0, rf_prob)
+                rf_cand = rf_prob >= float(prob_threshold)
+                bldg_prob = np.maximum(bldg_prob, rf_prob)
+                method_used = "random_forest_dual_roof"
         except Exception as exc:
-            logger.debug("In-scene RandomForest fallback to heuristics: %s", exc)
-            bldg_prob = spectral_prob
+            logger.debug("In-scene RandomForest skipped: %s", exc)
 
-    # Post-processing: threshold -> morphological open/close -> connected-component geometry filter
-    cand_bin = (bldg_prob >= float(prob_threshold)).astype(np.uint8)
     # Exclude already-mapped OSM buildings (dilated by 2 px so roof-edge jitter isn't flagged as new)
     osm_excl = cv2.dilate(osm_mask.astype(np.uint8), np.ones((5, 5), np.uint8), iterations=1) > 0
-    cand_bin[osm_excl] = 0
-    cand_bin[t_mask] = 0
+    terra_clean = terra_cand & (~osm_excl) & (~hard_excl)
+    gray_rf_clean = (gray_cand | rf_cand) & (~terra_clean) & (~osm_excl) & (~hard_excl)
 
-    cand_bin = cv2.morphologyEx(cand_bin, cv2.MORPH_OPEN, k3, iterations=1)
-    cand_bin = cv2.morphologyEx(cand_bin, cv2.MORPH_CLOSE, k3, iterations=1)
+    # Precompute cast-shadow mask (L* < 28) for gray roof verification
+    shadow_px = L_100 < 28.0
+    k_ring_in = np.ones((5, 5), np.uint8)
+    k_ring_out = np.ones((13, 13), np.uint8)
 
-    n_lbl, labels, stats_cc, _ = cv2.connectedComponentsWithStats(cand_bin, connectivity=8)
     ml_new_mask = np.zeros((h, w), dtype=bool)
     kept_count = 0
     kept_area_m2 = 0.0
 
-    for lbl_i in range(1, n_lbl):
-        area_px = int(stats_cc[lbl_i, cv2.CC_STAT_AREA])
-        area_m2 = area_px * px_area_m2
-        if area_m2 < 20.0 or area_m2 > 5000.0:
-            continue
-        bw = max(1, int(stats_cc[lbl_i, cv2.CC_STAT_WIDTH]))
-        bh = max(1, int(stats_cc[lbl_i, cv2.CC_STAT_HEIGHT]))
-        aspect = max(bw, bh) / float(min(bw, bh))
-        if aspect > 5.5:
-            # Reject long narrow linear strips (roads, sidewalks, walls)
-            continue
+    def _filter_components(bin_mask: np.ndarray, *, require_shadow_or_contrast: bool) -> None:
+        nonlocal kept_count, kept_area_m2
+        if not np.any(bin_mask):
+            return
+        work = cv2.morphologyEx(bin_mask.astype(np.uint8), cv2.MORPH_OPEN, k3, iterations=1)
+        work = cv2.morphologyEx(work, cv2.MORPH_CLOSE, k3, iterations=1)
+        work[hard_excl | osm_excl] = 0
 
-        comp = (labels == lbl_i).astype(np.uint8)
-        cnts, _ = cv2.findContours(comp, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-        if not cnts:
-            continue
-        cnt = max(cnts, key=cv2.contourArea)
-        hull = cv2.convexHull(cnt)
-        hull_area = float(cv2.contourArea(hull))
-        if hull_area <= 1e-6:
-            continue
-        solidity = float(cv2.contourArea(cnt)) / hull_area
-        if solidity < 0.55:
-            continue
+        n_lbl, labels, stats_cc, _ = cv2.connectedComponentsWithStats(work, connectivity=8)
+        for lbl_i in range(1, n_lbl):
+            area_px = int(stats_cc[lbl_i, cv2.CC_STAT_AREA])
+            area_m2 = area_px * px_area_m2
+            # Strict building area gate: 35 m² <= area <= 1800 m²
+            if area_m2 < 35.0 or area_m2 > 1800.0:
+                continue
 
-        # Oriented bounding box elongation check (rejects diagonal roads too!)
-        (_, _), (rw, rh), _ = cv2.minAreaRect(cnt)
-        if min(rw, rh) > 0.5 and (max(rw, rh) / min(rw, rh)) > 5.0:
-            continue
+            comp = (labels == lbl_i).astype(np.uint8)
+            cnts, _ = cv2.findContours(comp, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            if not cnts:
+                continue
+            cnt = max(cnts, key=cv2.contourArea)
+            cnt_area = float(cv2.contourArea(cnt))
+            if cnt_area <= 1e-6:
+                continue
 
-        ml_new_mask[labels == lbl_i] = True
-        kept_count += 1
-        kept_area_m2 += area_m2
+            hull = cv2.convexHull(cnt)
+            hull_area = float(cv2.contourArea(hull))
+            if hull_area <= 1e-6:
+                continue
+            solidity = cnt_area / hull_area
+            if solidity < 0.62:
+                continue
+
+            # True metric oriented bounding box (kills all straight & diagonal road/field ribbons!)
+            (_, _), (rw_px, rh_px), _ = cv2.minAreaRect(cnt)
+            length_m = max(float(rw_px), float(rh_px)) * px_m
+            width_m = min(float(rw_px), float(rh_px)) * px_m
+            if width_m < 4.5:
+                continue
+            aspect_ratio = length_m / max(width_m, 0.1)
+            if aspect_ratio > 3.8:
+                continue
+            rect_area_m2 = max(1e-6, length_m * width_m)
+            rectangularity = area_m2 / rect_area_m2
+            if rectangularity < 0.48:
+                continue
+
+            # For gray/slate roofs: require adjacent cast shadow (L* < 28) OR strong contrast against ground (delta_L > 14)
+            if require_shadow_or_contrast:
+                x0_b = max(0, int(stats_cc[lbl_i, cv2.CC_STAT_LEFT]) - 8)
+                y0_b = max(0, int(stats_cc[lbl_i, cv2.CC_STAT_TOP]) - 8)
+                x1_b = min(w, int(stats_cc[lbl_i, cv2.CC_STAT_LEFT]) + int(stats_cc[lbl_i, cv2.CC_STAT_WIDTH]) + 8)
+                y1_b = min(h, int(stats_cc[lbl_i, cv2.CC_STAT_TOP]) + int(stats_cc[lbl_i, cv2.CC_STAT_HEIGHT]) + 8)
+
+                sub_c = comp[y0_b:y1_b, x0_b:x1_b]
+                sub_l = L_100[y0_b:y1_b, x0_b:x1_b]
+                sub_sh = shadow_px[y0_b:y1_b, x0_b:x1_b]
+
+                ring_out = cv2.dilate(sub_c, k_ring_out, iterations=1) > 0
+                ring_in = cv2.dilate(sub_c, k_ring_in, iterations=1) > 0
+                ring_shadow = ring_out & (~(sub_c > 0))
+                ring_bg = ring_out & (~ring_in)
+
+                sh_frac = float(np.mean(sub_sh[ring_shadow])) if np.any(ring_shadow) else 0.0
+                has_shadow = sh_frac >= 0.06
+                med_in = float(np.median(sub_l[sub_c > 0]))
+                med_bg = float(np.median(sub_l[ring_bg])) if np.any(ring_bg) else med_in
+                delta_l = abs(med_in - med_bg)
+                wc_boost = bool(wc_built is not None and float(np.mean(wc_built[y0_b:y1_b, x0_b:x1_b][sub_c > 0])) >= 0.35)
+
+                if not (has_shadow or delta_l > 14.0 or (wc_boost and delta_l > 8.0)):
+                    continue
+
+            ml_new_mask[labels == lbl_i] = True
+            kept_count += 1
+            kept_area_m2 += area_m2
+
+    # 1. Terracotta roofs (distinct spectral signature + strict shape filter)
+    _filter_components(terra_clean, require_shadow_or_contrast=False)
+    # 2. Gray/slate/RF roofs (strict shape filter + shadow/edge-contrast gate)
+    _filter_components(gray_rf_clean, require_shadow_or_contrast=True)
 
     est_h = float(np.clip(float(median_osm_h_m), 5.0, 14.0))
     return (
@@ -486,11 +632,9 @@ def apply_sentinel2_change_updates(
         cleared = valid & (t_h > 2.5) & (ndvi < 0.26) & (d_ndvi < -0.22)
         newbuild = valid & (b_h <= 0.5) & (d_ndvi < -0.22) & (d_ndbi > 0.12) & (ndbi > 0.02)
     else:
-        # Single-date conservative Sentinel-2 verification (strong spectral evidence only)
         cleared = valid & (t_h > 2.5) & (ndvi < 0.20)
         newbuild = valid & (b_h <= 0.5) & (ndvi < 0.14) & (ndbi > 0.14)
 
-    # Suppress isolated 1-pixel noise on coarse grids unless corroborated
     if np.count_nonzero(cleared) > 0:
         s2_cleared_mask = cleared
         t_h[s2_cleared_mask] = 0.0
@@ -516,12 +660,7 @@ def build_ortho_ml_overlay_png(
     *,
     y_coords: np.ndarray | None = None,
 ) -> str | None:
-    """Render a transparent PNG data URI showing ML-detected unmapped buildings & S2 changes.
-
-    - **Magenta (`#E11D48`)**: ML-detected unmapped buildings on orthophoto
-    - **Amber (`#F59E0B`)**: Sentinel-2 detected new constructions
-    - **Cyan (`#06B6D4`)**: Sentinel-2 detected cleared trees / logging
-    """
+    """Render a transparent PNG data URI showing ML-detected unmapped buildings & S2 changes."""
     ref = ml_new_bldg_mask if ml_new_bldg_mask is not None else (
         s2_newbuild_mask if s2_newbuild_mask is not None else s2_cleared_mask
     )
@@ -547,7 +686,6 @@ def build_ortho_ml_overlay_png(
     if not any_px:
         return None
 
-    # Flip vertically if y_coords are ascending (south -> north) so PNG is north-up for Leaflet
     if y_coords is not None and y_coords.size >= 2 and float(y_coords[0]) < float(y_coords[-1]):
         rgba = rgba[::-1, :, :]
 
@@ -563,7 +701,7 @@ def _project_grid_mask_to_ortho(
     grid_epsg: str,
     geo_meta: dict[str, Any],
 ) -> np.ndarray:
-    """Warp a metric obstacle grid mask onto the orthophoto's pixel canvas (fast bilinear/nearest)."""
+    """Warp a metric obstacle grid mask onto the orthophoto's pixel canvas."""
     sz = int(geo_meta.get("size_px", 512))
     out = np.zeros((sz, sz), dtype=np.float32)
     if grid_arr is None or x_coords.size < 2 or y_coords.size < 2:
@@ -573,21 +711,18 @@ def _project_grid_mask_to_ortho(
     min_x, max_x = float(geo_meta["min_x"]), float(geo_meta["max_x"])
     min_y, max_y = float(geo_meta["min_y"]), float(geo_meta["max_y"])
 
-    # Convert ortho bounding corners into grid_epsg (fast 2-point affine approximation over <= 440 m)
     if ortho_crs != grid_epsg:
         gx0, gy0 = transform_coords(min_x, min_y, ortho_crs, grid_epsg)
         gx1, gy1 = transform_coords(max_x, max_y, ortho_crs, grid_epsg)
     else:
         gx0, gy0, gx1, gy1 = min_x, min_y, max_x, max_y
 
-    # Build normalized pixel sampling coordinates in grid_arr
     x_min_g, x_max_g = float(x_coords[0]), float(x_coords[-1])
     y_min_g, y_max_g = float(y_coords[0]), float(y_coords[-1])
     if abs(x_max_g - x_min_g) < 1e-6 or abs(y_max_g - y_min_g) < 1e-6:
         return out
 
     xs_o = np.linspace(gx0, gx1, sz, dtype=np.float32)
-    # Row 0 of orthophoto is north (gy1), row sz-1 is south (gy0)
     ys_o = np.linspace(gy1, gy0, sz, dtype=np.float32)
 
     col_f = ((xs_o - x_min_g) / (x_max_g - x_min_g)) * float(grid_arr.shape[1] - 1)
@@ -633,13 +768,11 @@ def _project_ortho_to_grid(
         return out
 
     col_f = ((x_coords.astype(np.float32) - gx0) / (gx1 - gx0)) * float(sz_w - 1)
-    # Row 0 of ortho is gy1 (north), row sz_h-1 is gy0 (south)
     row_f = ((gy1 - y_coords.astype(np.float32)) / (gy1 - gy0)) * float(sz_h - 1)
 
     map_x = np.broadcast_to(col_f[None, :], (gh, gw)).astype(np.float32)
     map_y = np.broadcast_to(row_f[:, None], (gh, gw)).astype(np.float32)
 
-    # Pre-blur ortho slightly before sampling onto coarser 5 m grid (anti-aliasing)
     blur_k = 5 if sz_w >= 256 else 3
     src_f = cv2.boxFilter(np.asarray(ortho_arr, dtype=np.float32), ddepth=-1, ksize=(blur_k, blur_k), normalize=True)
     return cv2.remap(
@@ -665,6 +798,9 @@ def run_ortho_ml_fusion(
     s2_ndbi_latest: np.ndarray | None = None,
     s2_delta_ndvi: np.ndarray | None = None,
     s2_delta_ndbi: np.ndarray | None = None,
+    worldcover_arr: np.ndarray | None = None,
+    osm_roads: list[dict[str, Any]] | None = None,
+    osm_buildings_count: int | None = None,
     radius_m: float = 220.0,
     size_px: int = 512,
     timeout: float = 8.0,
@@ -673,10 +809,7 @@ def run_ortho_ml_fusion(
     prefetched_bounds: list[list[float]] | None = None,
     prefetched_source: str = "",
 ) -> dict[str, Any]:
-    """Run full in-scene Orthophoto ML (buildings + trees) + Sentinel-2 temporal change fusion.
-
-    Gracefully returns ``{"ok": False, ...}`` if orthophoto download fails, never raising.
-    """
+    """Run full in-scene Orthophoto ML (buildings + trees) + OSM road exclusion + Sentinel-2 change fusion."""
     gh, gw = int(y_coords.size), int(x_coords.size)
     cell_dx = float(abs(x_coords[1] - x_coords[0])) if gw >= 2 else 5.0
     cell_dy = float(abs(y_coords[1] - y_coords[0])) if gh >= 2 else 5.0
@@ -704,7 +837,6 @@ def run_ortho_ml_fusion(
         )
 
     if rgb is None or not geo_meta:
-        # Still run Sentinel-2 temporal update if available
         b_upd, t_upd, s2_nb_m, s2_cl_m, s2_st = apply_sentinel2_change_updates(
             b_base, t_base, s2_ndvi_latest, s2_ndbi_latest, s2_delta_ndvi, s2_delta_ndbi, cell_area_m2=cell_area_m2
         )
@@ -725,8 +857,14 @@ def run_ortho_ml_fusion(
             "ml_method": "none",
         }
 
-    # 1. Project OSM buildings onto orthophoto pixels for self-supervised training
+    # 1. Project OSM buildings, OSM roads, and optional WorldCover built-up onto orthophoto pixels
     osm_on_ortho = _project_grid_mask_to_ortho(b_base, x_coords, y_coords, target_epsg, geo_meta) > 1.5
+    road_mask_o = rasterize_osm_roads_mask(osm_roads, geo_meta)
+    wc_built_o = None
+    if worldcover_arr is not None and worldcover_arr.shape == (gh, gw):
+        wc_built_grid = (np.asarray(worldcover_arr) == 50).astype(np.float32)
+        wc_built_o = _project_grid_mask_to_ortho(wc_built_grid, x_coords, y_coords, target_epsg, geo_meta) > 0.5
+
     pos_b = b_base[b_base > 2.0]
     median_osm_h = float(np.median(pos_b)) if pos_b.size >= 4 else 8.0
 
@@ -734,12 +872,15 @@ def run_ortho_ml_fusion(
     tree_prob_o = detect_orthophoto_trees(rgb)
     tree_mask_o = tree_prob_o >= 0.56
 
-    # 3. In-scene ML building detection
+    # 3. High-precision Dual Roof + In-Scene ML building detection (hard-excluding OSM roads & meadows!)
     px_m = float(geo_meta.get("pixel_size_m") or ((2.0 * radius_m) / float(rgb.shape[0])))
     _, ml_new_bldg_o, bldg_st = detect_orthophoto_buildings_ml(
         rgb,
         osm_building_mask=osm_on_ortho,
         tree_mask=tree_mask_o,
+        road_exclusion_mask=road_mask_o,
+        worldcover_built_mask=wc_built_o,
+        osm_buildings_count=osm_buildings_count,
         pixel_size_m=px_m,
         median_osm_h_m=median_osm_h,
     )
@@ -747,13 +888,13 @@ def run_ortho_ml_fusion(
     # 4. Resample ML new buildings & refined tree crowns back onto metric obstacle grid
     ml_bldg_grid_frac = _project_ortho_to_grid(ml_new_bldg_o.astype(np.float32), geo_meta, x_coords, y_coords, target_epsg)
     ml_tree_grid_prob = _project_ortho_to_grid(tree_prob_o, geo_meta, x_coords, y_coords, target_epsg)
+    road_grid_frac = _project_ortho_to_grid(road_mask_o.astype(np.float32), geo_meta, x_coords, y_coords, target_epsg)
 
-    ml_new_bldg_grid_mask = (ml_bldg_grid_frac >= 0.35) & (b_base <= 0.5)
+    ml_new_bldg_grid_mask = (ml_bldg_grid_frac >= 0.35) & (b_base <= 0.5) & (road_grid_frac < 0.30)
     est_b_h = float(bldg_st["estimated_building_h_m"])
     ml_extra_bldg_h = np.where(ml_new_bldg_grid_mask, est_b_h, 0.0).astype(np.float32)
 
-    # Add missed isolated trees at ~8 m where orthophoto strongly detects tall textured canopy and grid had 0
-    ml_isolated_tree_mask = (ml_tree_grid_prob >= 0.62) & (t_base < 2.0) & (b_base <= 0.5) & (~ml_new_bldg_grid_mask)
+    ml_isolated_tree_mask = (ml_tree_grid_prob >= 0.62) & (t_base < 2.0) & (b_base <= 0.5) & (~ml_new_bldg_grid_mask) & (road_grid_frac < 0.30)
     ml_extra_tree_h = np.where(ml_isolated_tree_mask, 8.0, 0.0).astype(np.float32)
 
     b_merged = np.maximum(b_base, ml_extra_bldg_h)
@@ -763,8 +904,11 @@ def run_ortho_ml_fusion(
     b_final, t_final, s2_nb_m, s2_cl_m, s2_st = apply_sentinel2_change_updates(
         b_merged, t_merged, s2_ndvi_latest, s2_ndbi_latest, s2_delta_ndvi, s2_delta_ndbi, cell_area_m2=cell_area_m2
     )
+    # Never place S2 newbuild directly on mapped OSM roads
+    if np.any(road_grid_frac >= 0.30):
+        s2_nb_m = s2_nb_m & (road_grid_frac < 0.30)
+        b_final = np.where(road_grid_frac >= 0.30, b_base, b_final)
 
-    # Final extra building heights (ML + S2 newbuild)
     extra_b_final = np.where(b_base <= 0.5, b_final, 0.0).astype(np.float32)
     extra_t_final = np.where(s2_cl_m, 0.0, ml_extra_tree_h).astype(np.float32)
     ml_refined_tree_m2 = round(float(np.count_nonzero(extra_t_final > 0.5) * cell_area_m2), 1)
