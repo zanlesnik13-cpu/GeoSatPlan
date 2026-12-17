@@ -13003,6 +13003,7 @@ def _run_sky_photo_segmentation_cached(
     heading_deg: float | None = None,
     hfov_deg: float = 68.0,
     vfov_deg: float = 52.0,
+    pitch_deg: float | None = None,
     dual_fisheye_half: str = "auto",
     fisheye_fov_deg: float | None = None,
 ) -> dict[str, Any]:
@@ -13017,6 +13018,7 @@ def _run_sky_photo_segmentation_cached(
         heading_deg=heading_deg,
         hfov_deg=float(hfov_deg),
         vfov_deg=float(vfov_deg),
+        pitch_deg=pitch_deg,
         mirror_east_west=bool(mirror_east_west),
         dual_fisheye_half=str(dual_fisheye_half or "auto"),
         fisheye_fov_deg=fisheye_fov_deg,
@@ -13039,6 +13041,7 @@ def _load_sky_photo_module() -> Any:
         or not hasattr(_sp_mod, "stitch_multi_sky_photos")
         or not hasattr(_sp_mod, "compute_fov_from_focal_35mm")
         or not hasattr(_sp_mod, "select_dual_fisheye_sky_half")
+        or not hasattr(_sp_mod, "compute_default_camera_pitch_deg")
     )
     if not needs_reload:
         try:
@@ -13074,6 +13077,7 @@ def _run_multi_sky_photo_stitch_cached(
     north_offset_deg: float = 0.0,
     lens_preset: str = "auto",
     custom_hfov_deg: float | None = None,
+    pitch_deg: float | None = None,
     photo_azimuth_overrides_tuple: tuple[tuple[int, float], ...] = (),
     enabled_indices_tuple: tuple[int, ...] | None = None,
     filenames_tuple: tuple[str, ...] = (),
@@ -13087,6 +13091,7 @@ def _run_multi_sky_photo_stitch_cached(
         list(photo_bytes_tuple),
         sensitivity=float(sensitivity),
         north_offset_deg=float(north_offset_deg),
+        pitch_deg=pitch_deg,
         out_size=640,
         lens_preset=str(lens_preset or "auto"),
         custom_hfov_deg=custom_hfov_deg,
@@ -24845,8 +24850,7 @@ def main() -> None:
                     if _show_mirror_cb:
                         _pt1, _pt2, _pt3 = st.columns([1.1, 1.1, 0.9], vertical_alignment="center")
                     else:
-                        _pt1, _pt2 = st.columns(2, vertical_alignment="center")
-                        _pt3 = None
+                        _pt1, _pt2, _pt3 = st.columns([1.0, 1.0, 1.0], vertical_alignment="center")
                     with _pt1:
                         _sp_sens = st.slider(
                             "Občutljivost zaznave ovir" if lang == "sl" else "Obstacle sensitivity",
@@ -24865,15 +24869,36 @@ def main() -> None:
                             step=1,
                             key="ws5_sky_photo_north_deg",
                         )
-                    if _pt3 is not None:
+                    if _show_mirror_cb:
                         with _pt3:
                             _sp_mirror = st.checkbox(
                                 "Zrcali V/Z (leča navzgor)" if lang == "sl" else "Mirror E/W (upward lens)",
                                 value=True,
                                 key="ws5_sky_photo_mirror_ew",
                             )
+                        _sp_pitch_val: float | None = None
                     else:
                         _sp_mirror = False
+                        _def_pitch_s = int(round(_sp_mod.compute_default_camera_pitch_deg(float(_eff_vf_s))))
+                        if st.session_state.get("_ws5_pitch_single_vfov_sig") != (_sp_sig, round(float(_eff_vf_s), 1)):
+                            st.session_state["_ws5_pitch_single_vfov_sig"] = (_sp_sig, round(float(_eff_vf_s), 1))
+                            st.session_state["ws5_sky_photo_pitch_deg"] = _def_pitch_s
+                        with _pt3:
+                            _sp_pitch_val = float(
+                                st.slider(
+                                    "Naklon kamere navzgor [°]" if lang == "sl" else "Camera upward pitch [°]",
+                                    min_value=0,
+                                    max_value=65,
+                                    value=int(st.session_state.get("ws5_sky_photo_pitch_deg", _def_pitch_s)),
+                                    step=1,
+                                    key="ws5_sky_photo_pitch_deg",
+                                    help=(
+                                        "0° = vodoravno, 35°–45° = nagnjeno proti nebu. Privzeta vrednost se izračuna samodejno iz vidnega kota objektiva, da horizont 0° leži pri dnu fotografije."
+                                        if lang == "sl"
+                                        else "0° = level, 35°–45° = tilted toward sky. Default is auto-computed from lens VFOV so the 0° horizon sits near the bottom of the photo."
+                                    ),
+                                )
+                            )
 
                     try:
                         _sp_heading_in = (
@@ -24890,6 +24915,7 @@ def main() -> None:
                             heading_deg=_sp_heading_in,
                             hfov_deg=float(_eff_hf_s),
                             vfov_deg=float(_eff_vf_s),
+                            pitch_deg=_sp_pitch_val,
                             dual_fisheye_half=str(_df_half_sel),
                             fisheye_fov_deg=_fe_fov_sel,
                         )
@@ -25119,7 +25145,27 @@ def main() -> None:
                         else:
                             _mp_custom_hfov = None
 
-                    _mt1, _mt2 = st.columns(2)
+                    # Estimate default upward camera pitch from first photo EXIF / selected lens preset
+                    _mp_f35_0 = None
+                    if _mp_bytes_tuple:
+                        try:
+                            _mp_ex0 = _sp_mod.extract_photo_exif(_mp_bytes_tuple[0])
+                            _mp_f35_0 = _mp_ex0.get("focal_35mm")
+                        except Exception:
+                            _mp_f35_0 = None
+                    _, _mp_est_vf, _, _ = _sp_mod.compute_fov_from_focal_35mm(
+                        float(_mp_f35_0) if (_mp_f35_0 is not None and math.isfinite(float(_mp_f35_0))) else None,
+                        4000,
+                        3000,
+                        lens_preset="custom" if _mp_lens_sel == "manual" else str(_mp_lens_sel),
+                        custom_hfov_deg=_mp_custom_hfov,
+                    )
+                    _def_pitch_mp = int(round(_sp_mod.compute_default_camera_pitch_deg(float(_mp_est_vf))))
+                    if st.session_state.get("_ws5_pitch_mp_vfov_sig") != (_mp_sig, str(_mp_lens_sel), _mp_custom_hfov):
+                        st.session_state["_ws5_pitch_mp_vfov_sig"] = (_mp_sig, str(_mp_lens_sel), _mp_custom_hfov)
+                        st.session_state["ws5_sky_photo_mp_pitch_deg"] = _def_pitch_mp
+
+                    _mt1, _mt2, _mt3 = st.columns(3)
                     with _mt1:
                         _sp_sens = st.slider(
                             "Občutljivost zaznave ovir" if lang == "sl" else "Obstacle sensitivity",
@@ -25138,6 +25184,22 @@ def main() -> None:
                             step=1,
                             key="ws5_sky_photo_north_deg",
                         )
+                    with _mt3:
+                        _mp_pitch_val = float(
+                            st.slider(
+                                "Naklon kamere navzgor [°]" if lang == "sl" else "Camera upward pitch [°]",
+                                min_value=0,
+                                max_value=65,
+                                value=int(st.session_state.get("ws5_sky_photo_mp_pitch_deg", _def_pitch_mp)),
+                                step=1,
+                                key="ws5_sky_photo_mp_pitch_deg",
+                                help=(
+                                    "0° = vodoravno, 35°–45° = nagnjeno proti nebu. Privzeto samodejno po vidnem kotu objektiva, da stavbe pri dnu fotografij niso odrezane."
+                                    if lang == "sl"
+                                    else "0° = level, 35°–45° = tilted toward sky. Auto-computed from lens VFOV so buildings at the bottom of photos are preserved."
+                                ),
+                            )
+                        )
 
                     if _mp_bytes_tuple:
                         try:
@@ -25152,6 +25214,7 @@ def main() -> None:
                                 north_offset_deg=float(_sp_north),
                                 lens_preset=str(_mp_lens_sel),
                                 custom_hfov_deg=_mp_custom_hfov,
+                                pitch_deg=_mp_pitch_val,
                                 photo_azimuth_overrides_tuple=_az_ov_tup,
                                 enabled_indices_tuple=_en_tup,
                                 filenames_tuple=_mp_names_tuple,
@@ -25183,12 +25246,14 @@ def main() -> None:
                             _det_lens_m = str(_photo_sky_res_run.get("detected_lens_label") or "")
 
                             if _photo_sky_res_run.get("stitched_panorama_overlay_jpeg"):
+                                _gap_note_sl = " · sivo šrafirano = nefotografirano" if _cov_deg < 355.0 else ""
+                                _gap_note_en = " · gray hatch = unphotographed" if _cov_deg < 355.0 else ""
                                 st.image(
                                     _photo_sky_res_run["stitched_panorama_overlay_jpeg"],
                                     caption=(
-                                        f"Sestavljeni panoramski predogled zaznanih ovir ({_cov_deg:.0f}° pokritost · HFOV {_det_hfov_m:.0f}° · rdeča = ovire, zelena = nebo, rumena = horizont)"
+                                        f"Sestavljeni panoramski predogled zaznanih ovir ({_cov_deg:.0f}° pokritost · HFOV {_det_hfov_m:.0f}° · naklon {_mp_pitch_val:.0f}° · rdeča = ovire, zelena = nebo, rumena = horizont{_gap_note_sl})"
                                         if lang == "sl"
-                                        else f"Stitched panorama obstacle verification ({_cov_deg:.0f}° coverage · HFOV {_det_hfov_m:.0f}° · red = obstacles, green = sky, yellow = horizon)"
+                                        else f"Stitched panorama obstacle verification ({_cov_deg:.0f}° coverage · HFOV {_det_hfov_m:.0f}° · pitch {_mp_pitch_val:.0f}° · red = obstacles, green = sky, yellow = horizon{_gap_note_en})"
                                     ),
                                     width="stretch",
                                 )

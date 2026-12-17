@@ -26,6 +26,29 @@ Kronološki pregled razvoja geodetske spletne platforme **GeoSat Plan**, urejen 
 
 ---
 
+## [2026-12-17] — Popravek naklona kamere pri sestavljanju panoram, resnična pokritost obzorja, CLAHE nočno ujemanje in zaščita 4:3 nočnih posnetkov
+
+### Dodano (`Added`)
+- **Samodejni izračun privzetega naklona kamere navzgor (`compute_default_camera_pitch_deg` v `sky_photo.py`) in drsnik `Naklon kamere navzgor [°]` (`app.py`):**
+  - Privzeti naklon kamere se samodejno izračuna iz vertikalnega vidnega kota objektiva (`round(vfov_deg * 0,42)`, npr. `~34°–38°` za `0,5×` ultra-širokokotni objektiv in `~22°–26°` za `1×`), tako da horizont `0°` leži pri spodnjem robu fotografije in se stavbe ter drevesa ne odrežejo več.
+  - Dodan interaktivni drsnik `Naklon kamere navzgor [°]` (`0°–65°`) za posamezno fotografijo in za večfotografsko sestavljanje v delovnem prostoru `GNSS planiranje`.
+
+### Izboljšano (`Changed / Improved`)
+- **Resnična azimutna pokritost in nevtralno šrafiranje nefotografiranih vrzeli (`stitch_multi_sky_photos` v `sky_photo.py`):**
+  - `covered_azimuth_deg` in `observed_sector_mask` vedno odražata dejansko pokrite azimute (`covered_az_360`), `svf_pct` in `mean_obstacle_elev_deg` pa se računata izključno na fotografiranih sektorjih (prazne vrzeli se nikoli več ne štejejo kot `0°` odprto nebo).
+  - Nefotografirane azimutne vrzeli so na panoramskem in polarnem predogledu jasno označene z nevtralnim temno sivim šrafiranjem namesto zelene barve neba.
+- **CLAHE lokalna normalizacija kontrasta za nočno / mrakovo 2D ujemanje (`_photo_2d_structure_descriptor` v `sky_photo.py`):**
+  - Pred izračunom Sobel gradientov se uporabi OpenCV CLAHE na svetlosti, okno za izboljšavo EXIF kompasa pa je razširjeno na `±20°`.
+
+### Popravljeno (`Fixed`)
+- **Odpravljeno rezanje stavb na dnu sestavljenih panoram** (prej fiksni `pitch_deg = 15°` pri `0,5×` leči je povzročal lažnih `SVF = 99,6 %` in `2,2°` povprečne višine ovir).
+- **Odpravljena napačna klasifikacija temnih `4:3` nočnih telefonskih fotografij kot `360° ribje oko (leča navzgor)` (`detect_photo_mode` v `sky_photo.py`):** za `fisheye_upward` se zdaj zahteva skoraj kvadratno razmerje stranic (`0,90–1,12`) in skoraj popolnoma črni vsi 4 vogali (`mean < 12`, `std < 8`).
+
+### Prizadeti moduli (`Modules`)
+- `sky_photo.py`, `app.py`
+
+---
+
 ## [2026-12-17] — Izločitev OSM cest in travnikov ter visokonatančno zaznavanje podeželskih streh v `ortho_ml.py`
 
 ### Dodano (`Added`)

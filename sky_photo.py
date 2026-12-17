@@ -322,21 +322,22 @@ def detect_photo_mode(
     if 1.85 <= aspect <= 2.15:
         return "equirectangular_360"
 
-    # Check for circular dark vignette corners characteristic of single upward-facing circular fisheye
-    c_sz = max(8, min(h, w) // 12)
-    corners = np.concatenate(
-        [
-            gray[:c_sz, :c_sz].ravel(),
-            gray[:c_sz, -c_sz:].ravel(),
-            gray[-c_sz:, :c_sz].ravel(),
-            gray[-c_sz:, -c_sz:].ravel(),
+    # Check for circular pure-black lens bezel corners characteristic of single upward-facing circular fisheye.
+    # Standard 4:3, 3:4, 16:9, or 9:16 smartphone photos (even dark night photos) must ALWAYS be standard_phone!
+    if 0.90 <= aspect <= 1.12:
+        c_sz = max(8, min(h, w) // 12)
+        corner_patches = [
+            gray[:c_sz, :c_sz],
+            gray[:c_sz, -c_sz:],
+            gray[-c_sz:, :c_sz],
+            gray[-c_sz:, -c_sz:],
         ]
-    )
-    center_patch = gray[h // 4 : 3 * h // 4, w // 4 : 3 * w // 4]
-    has_dark_corners = float(np.mean(corners)) < 22.0 and float(np.mean(center_patch)) > 45.0
-
-    if (0.88 <= aspect <= 1.15) or has_dark_corners:
-        return "fisheye_upward"
+        all_corners_bezel = all(
+            float(np.mean(cp)) < 12.0 and float(np.std(cp)) < 8.0
+            for cp in corner_patches
+        )
+        if all_corners_bezel:
+            return "fisheye_upward"
     return "standard_phone"
 
 
@@ -467,6 +468,12 @@ def _detect_fisheye_circle(img_rgb: np.ndarray) -> tuple[float, float, float]:
     return cx, cy, r_lens
 
 
+def compute_default_camera_pitch_deg(vfov_deg: float) -> float:
+    """Compute default upward camera pitch [deg] so the 0° horizon sits near the bottom ~8% of the photo."""
+    vf = max(15.0, min(110.0, _safe_finite_float(vfov_deg, 52.0)))
+    return round(float(np.clip(vf * 0.42, 10.0, 55.0)), 1)
+
+
 def reproject_to_polar_skyplot(
     img_rgb: np.ndarray,
     photo_mode: str,
@@ -478,7 +485,7 @@ def reproject_to_polar_skyplot(
     heading_deg: float = 0.0,
     hfov_deg: float = 68.0,
     vfov_deg: float = 52.0,
-    pitch_deg: float = 15.0,
+    pitch_deg: float | None = None,
 ) -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
     """Reproject equirectangular 360°, upward fisheye, or standard phone photo onto an equidistant polar skyplot.
 
@@ -530,7 +537,11 @@ def reproject_to_polar_skyplot(
         hdg = float(heading_deg or 0.0) % 360.0
         hfov = max(20.0, min(140.0, float(hfov_deg)))
         vfov = max(15.0, min(110.0, float(vfov_deg)))
-        pitch = float(pitch_deg)
+        pitch = (
+            compute_default_camera_pitch_deg(vfov)
+            if pitch_deg is None
+            else _safe_finite_float(pitch_deg, compute_default_camera_pitch_deg(vfov))
+        )
         d_az = ((az_deg - hdg + 540.0) % 360.0) - 180.0
         d_el = el_deg - pitch
         valid = in_circle & (np.abs(d_az) <= hfov * 0.5) & (np.abs(d_el) <= vfov * 0.5)
@@ -993,7 +1004,7 @@ def segment_sky_and_obstacles(
     heading_deg: float | None = None,
     hfov_deg: float = 68.0,
     vfov_deg: float = 52.0,
-    pitch_deg: float = 15.0,
+    pitch_deg: float | None = None,
     mirror_east_west: bool = True,
     dual_fisheye_half: str = "auto",
     fisheye_fov_deg: float | None = None,
@@ -1129,7 +1140,12 @@ def segment_sky_and_obstacles(
     eff_hdg = _safe_finite_float(heading_deg if heading_deg is not None else safe_north, 0.0) % 360.0
     hfov = max(20.0, min(140.0, _safe_finite_float(hfov_deg, 68.0)))
     vfov = max(15.0, min(110.0, _safe_finite_float(vfov_deg, 52.0)))
-    pitch = _safe_finite_float(pitch_deg, 15.0)
+    default_pitch = compute_default_camera_pitch_deg(vfov)
+    pitch = (
+        default_pitch
+        if pitch_deg is None
+        else float(np.clip(_safe_finite_float(pitch_deg, default_pitch), 0.0, 65.0))
+    )
 
     # Elevation of each row y (0 = top = pitch + vfov/2, h_p-1 = bottom = pitch - vfov/2)
     row_el = pitch + (0.5 - np.arange(h_p, dtype=np.float64) / max(1.0, float(h_p - 1))) * vfov
@@ -1176,13 +1192,14 @@ def segment_sky_and_obstacles(
     buf_pol = io.BytesIO()
     Image.fromarray(polar_rgb, mode="RGB").save(buf_pol, format="JPEG", quality=88)
 
-    # Sector SVF based on observed azimuths
+    # Sector SVF and mean obstacle elevation strictly over observed azimuths
     obs_els = horizon_deg[observed_sector_mask]
     sector_svf = (
         round(100.0 * _safe_finite_float(np.mean(np.cos(np.radians(np.clip(obs_els, 0.0, 90.0))) ** 2), 0.0), 1)
         if obs_els.size
         else photo_open_pct
     )
+    mean_obs_el = round(_safe_finite_float(np.mean(obs_els), 0.0), 1) if obs_els.size else 0.0
 
     return {
         "photo_mode": "standard_phone",
@@ -1196,13 +1213,15 @@ def segment_sky_and_obstacles(
         "overlay_jpeg_bytes": overlay_jpeg,
         "horizon_deg": horizon_deg,
         "observed_sector_mask": observed_sector_mask,
+        "covered_azimuth_deg": int(np.sum(observed_sector_mask)),
         "svf_pct": sector_svf,
         "obstruction_pct": round(100.0 - sector_svf, 1),
+        "mean_obstacle_elev_deg": mean_obs_el,
         "photo_open_sky_pct": photo_open_pct,
         "heading_deg": eff_hdg,
         "hfov_deg": hfov,
         "vfov_deg": vfov,
-        "pitch_deg": pitch,
+        "pitch_deg": round(pitch, 1),
         "proj_meta": proj_meta,
     }
 
@@ -1435,7 +1454,7 @@ def average_exif_locations(
 
 
 def _photo_2d_structure_descriptor(img_rgb: np.ndarray, desc_w: int = 160) -> np.ndarray:
-    """Build a normalized 2D luminance + Sobel (gx, gy) structure map for exposure-invariant 2D overlap NCC."""
+    """Build a CLAHE-normalized 2D luminance + Sobel (gx, gy) structure map for day/dusk/night overlap NCC."""
     h_in, w_in = int(img_rgb.shape[0]), int(img_rgb.shape[1])
     dw = max(48, int(desc_w))
     dh = max(36, int(round(dw * float(h_in) / float(max(1, w_in)))))
@@ -1443,16 +1462,27 @@ def _photo_2d_structure_descriptor(img_rgb: np.ndarray, desc_w: int = 160) -> np
     arr = np.asarray(im_s, dtype=np.float32)
     gray = 0.299 * arr[:, :, 0] + 0.587 * arr[:, :, 1] + 0.114 * arr[:, :, 2]
 
-    gx = np.zeros_like(gray)
-    gy = np.zeros_like(gray)
-    gx[:, 1:-1] = gray[:, 2:] - gray[:, :-2]
-    gy[1:-1, :] = gray[2:, :] - gray[:-2, :]
+    # Local contrast normalization (CLAHE) so dark dusk/night rooflines & trees match reliably
+    try:
+        import cv2
+
+        gray_u8 = np.clip(np.rint(gray), 0.0, 255.0).astype(np.uint8)
+        clahe = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(6, 6))
+        gray_eq = clahe.apply(gray_u8).astype(np.float32)
+    except Exception:
+        p5, p95 = float(np.percentile(gray, 5)), float(np.percentile(gray, 95))
+        gray_eq = np.clip((gray - p5) * (255.0 / max(1.0, p95 - p5)), 0.0, 255.0)
+
+    gx = np.zeros_like(gray_eq)
+    gy = np.zeros_like(gray_eq)
+    gx[:, 1:-1] = gray_eq[:, 2:] - gray_eq[:, :-2]
+    gy[1:-1, :] = gray_eq[2:, :] - gray_eq[:-2, :]
     edge_mag = np.hypot(gx, gy)
 
-    # Zero-mean luminance contrast + edge magnitude so matching locks onto rooflines, buildings & trees
-    g_norm = (gray - float(np.mean(gray))) / (float(np.std(gray)) + 1e-4)
+    # Zero-mean CLAHE luminance contrast + edge magnitude so matching locks onto rooflines, buildings & trees
+    g_norm = (gray_eq - float(np.mean(gray_eq))) / (float(np.std(gray_eq)) + 1e-4)
     e_norm = (edge_mag - float(np.mean(edge_mag))) / (float(np.std(edge_mag)) + 1e-4)
-    comb = 0.58 * e_norm + 0.42 * g_norm
+    comb = 0.60 * e_norm + 0.40 * g_norm
     return comb.astype(np.float32)
 
 
@@ -1819,7 +1849,7 @@ def stitch_multi_sky_photos(
     north_offset_deg: float = 0.0,
     hfov_deg: float = 68.0,
     vfov_deg: float = 52.0,
-    pitch_deg: float = 15.0,
+    pitch_deg: float | None = None,
     out_size: int = 640,
     exif_overrides: Sequence[dict[str, Any]] | None = None,
     lens_preset: str = "auto",
@@ -1896,7 +1926,6 @@ def stitch_multi_sky_photos(
     gps_summary = average_exif_locations(per_exif)
     safe_north = _safe_finite_float(north_offset_deg, 0.0) % 360.0
     safe_out = max(128, _safe_int(out_size, 640))
-    pitch = _safe_finite_float(pitch_deg, 15.0)
 
     # Single-photo shortcut (or only 1 enabled photo)
     active_orig_indices = [i for i in range(n_total) if i in enabled_set]
@@ -1920,7 +1949,7 @@ def stitch_multi_sky_photos(
             north_offset_deg=eff_az_s,
             hfov_deg=hf_s,
             vfov_deg=vf_s,
-            pitch_deg=pitch,
+            pitch_deg=pitch_deg,
             out_size=safe_out,
             exif=meta_single,
         )
@@ -2013,6 +2042,12 @@ def stitch_multi_sky_photos(
 
     hfov_med = float(np.median(hfovs))
     vfov_med = float(np.median(vfovs))
+    default_pitch_m = compute_default_camera_pitch_deg(vfov_med)
+    pitch = (
+        default_pitch_m
+        if pitch_deg is None
+        else float(np.clip(_safe_finite_float(pitch_deg, default_pitch_m), 0.0, 65.0))
+    )
 
     # 2. Compute compact 2D structure descriptors for fast coarse N×N matching (72 px width)
     descs = [_photo_2d_structure_descriptor(im, desc_w=72) for im in imgs]
@@ -2071,18 +2106,18 @@ def stitch_multi_sky_photos(
             for i in range(n_photos)
         ]
 
-        # Run 2D overlap matching (horizontal + vertical pitch) on every adjacent EXIF pair
+        # Run 2D overlap matching (horizontal + vertical pitch) on every adjacent EXIF pair (±20° window)
         for i in range(n_photos - 1):
             step_ex = (sorted_hdgs[i + 1] - sorted_hdgs[i]) % 360.0
             hf_pair = 0.5 * (hfovs[i] + hfovs[i + 1])
-            if 5.0 < step_ex < hf_pair * 0.94:
+            if 5.0 < step_ex < hf_pair * 0.96:
                 exp_ov = max(0.08, min(0.80, 1.0 - step_ex / hf_pair))
                 ov_c, dy_c, ncc_c = _match_2d_overlap(
                     descs[i],
                     descs[i + 1],
                     expected_ov_frac=exp_ov,
-                    search_half_frac=min(0.24, 15.0 / hf_pair),
-                    max_dy_frac=0.12,
+                    search_half_frac=min(0.32, 20.0 / hf_pair),
+                    max_dy_frac=0.14,
                     k_step=2,
                     dy_step=2,
                 )
@@ -2097,10 +2132,10 @@ def stitch_multi_sky_photos(
         # Check wrap-around pair (last -> first)
         step_wrap = (sorted_hdgs[0] - sorted_hdgs[-1]) % 360.0
         hf_wrap = 0.5 * (hfovs[-1] + hfovs[0])
-        if 5.0 < step_wrap < hf_wrap * 0.94:
+        if 5.0 < step_wrap < hf_wrap * 0.96:
             exp_w = max(0.08, min(0.80, 1.0 - step_wrap / hf_wrap))
             ov_wc, dy_wc, ncc_wc = _match_2d_overlap(
-                descs[-1], descs[0], expected_ov_frac=exp_w, search_half_frac=min(0.24, 15.0 / hf_wrap), max_dy_frac=0.12, k_step=2, dy_step=2
+                descs[-1], descs[0], expected_ov_frac=exp_w, search_half_frac=min(0.32, 20.0 / hf_wrap), max_dy_frac=0.14, k_step=2, dy_step=2
             )
             if ncc_wc >= 0.25:
                 wrap_ov_dy_ncc = _refine_2d_overlap_fine(imgs[-1], imgs[0], ov_wc, dy_wc)
@@ -2324,15 +2359,13 @@ def stitch_multi_sky_photos(
         accum_rgb[np.ix_(row_idx, col_idx)] = sub_rgb + sampled * w_2d[:, :, None]
         accum_w[np.ix_(row_idx, col_idx)] = sub_w + w_2d
 
-    # Update covered arc & closed-ring status truthfully from covered_az_360
-    cov_deg_actual = float(np.sum(covered_az_360))
-    if alignment_method == "manual_azimuth" or az_ovr_map:
-        is_closed_ring = cov_deg_actual >= 330.0
-        covered_azimuth_deg = round(cov_deg_actual, 1)
-    elif not is_closed_ring:
-        covered_azimuth_deg = round(cov_deg_actual, 1)
+    # Update covered arc & closed-ring status ALWAYS truthfully from actual placed pixels (covered_az_360)
+    cov_deg_actual = int(np.sum(covered_az_360))
+    covered_azimuth_deg = float(cov_deg_actual)
+    is_closed_ring = bool(cov_deg_actual >= 330)
 
     covered = accum_w > 1e-4
+    col_has_cov = np.any(covered, axis=0)
     pano_rgb = np.zeros((pano_h, pano_w, 3), dtype=np.uint8)
     el_bot_global = max(0.0, pitch - 0.5 * vfov_med)
     if np.any(covered):
@@ -2353,7 +2386,6 @@ def stitch_multi_sky_photos(
 
         # Sample top-most covered sky color per column and smooth circularly along azimuth
         first_cov_y = np.argmax(covered, axis=0)  # (pano_w,)
-        col_has_cov = np.any(covered, axis=0)
         edge_rgb = np.broadcast_to(zenith_col[None, :], (pano_w, 3)).copy()
         for cx in range(pano_w):
             if col_has_cov[cx]:
@@ -2411,27 +2443,29 @@ def stitch_multi_sky_photos(
         out_size=safe_out,
     )
 
-    obs_mask_final = np.ones(360, dtype=bool) if is_closed_ring else covered_az_360
+    # ALWAYS keep observed_sector_mask strictly equal to actually photographed azimuths (never count gaps as open sky!)
+    obs_mask_final = covered_az_360.copy()
     hor_360 = np.asarray(seg_res["horizon_deg"], dtype=np.float64)
     # 1. Remove narrow vertical seam spikes (<= 9° wide) shooting abruptly above neighboring sky
     hor_360 = _remove_narrow_horizon_spikes(hor_360, obs_mask=obs_mask_final, max_width_deg=9, jump_thresh_deg=14.0)
-    # 2. Circular 1D morphological opening (width 7°) to eliminate residual narrow rectangular seam towers
-    if is_closed_ring:
+    # 2. Circular 1D morphological opening (width 7°) only when full 360° ring is covered
+    if cov_deg_actual >= 355:
         half_o = 3
         h_pad = np.concatenate([hor_360[-half_o:], hor_360, hor_360[:half_o]])
-        # Erosion (rolling min) then dilation (rolling max)
         eroded = np.array([float(np.min(h_pad[i : i + 2 * half_o + 1])) for i in range(360)], dtype=np.float64)
         e_pad = np.concatenate([eroded[-half_o:], eroded, eroded[:half_o]])
         opened = np.array([float(np.max(e_pad[i : i + 2 * half_o + 1])) for i in range(360)], dtype=np.float64)
-        # Apply opening wherever hor_360 exceeds opened by > 10° (narrow vertical seam tower), preserving smooth slopes
         hor_360 = np.where((hor_360 - opened) > 10.0, opened, hor_360)
-    if not is_closed_ring:
-        hor_360 = np.where(obs_mask_final, hor_360, 0.0)
+    hor_360 = np.where(obs_mask_final, hor_360, 0.0)
     seg_res["horizon_deg"] = hor_360
     seg_res["observed_sector_mask"] = obs_mask_final
     if np.any(obs_mask_final):
         seg_res["svf_pct"] = _svf_from_horizon_360(hor_360[obs_mask_final])
         seg_res["obstruction_pct"] = round(100.0 - float(seg_res["svf_pct"]), 1)
+        mean_obs_el_m = round(_safe_finite_float(np.mean(hor_360[obs_mask_final]), 0.0), 1)
+    else:
+        mean_obs_el_m = 0.0
+    seg_res["mean_obstacle_elev_deg"] = mean_obs_el_m
 
     # Sync polar_sky_mask with spike-cleaned horizon so polar overlay has zero vertical seam spikes
     if isinstance(seg_res.get("polar_rgb"), np.ndarray) and seg_res["polar_rgb"].ndim == 3:
@@ -2449,17 +2483,31 @@ def stitch_multi_sky_photos(
         clean_polar_valid = in_c & obs_mask_final[az_p]
         seg_res["polar_sky_mask"] = clean_polar_sky
         seg_res["polar_valid_mask"] = clean_polar_valid
-        p_ov_rgb, p_ov_jpeg = render_obstacle_overlay(seg_res["polar_rgb"], clean_polar_sky, clean_polar_valid)
+        polar_disp_rgb = seg_res["polar_rgb"].copy()
+        gap_polar = in_c & (~clean_polar_valid)
+        if np.any(gap_polar):
+            hatch_p = ((xx_p + yy_p) % 10) < 3
+            polar_disp_rgb[gap_polar & hatch_p] = np.array([72, 76, 84], dtype=np.uint8)
+            polar_disp_rgb[gap_polar & (~hatch_p)] = np.array([54, 58, 66], dtype=np.uint8)
+        p_ov_rgb, p_ov_jpeg = render_obstacle_overlay(polar_disp_rgb, clean_polar_sky, clean_polar_valid)
         seg_res["polar_overlay_rgb"] = p_ov_rgb
         seg_res["polar_overlay_jpeg"] = p_ov_jpeg
         seg_res["polar_jpeg_bytes"] = p_ov_jpeg
 
     # Render crisp wide 360° panorama obstacle verification banner (1440 x 360)
+    # Unphotographed azimuth gaps are rendered as subtle neutral dark-gray hatch (never green open sky!)
     col_az_idx = np.clip(np.floor(az_cols).astype(np.int32), 0, 359)
     col_hor_el = hor_360[col_az_idx]
     pano_sky_mask = el_rows[:, None] > col_hor_el[None, :]
     pano_valid_mask = np.broadcast_to(obs_mask_final[col_az_idx][None, :], (pano_h, pano_w))
-    pano_ov_rgb, pano_ov_jpeg = render_obstacle_overlay(pano_rgb, pano_sky_mask, pano_valid_mask)
+    pano_disp_rgb = pano_rgb.copy()
+    if not np.all(pano_valid_mask):
+        yy_b, xx_b = np.mgrid[0:pano_h, 0:pano_w]
+        hatch_b = ((xx_b + yy_b) % 12) < 3
+        gap_b = ~pano_valid_mask
+        pano_disp_rgb[gap_b & hatch_b] = np.array([72, 76, 84], dtype=np.uint8)
+        pano_disp_rgb[gap_b & (~hatch_b)] = np.array([54, 58, 66], dtype=np.uint8)
+    pano_ov_rgb, pano_ov_jpeg = render_obstacle_overlay(pano_disp_rgb, pano_sky_mask, pano_valid_mask)
 
     # Build per-photo orientation table in original upload order (0..n_total-1)
     active_by_orig: dict[int, dict[str, Any]] = {}
@@ -2529,8 +2577,10 @@ def stitch_multi_sky_photos(
             "photo_orientations": photo_orientations,
             "detected_hfov_deg": round(hfov_med, 1),
             "detected_vfov_deg": round(vfov_med, 1),
+            "pitch_deg": round(float(pitch), 1),
+            "mean_obstacle_elev_deg": mean_obs_el_m,
             "detected_lens_label": lens_labels[0] if lens_labels else "",
-            "stitched_panorama_rgb": pano_rgb,
+            "stitched_panorama_rgb": pano_disp_rgb,
             "stitched_panorama_overlay_rgb": pano_ov_rgb,
             "stitched_panorama_overlay_jpeg": pano_ov_jpeg,
         }
