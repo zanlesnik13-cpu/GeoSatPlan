@@ -1487,7 +1487,63 @@ def average_exif_locations(
     }
 
 
-def _photo_2d_structure_descriptor(img_rgb: np.ndarray, desc_w: int = 160) -> np.ndarray:
+def _project_pinhole_to_spherical_strip(
+    img_rgb: np.ndarray,
+    *,
+    hfov_deg: float,
+    vfov_deg: float,
+    pitch_deg: float,
+    strip_w: int = 240,
+    strip_h: int = 120,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Reproject an upward-tilted rectilinear pinhole photo onto a spherical (d_az, el) equirectangular strip.
+
+    In spherical coordinates, vertical trees and buildings become strictly vertical even on 0.5x ultra-wide
+    lenses tilted upward at 35°–50°, enabling reliable horizontal overlap NCC matching across adjacent frames.
+    """
+    h_k, w_k = int(img_rgb.shape[0]), int(img_rgb.shape[1])
+    half_hf = 0.5 * max(20.0, min(140.0, float(hfov_deg)))
+    half_vf = 0.5 * max(15.0, min(110.0, float(vfov_deg)))
+    tan_hx = math.tan(math.radians(min(82.0, half_hf)))
+    tan_hy = math.tan(math.radians(min(78.0, half_vf)))
+    pitch_rad = math.radians(float(pitch_deg))
+    sin_p, cos_p = math.sin(pitch_rad), math.cos(pitch_rad)
+
+    el_bot = max(0.0, float(pitch_deg) - 0.45 * float(vfov_deg))
+    el_top = min(82.0, float(pitch_deg) + 0.45 * float(vfov_deg))
+    if el_top <= el_bot + 5.0:
+        el_bot, el_top = 0.0, 75.0
+
+    d_az_rad = np.radians(np.linspace(-half_hf, half_hf, int(strip_w), dtype=np.float32))
+    el_rad = np.radians(np.linspace(el_top, el_bot, int(strip_h), dtype=np.float32))
+
+    cos_el = np.cos(el_rad)[:, None]
+    sin_el = np.sin(el_rad)[:, None]
+    sin_az = np.sin(d_az_rad)[None, :]
+    cos_az = np.cos(d_az_rad)[None, :]
+
+    # Exact 3D world ray -> camera coordinates (camera pitched upward by pitch_rad)
+    x_c = cos_el * sin_az
+    y_c = -cos_el * cos_az * sin_p + sin_el * cos_p
+    z_c = cos_el * cos_az * cos_p + sin_el * sin_p
+
+    valid_z = z_c > 1e-3
+    inv_z = np.where(valid_z, 1.0 / np.maximum(z_c, 1e-3), 0.0)
+    u_2d = 0.5 + 0.5 * (x_c * inv_z) / max(1e-4, tan_hx)
+    v_2d = 0.5 - 0.5 * (y_c * inv_z) / max(1e-4, tan_hy)
+    in_frame = valid_z & (u_2d >= 0.0) & (u_2d <= 1.0) & (v_2d >= 0.0) & (v_2d <= 1.0)
+
+    src_x = np.clip(u_2d, 0.0, 1.0) * float(w_k - 1)
+    src_y = np.clip(v_2d, 0.0, 1.0) * float(h_k - 1)
+    strip_rgb = _bilinear_sample_rgb(img_rgb, src_x, src_y, in_frame)
+    return strip_rgb, in_frame
+
+
+def _photo_2d_structure_descriptor(
+    img_rgb: np.ndarray,
+    desc_w: int = 160,
+    valid_mask: np.ndarray | None = None,
+) -> np.ndarray:
     """Build a CLAHE-normalized 2D luminance + Sobel (gx, gy) structure map for day/dusk/night overlap NCC."""
     h_in, w_in = int(img_rgb.shape[0]), int(img_rgb.shape[1])
     dw = max(48, int(desc_w))
@@ -1495,6 +1551,14 @@ def _photo_2d_structure_descriptor(img_rgb: np.ndarray, desc_w: int = 160) -> np
     im_s = Image.fromarray(img_rgb, mode="RGB").resize((dw, dh), resample=Image.Resampling.BILINEAR)
     arr = np.asarray(im_s, dtype=np.float32)
     gray = 0.299 * arr[:, :, 0] + 0.587 * arr[:, :, 1] + 0.114 * arr[:, :, 2]
+
+    vm_s: np.ndarray | None = None
+    if valid_mask is not None:
+        vm_im = Image.fromarray(valid_mask.astype(np.uint8) * 255, mode="L").resize((dw, dh), resample=Image.Resampling.NEAREST)
+        vm_s = np.asarray(vm_im, dtype=np.uint8) > 127
+        if np.any(vm_s) and not np.all(vm_s):
+            fill_val = float(np.median(gray[vm_s]))
+            gray = np.where(vm_s, gray, fill_val)
 
     # Local contrast normalization (CLAHE) so dark dusk/night rooflines & trees match reliably
     try:
@@ -1513,10 +1577,18 @@ def _photo_2d_structure_descriptor(img_rgb: np.ndarray, desc_w: int = 160) -> np
     gy[1:-1, :] = gray_eq[2:, :] - gray_eq[:-2, :]
     edge_mag = np.hypot(gx, gy)
 
-    # Zero-mean CLAHE luminance contrast + edge magnitude so matching locks onto rooflines, buildings & trees
-    g_norm = (gray_eq - float(np.mean(gray_eq))) / (float(np.std(gray_eq)) + 1e-4)
-    e_norm = (edge_mag - float(np.mean(edge_mag))) / (float(np.std(edge_mag)) + 1e-4)
-    comb = 0.60 * e_norm + 0.40 * g_norm
+    if vm_s is not None and np.any(vm_s):
+        # Erode valid mask by 1 px so artificial pinhole-frame border edges never pollute NCC
+        vm_in = _binary_erode3(vm_s)
+        if np.count_nonzero(vm_in) < 64:
+            vm_in = vm_s
+        g_norm = (gray_eq - float(np.mean(gray_eq[vm_in]))) / (float(np.std(gray_eq[vm_in])) + 1e-4)
+        e_norm = (edge_mag - float(np.mean(edge_mag[vm_in]))) / (float(np.std(edge_mag[vm_in])) + 1e-4)
+        comb = np.where(vm_in, 0.60 * e_norm + 0.40 * g_norm, 0.0)
+    else:
+        g_norm = (gray_eq - float(np.mean(gray_eq))) / (float(np.std(gray_eq)) + 1e-4)
+        e_norm = (edge_mag - float(np.mean(edge_mag))) / (float(np.std(edge_mag)) + 1e-4)
+        comb = 0.60 * e_norm + 0.40 * g_norm
     return comb.astype(np.float32)
 
 
@@ -1618,10 +1690,12 @@ def _refine_2d_overlap_fine(
     img_right: np.ndarray,
     init_ov_frac: float,
     init_dy_frac: float,
+    valid_left: np.ndarray | None = None,
+    valid_right: np.ndarray | None = None,
 ) -> tuple[float, float, float]:
     """Fine 2D NCC refinement at 240 px working width using fast 2-stage separable search."""
-    dl = _photo_2d_structure_descriptor(img_left, desc_w=min(240, int(img_left.shape[1])))
-    dr = _photo_2d_structure_descriptor(img_right, desc_w=min(240, int(img_right.shape[1])))
+    dl = _photo_2d_structure_descriptor(img_left, desc_w=min(240, int(img_left.shape[1])), valid_mask=valid_left)
+    dr = _photo_2d_structure_descriptor(img_right, desc_w=min(240, int(img_right.shape[1])), valid_mask=valid_right)
     h = min(int(dl.shape[0]), int(dr.shape[0]))
     w = min(int(dl.shape[1]), int(dr.shape[1]))
     dl = dl[:h, :w]
@@ -2083,8 +2157,15 @@ def stitch_multi_sky_photos(
         else float(np.clip(_safe_finite_float(pitch_deg, default_pitch_m), 0.0, 65.0))
     )
 
-    # 2. Compute compact 2D structure descriptors for fast coarse N×N matching (72 px width)
-    descs = [_photo_2d_structure_descriptor(im, desc_w=72) for im in imgs]
+    # 2. Project each upward-tilted photo to spherical (d_az, el) strips BEFORE 2D overlap matching
+    #    so vertical trees & buildings become strictly vertical even on 0.5x ultra-wide lenses!
+    sph_pairs = [
+        _project_pinhole_to_spherical_strip(im, hfov_deg=hf, vfov_deg=vf, pitch_deg=pitch, strip_w=240, strip_h=120)
+        for im, hf, vf in zip(imgs, hfovs, vfovs)
+    ]
+    sph_imgs = [p[0] for p in sph_pairs]
+    sph_masks = [p[1] for p in sph_pairs]
+    descs = [_photo_2d_structure_descriptor(si, desc_w=96, valid_mask=sm) for si, sm in zip(sph_imgs, sph_masks)]
     valid_hdg_idx = [i for i, h in enumerate(headings) if h is not None and math.isfinite(float(h))]
 
     alignment_method = "uniform_ring"
@@ -2101,6 +2182,8 @@ def stitch_multi_sky_photos(
     if all_manual_az:
         order = sorted(range(n_photos), key=lambda i: az_ovr_map[orig_indices[i]])
         imgs = [imgs[i] for i in order]
+        sph_imgs = [sph_imgs[i] for i in order]
+        sph_masks = [sph_masks[i] for i in order]
         descs = [descs[i] for i in order]
         orig_indices = [orig_indices[i] for i in order]
         headings = [headings[i] for i in order]
@@ -2125,6 +2208,8 @@ def stitch_multi_sky_photos(
         without_h = [i for i in range(n_photos) if i not in set(with_h)]
         order = list(with_h) + without_h
         imgs = [imgs[i] for i in order]
+        sph_imgs = [sph_imgs[i] for i in order]
+        sph_masks = [sph_masks[i] for i in order]
         descs = [descs[i] for i in order]
         orig_indices = [orig_indices[i] for i in order]
         headings = [headings[i] for i in order]
@@ -2140,7 +2225,7 @@ def stitch_multi_sky_photos(
             for i in range(n_photos)
         ]
 
-        # Run 2D overlap matching (horizontal + vertical pitch) on every adjacent EXIF pair (±20° window)
+        # Run spherical-strip 2D overlap matching (horizontal + vertical pitch) on every adjacent EXIF pair (±20° window)
         for i in range(n_photos - 1):
             step_ex = (sorted_hdgs[i + 1] - sorted_hdgs[i]) % 360.0
             hf_pair = 0.5 * (hfovs[i] + hfovs[i + 1])
@@ -2156,7 +2241,9 @@ def stitch_multi_sky_photos(
                     dy_step=2,
                 )
                 if ncc_c >= 0.25:
-                    ov_f, dy_f, ncc_f = _refine_2d_overlap_fine(imgs[i], imgs[i + 1], ov_c, dy_c)
+                    ov_f, dy_f, ncc_f = _refine_2d_overlap_fine(
+                        sph_imgs[i], sph_imgs[i + 1], ov_c, dy_c, valid_left=sph_masks[i], valid_right=sph_masks[i + 1]
+                    )
                     chain_ov_dy_ncc.append((ov_f, dy_f, ncc_f))
                 else:
                     chain_ov_dy_ncc.append((exp_ov, 0.0, ncc_c))
@@ -2172,13 +2259,15 @@ def stitch_multi_sky_photos(
                 descs[-1], descs[0], expected_ov_frac=exp_w, search_half_frac=min(0.32, 20.0 / hf_wrap), max_dy_frac=0.14, k_step=2, dy_step=2
             )
             if ncc_wc >= 0.25:
-                wrap_ov_dy_ncc = _refine_2d_overlap_fine(imgs[-1], imgs[0], ov_wc, dy_wc)
+                wrap_ov_dy_ncc = _refine_2d_overlap_fine(
+                    sph_imgs[-1], sph_imgs[0], ov_wc, dy_wc, valid_left=sph_masks[-1], valid_right=sph_masks[0]
+                )
             else:
                 wrap_ov_dy_ncc = (exp_w, 0.0, ncc_wc)
 
         alignment_method = "exif_compass_2d_refined"
     else:
-        # Full N x N pairwise 2D overlap graph (automatically handles forward, reverse & shuffled orders!)
+        # Full N x N pairwise spherical-strip 2D overlap graph (handles forward, reverse & shuffled orders!)
         pair_scores: dict[tuple[int, int], tuple[float, float, float]] = {}
         for i in range(n_photos):
             for j in range(n_photos):
@@ -2195,6 +2284,8 @@ def stitch_multi_sky_photos(
                 )
         order, coarse_edges = _reconstruct_chain_from_pairwise(n_photos, pair_scores)
         imgs = [imgs[i] for i in order]
+        sph_imgs = [sph_imgs[i] for i in order]
+        sph_masks = [sph_masks[i] for i in order]
         descs = [descs[i] for i in order]
         orig_indices = [orig_indices[i] for i in order]
         headings = [headings[i] for i in order]
@@ -2205,13 +2296,19 @@ def stitch_multi_sky_photos(
 
         for idx_e, (ov_c, dy_c, ncc_c) in enumerate(coarse_edges):
             if ncc_c >= 0.25:
-                chain_ov_dy_ncc.append(_refine_2d_overlap_fine(imgs[idx_e], imgs[idx_e + 1], ov_c, dy_c))
+                chain_ov_dy_ncc.append(
+                    _refine_2d_overlap_fine(
+                        sph_imgs[idx_e], sph_imgs[idx_e + 1], ov_c, dy_c, valid_left=sph_masks[idx_e], valid_right=sph_masks[idx_e + 1]
+                    )
+                )
             else:
                 chain_ov_dy_ncc.append((ov_c, dy_c, ncc_c))
 
         w_ov_c, w_dy_c, w_ncc_c = pair_scores.get((order[-1], order[0]), (0.25, 0.0, 0.0))
         if w_ncc_c >= 0.25:
-            wrap_ov_dy_ncc = _refine_2d_overlap_fine(imgs[-1], imgs[0], w_ov_c, w_dy_c)
+            wrap_ov_dy_ncc = _refine_2d_overlap_fine(
+                sph_imgs[-1], sph_imgs[0], w_ov_c, w_dy_c, valid_left=sph_masks[-1], valid_right=sph_masks[0]
+            )
         else:
             wrap_ov_dy_ncc = (w_ov_c, w_dy_c, w_ncc_c)
 
@@ -2297,14 +2394,18 @@ def stitch_multi_sky_photos(
             covered_azimuth_deg = round(min(360.0, raw_arc_span), 1)
 
         if alignment_method == "exif_compass_2d_refined":
-            alignment_label_sl = (
-                f"EXIF kompas + 2D vizualno prekrivanje ({matched_pairs} parov, "
-                f"prekrivanje {mean_overlap_pct:.0f} %, NCC {mean_match_score:.2f})"
-            )
-            alignment_label_en = (
-                f"EXIF compass + 2D visual overlap ({matched_pairs} pairs, "
-                f"overlap {mean_overlap_pct:.0f}%, NCC {mean_match_score:.2f})"
-            )
+            if matched_pairs > 0:
+                alignment_label_sl = (
+                    f"EXIF kompas + 2D vizualno prekrivanje ({matched_pairs} parov, "
+                    f"prekrivanje {mean_overlap_pct:.0f} %, NCC {mean_match_score:.2f})"
+                )
+                alignment_label_en = (
+                    f"EXIF compass + 2D visual overlap ({matched_pairs} pairs, "
+                    f"overlap {mean_overlap_pct:.0f}%, NCC {mean_match_score:.2f})"
+                )
+            else:
+                alignment_label_sl = f"EXIF kompas ({n_photos} posnetkov)"
+                alignment_label_en = f"EXIF compass ({n_photos} photos)"
         else:
             alignment_label_sl = (
                 f"2D vizualno prekrivanje + samodejni vrstni red ({matched_pairs} parov, "
@@ -2324,9 +2425,10 @@ def stitch_multi_sky_photos(
         else:
             final_az_list.append((float(az_list[i]) + safe_north) % 360.0)
 
-    # 4. Exposure Gain Matching + Upper-Sky Brightness Equalization + Rectilinear-to-Cylindrical Projection
-    gains = _compute_exposure_gains(imgs, chain_ov_dy_ncc)
+    # 4. Exposure Gain Matching + Upper-Sky Brightness Equalization + Exact 3D Pinhole-to-Spherical Projection
+    gains = _compute_exposure_gains(sph_imgs, chain_ov_dy_ncc)
     gains = _equalize_upper_sky_brightness(imgs, gains)
+    del sph_imgs, sph_masks, sph_pairs
     pano_w = 1440
     pano_h = 360  # row 0 = zenith 90°, row 359 = horizon 0° (0.25°/px)
     accum_rgb = np.zeros((pano_h, pano_w, 3), dtype=np.float32)
@@ -2341,18 +2443,18 @@ def stitch_multi_sky_photos(
         pitch_k = pitch + float(dy_k_deg)
         half_hf = 0.5 * float(hf_k)
         half_vf = 0.5 * float(vf_k)
-        # Rectilinear focal lengths in normalized sensor coordinates
         tan_hx = math.tan(math.radians(min(82.0, half_hf)))
         tan_hy = math.tan(math.radians(min(78.0, half_vf)))
 
         d_az = ((az_cols - float(az_k) + 180.0) % 360.0) - 180.0
-        col_idx = np.nonzero(np.abs(d_az) <= half_hf)[0]
+        # At high elevation, an upward-tilted camera spans wider in azimuth than half_hf
+        az_search = min(88.0, half_hf * 1.45)
+        col_idx = np.nonzero(np.abs(d_az) <= az_search)[0]
         if col_idx.size == 0:
             continue
 
-        # Vertical bounds expand slightly at wide-angle corners under cylindrical projection
-        el_top_k = min(89.5, pitch_k + half_vf * 1.15)
-        el_bot_k = max(0.0, pitch_k - half_vf * 1.15)
+        el_top_k = min(89.5, pitch_k + half_vf * 1.25)
+        el_bot_k = max(0.0, pitch_k - half_vf * 1.25)
         row_idx = np.nonzero((el_rows >= el_bot_k) & (el_rows <= el_top_k))[0]
         if row_idx.size == 0:
             continue
@@ -2360,14 +2462,24 @@ def stitch_multi_sky_photos(
         d_az_rad = np.radians(d_az[col_idx])
         el_rad = np.radians(el_rows[row_idx])
         pitch_rad = math.radians(pitch_k)
+        sin_p, cos_p = math.sin(pitch_rad), math.cos(pitch_rad)
 
-        # True rectilinear-to-cylindrical mapping (keeps vertical building walls straight even on 0.5x ultra-wide!)
-        u_col = 0.5 + 0.5 * (np.tan(d_az_rad) / max(1e-4, tan_hx))  # [0, 1]
-        cos_daz = np.maximum(0.15, np.cos(d_az_rad))
-        v_2d = 0.5 - 0.5 * (np.tan(el_rad[:, None] - pitch_rad) / (cos_daz[None, :] * max(1e-4, tan_hy)))
-        u_2d = np.broadcast_to(u_col[None, :], v_2d.shape)
+        # Exact 3D pinhole-to-spherical ray mapping (keeps tilted ultra-wide trees/buildings strictly vertical!)
+        cos_el = np.cos(el_rad)[:, None]
+        sin_el = np.sin(el_rad)[:, None]
+        sin_az = np.sin(d_az_rad)[None, :]
+        cos_az = np.cos(d_az_rad)[None, :]
 
-        in_frame = (u_2d >= 0.0) & (u_2d <= 1.0) & (v_2d >= 0.0) & (v_2d <= 1.0)
+        x_c = cos_el * sin_az
+        y_c = -cos_el * cos_az * sin_p + sin_el * cos_p
+        z_c = cos_el * cos_az * cos_p + sin_el * sin_p
+
+        valid_z = z_c > 1e-3
+        inv_z = np.where(valid_z, 1.0 / np.maximum(z_c, 1e-3), 0.0)
+        u_2d = 0.5 + 0.5 * (x_c * inv_z) / max(1e-4, tan_hx)
+        v_2d = 0.5 - 0.5 * (y_c * inv_z) / max(1e-4, tan_hy)
+
+        in_frame = valid_z & (u_2d >= 0.0) & (u_2d <= 1.0) & (v_2d >= 0.0) & (v_2d <= 1.0)
         if not np.any(in_frame):
             continue
 

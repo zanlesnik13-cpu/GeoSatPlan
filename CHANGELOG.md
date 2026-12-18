@@ -26,6 +26,19 @@ Kronološki pregled razvoja geodetske spletne platforme **GeoSat Plan**, urejen 
 
 ---
 
+## [2026-12-18] — Sferična predprojekcija nagnjenih `0,5×` posnetkov pred 2D NCC ujemanjem in ločena obvestila za EXIF poravnavo
+
+### Izboljšano (`Changed / Improved`)
+- **Sferična projekcija v `(azimut, elevacija)` trak pred 2D ujemanjem (`_project_pinhole_to_spherical_strip` in `stitch_multi_sky_photos` v `sky_photo.py`):**
+  - Vsak navzgor nagnjen ultra-širokokotni (`0,5× / 14 mm`) posnetek se pred izračunom 2D NCC ujemanja najprej reproducira iz točne 3D pinhole geometrije v sferični pas `(d_az, el)` (enako tudi pri končni projekciji na panoramo), zato navpična drevesa in fasade ne ležijo več poševno in se prekrivajoči pari zanesljivo ujamejo.
+- **Ločeno obvestilo za temne posnetke in EXIF kompas (`app.py`, `sky_photo.py`):**
+  - Svetli oblačni dnevni posnetki nikoli več ne sprožijo lažnega opozorila `Zaznan temnejši posnetek`; kadar poravnava temelji samo na EXIF kompasu (`0` vizualnih parov), se izpiše nevtralno obvestilo `Poravnava temelji na EXIF kompasu`.
+
+### Prizadeti moduli (`Modules`)
+- `sky_photo.py`, `app.py`
+
+---
+
 ## [2026-12-17] — Pogoj `NCC ≥ 0,35` za vertikalni zamik `dy`, višji privzeti naklon `0,5×`, nočna segmentacija neba in opozorilo za šibko svetlobo
 
 ### Dodano (`Added`)

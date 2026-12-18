@@ -25298,11 +25298,25 @@ def main() -> None:
                                 )
                                 _ncc_m = float(_photo_sky_res_run.get("mean_match_score", 0.0))
                                 _low_light_m = bool(_photo_sky_res_run.get("is_low_light", False))
-                                if _ncc_m < 0.25 or _low_light_m:
+                                _matched_pairs_m = int(_photo_sky_res_run.get("matched_pairs", 0))
+                                _align_meth_m = str(_photo_sky_res_run.get("alignment_method") or "")
+                                if _low_light_m:
                                     st.caption(
-                                        f"💡 Zaznan temnejši posnetek ali šibkejše prekrivanje (NCC {_ncc_m:.2f}) — za najbolj natančno masko ovir priporočamo dnevne posnetke ali fino nastavitev drsnikov \"Naklon kamere navzgor\" in \"Občutljivost zaznave ovir\"."
+                                        "💡 Zaznan temnejši posnetek — za najbolj natančno masko ovir priporočamo dnevne posnetke ali fino nastavitev drsnikov \"Naklon kamere navzgor\" in \"Občutljivost zaznave ovir\"."
                                         if lang == "sl"
-                                        else f"💡 Darker scene or weak overlap detected (NCC {_ncc_m:.2f}) — for the most accurate obstacle mask, use daylight photos or fine-tune \"Camera upward pitch\" and \"Obstacle sensitivity\"."
+                                        else "💡 Darker scene detected — for the most accurate obstacle mask, use daylight photos or fine-tune \"Camera upward pitch\" and \"Obstacle sensitivity\"."
+                                    )
+                                elif _align_meth_m == "exif_compass_2d_refined" and (_matched_pairs_m == 0 or _ncc_m < 0.25):
+                                    st.caption(
+                                        "ℹ️ Poravnava temelji na EXIF kompasu (po potrebi lahko azimut posamezne slike fino popravite spodaj)."
+                                        if lang == "sl"
+                                        else "ℹ️ Alignment is based on the EXIF compass (you can fine-tune any individual photo's azimuth below if needed)."
+                                    )
+                                elif _ncc_m < 0.25 and _align_meth_m not in ("manual_azimuth",):
+                                    st.caption(
+                                        f"ℹ️ Šibkejše vizualno prekrivanje med posnetki (NCC {_ncc_m:.2f}) — po potrebi lahko azimut posamezne slike fino popravite spodaj."
+                                        if lang == "sl"
+                                        else f"ℹ️ Weak visual overlap between photos (NCC {_ncc_m:.2f}) — you can fine-tune individual photo azimuths below if needed."
                                     )
                                 st.caption(
                                     "🗺️ Smeri posameznih fotografij (#1, #2, …) so prikazane na zemljevidu lokacije zgoraj."
