@@ -179,7 +179,18 @@ GITHUB_BRANCH = "main"
 # Izbirno: podpisovanje 30-dnevne prijavne seje in dostop do NASA CDDIS GNSS arhiva
 DZ_SESSION_SECRET = ""
 NASA_EARTHDATA_TOKEN = ""
+
+# Izbirno: Planet Labs API ključ za PlanetScope (3 m / PSScene) in Planet Basemaps
+# (100 % opcijsko — brez ključa nemoteno delujejo vsi brezplačni senzorji)
+PLANET_API_KEY = ""
 ```
+
+#### Opcijski vir: PlanetScope (3 m) za akademsko uporabo
+Platforma **GeoSat Plan** podpira opcijski modul `planet_api.py` za posnetke **PlanetScope (`PSScene`, 3 m)** in **Planet Basemaps**:
+- **Brez ključa:** aplikacija samodejno uporablja vse brezplačne vire (`Sentinel-2 L2A`, `Landsat C2 L2`, `Sentinel-1 SAR`, `MODIS`, `GURS DOF 0,25 m`, `Esri`) brez napak ali dodatnih klicev.
+- **Z API ključem:** ključ nastavite kot `PLANET_API_KEY` v `.streamlit/secrets.toml` (lokalno, prezrto v `.gitignore`), v **Streamlit Community Cloud → App Settings → Secrets** ali začasno v stranski vrstici pod **🛰️ PlanetScope (3 m) — opcijsko**.
+- **Akademski dostop:** študenti, raziskovalci in fakultete lahko zaprosijo za brezplačen račun prek programa **[Planet Education & Research Program](https://www.planet.com/markets/education-and-research/)**.
+- **Varčna raba pomnilnika (1 GB RAM):** za prikaz na zemljevidu se uporablja pretočni sloj `tiles.planet.com` (XYZ), za izračun **RGB / False-Color / NDVI / NDWI** pa oknjeni prenos izreza po AOI (`rasterio`, največ `768×768 px`).
 
 ---
 

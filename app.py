@@ -333,6 +333,10 @@ from relief import (
     load_copernicus_dem as load_relief_dem,
 )
 import gee_engine as _gee_mod
+try:
+    import planet_api as _planet_mod
+except Exception:
+    _planet_mod = None  # type: ignore[assignment]
 
 _gee_needs_reload = not (
     hasattr(_gee_mod, "gee_build_composite_and_tiles")
@@ -609,12 +613,21 @@ SLOVENIA_PLACES_FALLBACK: dict[str, tuple[float, float]] = {
     "Velika planina": (46.2940, 14.6470),
 }
 
+SENSOR_PLANET = "planet"
+STAC_SENSOR_KEYS: list[str] = [
+    SENSOR_S2,
+    SENSOR_LANDSAT,
+    SENSOR_S1,
+    SENSOR_MODIS_SR,
+    SENSOR_MODIS_LST,
+]
 SENSOR_KEYS: list[str] = [
     SENSOR_S2,
     SENSOR_LANDSAT,
     SENSOR_S1,
     SENSOR_MODIS_SR,
     SENSOR_MODIS_LST,
+    SENSOR_PLANET,
 ]
 SENSOR_META: dict[str, dict[str, Any]] = {
     SENSOR_S2: {
@@ -661,6 +674,15 @@ SENSOR_META: dict[str, dict[str, Any]] = {
         "min_date": MODIS_MIN_DATE,
         "res_options": [1000, 2000],
         "default_res": 1000,
+    },
+    SENSOR_PLANET: {
+        "label_key": "sensor_planet_label",
+        "pill_key": "sensor_planet_pill",
+        "short_name": "PlanetScope (3 m)",
+        "file_prefix": "PlanetScope3m",
+        "min_date": date(2016, 1, 1),
+        "res_options": [3, 5, 10],
+        "default_res": 3,
     },
 }
 
@@ -5927,7 +5949,7 @@ def should_use_gee_for_ws1(sensor: str, area_km2: float) -> tuple[bool, bool]:
     - When ``area_km2 <= STAC_MAX_OPTICAL_KM2``: use fast Planetary Computer STAC unless user toggled GEE engine.
     """
     s_norm = str(sensor or SENSOR_S2).strip().lower()
-    if s_norm.startswith("modis"):
+    if s_norm.startswith("modis") or s_norm == SENSOR_PLANET:
         return (False, False)
     if float(area_km2 or 0.0) > STAC_MAX_OPTICAL_KM2:
         if is_gee_ready():
@@ -6409,6 +6431,317 @@ def _render_ws1_gee_index_panel(
             lang=lang,
             embed_html=False,
         )
+
+
+@st.cache_data(show_spinner=False, ttl=600, max_entries=16)
+def _get_recent_planet_tile_for_gnss(
+    lat_round: float,
+    lon_round: float,
+    api_key: str,
+) -> dict[str, Any] | None:
+    """Lookup one recent low-cloud PlanetScope 3 m tile URL around a GNSS station (only called when key exists)."""
+    if _planet_mod is None or not api_key:
+        return None
+    try:
+        d_lat = 0.008
+        d_lon = 0.011
+        bbox = [lon_round - d_lon, lat_round - d_lat, lon_round + d_lon, lat_round + d_lat]
+        today_d = date.today()
+        scenes = _planet_mod.search_planet_scenes(
+            bbox,
+            date_from=today_d - timedelta(days=90),
+            date_to=today_d,
+            max_cloud_pct=20.0,
+            api_key=api_key,
+            limit=3,
+        )
+        if scenes and scenes[0].get("tile_url"):
+            s0 = scenes[0]
+            return {
+                "tile_url": str(s0["tile_url"]),
+                "date_str": str(s0.get("date_str") or ""),
+                "id": str(s0.get("id") or ""),
+                "cloud_pct": float(s0.get("cloud_pct", 0.0)),
+            }
+        # Fallback to latest Planet Basemap if account has basemap entitlement
+        bmaps = _planet_mod.list_planet_basemaps(api_key=api_key, limit=2)
+        if bmaps and bmaps[0].get("tile_url"):
+            return {
+                "tile_url": str(bmaps[0]["tile_url"]),
+                "date_str": str(bmaps[0].get("last_acquired") or bmaps[0].get("name") or ""),
+                "id": str(bmaps[0].get("id") or ""),
+                "cloud_pct": 0.0,
+            }
+    except Exception:
+        return None
+    return None
+
+
+def _run_ws1_planet_search(
+    *,
+    bbox_4326: list[float] | None,
+    aoi_polygon_4326: dict[str, Any] | None,
+    start_date: date,
+    end_date: date,
+    max_cloud_cover: float,
+    lang: str,
+) -> None:
+    """Execute optional PlanetScope 3 m PSScene metadata search and store results in session_state."""
+    if _planet_mod is None:
+        st.warning("Modul planet_api ni na voljo." if lang == "sl" else "planet_api module is unavailable.")
+        return
+    p_key = _planet_mod.get_planet_api_key()
+    if not p_key:
+        st.session_state["ws1_planet_search_res"] = {
+            "ok": False,
+            "is_available": False,
+            "scenes": [],
+            "message": "PLANET_API_KEY is not configured.",
+        }
+        return
+    if bbox_4326 is None:
+        st.warning(t("t3_no_aoi_warn"))
+        return
+    aoi_geom = aoi_polygon_4326 if aoi_polygon_4326 is not None else bbox_4326
+    with st.spinner("Iščem posnetke PlanetScope (3 m / PSScene)..." if lang == "sl" else "Searching PlanetScope (3 m / PSScene) scenes..."):
+        res = _planet_mod.search_planet_scenes_status(
+            aoi_geom,
+            date_from=start_date,
+            date_to=end_date,
+            max_cloud_pct=float(max_cloud_cover),
+            api_key=p_key,
+            limit=15,
+        )
+    st.session_state["ws1_planet_search_res"] = res
+    st.session_state["ws1_planet_bands_res"] = None
+
+
+def _render_ws1_planet_panel(
+    *,
+    bbox_4326: list[float] | None,
+    aoi_polygon_4326: dict[str, Any] | None,
+    center_lat: float,
+    center_lon: float,
+    start_date: date,
+    end_date: date,
+    max_cloud_cover: float,
+    lang: str,
+) -> None:
+    """Optional PlanetScope (3 m) panel inside Workspace 1 with graceful fallback to free Sentinel-2."""
+    p_key = _planet_mod.get_planet_api_key() if _planet_mod is not None else None
+    if not p_key:
+        st.info(t("planet_no_key_box", lang=lang))
+        if st.button(
+            t("planet_switch_s2_btn", lang=lang),
+            type="primary",
+            width="stretch",
+            key="ws1_planet_switch_s2_btn",
+        ):
+            _sync_sensor_state(explicit_sensor=SENSOR_S2)
+            st.rerun()
+        return
+
+    c_pbtn1, c_pbtn2 = st.columns([1.4, 1.0])
+    with c_pbtn1:
+        if st.button(
+            "🛰️ Poišči posnetke PlanetScope (3 m)" if lang == "sl" else "🛰️ Search PlanetScope (3 m) scenes",
+            type="primary",
+            width="stretch",
+            disabled=(bbox_4326 is None),
+            key="ws1_planet_panel_search_btn",
+        ):
+            _run_ws1_planet_search(
+                bbox_4326=bbox_4326,
+                aoi_polygon_4326=aoi_polygon_4326,
+                start_date=start_date,
+                end_date=end_date,
+                max_cloud_cover=max_cloud_cover,
+                lang=lang,
+            )
+    with c_pbtn2:
+        if st.button(
+            t("planet_switch_s2_btn", lang=lang),
+            width="stretch",
+            key="ws1_planet_switch_s2_btn_ok",
+        ):
+            _sync_sensor_state(explicit_sensor=SENSOR_S2)
+            st.rerun()
+
+    p_res = st.session_state.get("ws1_planet_search_res")
+    if not isinstance(p_res, dict):
+        st.caption(
+            "Kliknite gumb zgoraj za iskanje 3 m posnetkov `PSScene` za aktivno območje (AOI)."
+            if lang == "sl"
+            else "Click the button above to search 3 m `PSScene` imagery for the active AOI."
+        )
+        return
+
+    if not p_res.get("ok"):
+        st.warning(f"⚠️ {p_res.get('message') or 'Planet API unavailable'}")
+        return
+
+    scenes = list(p_res.get("scenes") or [])
+    if not scenes:
+        st.info(
+            "Za izbrano območje, obdobje in oblačnost ni bilo najdenih posnetkov PlanetScope (3 m)."
+            if lang == "sl"
+            else "No PlanetScope (3 m) scenes found for the selected AOI, dates, and cloud cover."
+        )
+        return
+
+    st.success(
+        f"Najdenih **{len(scenes)}** posnetkov PlanetScope (3 m / PSScene)."
+        if lang == "sl"
+        else f"Found **{len(scenes)}** PlanetScope (3 m / PSScene) scenes."
+    )
+    df_p = pd.DataFrame(
+        [
+            {
+                "Datum" if lang == "sl" else "Date": s.get("date_str", ""),
+                "Oblačnost [%]" if lang == "sl" else "Cloud [%]": s.get("cloud_pct", 0.0),
+                "GSD [m]": s.get("gsd_m", 3.0),
+                "Satelit" if lang == "sl" else "Satellite": s.get("satellite_id", ""),
+                "Prenos" if lang == "sl" else "Download": "✅" if s.get("downloadable", True) else "👁️ Tile",
+                "ID": s.get("id", ""),
+            }
+            for s in scenes
+        ]
+    )
+    st.dataframe(df_p, width="stretch", hide_index=True, height=min(250, 42 + 35 * len(df_p)))
+
+    scene_opts = list(range(len(scenes)))
+    sel_i = st.selectbox(
+        "Izberite posnetek PlanetScope za prikaz" if lang == "sl" else "Select PlanetScope scene to display",
+        options=scene_opts,
+        format_func=lambda idx: (
+            f"{scenes[idx].get('date_str', '')} · {float(scenes[idx].get('cloud_pct', 0.0)):.0f}% oblačnosti · {scenes[idx].get('id', '')}"
+            if lang == "sl"
+            else f"{scenes[idx].get('date_str', '')} · {float(scenes[idx].get('cloud_pct', 0.0)):.0f}% cloud · {scenes[idx].get('id', '')}"
+        ),
+        key="ws1_planet_scene_select",
+    )
+    sel_scene = scenes[int(sel_i)]
+    tile_url = str(sel_scene.get("tile_url") or "")
+
+    # Instant zero-RAM Leaflet/Folium XYZ overlay alongside standard Esri / GURS DOF / OSM basemaps
+    from folium.plugins import Fullscreen, MousePosition
+
+    m_pl = folium.Map(
+        location=[float(center_lat), float(center_lon)],
+        zoom_start=15,
+        tiles=None,
+        control_scale=True,
+        scrollWheelZoom=True,
+    )
+    Fullscreen(position="topleft").add_to(m_pl)
+    _add_standard_basemaps(m_pl, active_key="satellite", lang=lang)
+    if tile_url:
+        folium.TileLayer(
+            tiles=tile_url,
+            attr="© Planet Labs PBC (PlanetScope 3 m)",
+            name=f"🛰️ PlanetScope 3 m ({sel_scene.get('date_str', '')})",
+            overlay=True,
+            control=True,
+            show=True,
+            max_zoom=19,
+        ).add_to(m_pl)
+    if bbox_4326 is not None and len(bbox_4326) == 4:
+        lon_min, lat_min, lon_max, lat_max = [float(x) for x in bbox_4326]
+        folium.Rectangle(
+            bounds=[[lat_min, lon_min], [lat_max, lon_max]],
+            color="#38BDF8",
+            weight=2.0,
+            fill=False,
+            tooltip="AOI",
+        ).add_to(m_pl)
+        m_pl.fit_bounds([[lat_min, lon_min], [lat_max, lon_max]], padding=(24, 24))
+    MousePosition(position="bottomright", separator=" | ", prefix="WGS84:").add_to(m_pl)
+    folium.LayerControl(position="topright", collapsed=True).add_to(m_pl)
+    components.html(m_pl.get_root().render(), height=480, scrolling=False)
+
+    # Lightweight windowed 4-band (B, G, R, NIR) analytic download -> RGB, False-Color, NDVI, NDWI
+    c_pa1, c_pa2 = st.columns([1.4, 1.0])
+    with c_pa1:
+        _load_bands_clicked = st.button(
+            "📊 Naloži analitične kanale (3 m RGB, NDVI, NDWI)"
+            if lang == "sl"
+            else "📊 Load analytic bands (3 m RGB, NDVI, NDWI)",
+            width="stretch",
+            disabled=(bbox_4326 is None),
+            key="ws1_planet_load_bands_btn",
+        )
+    with c_pa2:
+        _refresh_bands_clicked = st.button(
+            "🔄 Osveži analitični prenos (NDVI/NDWI)"
+            if lang == "sl"
+            else "🔄 Refresh analytic download (NDVI/NDWI)",
+            width="stretch",
+            disabled=(bbox_4326 is None),
+            key="ws1_planet_refresh_bands_btn",
+        )
+    if (_load_bands_clicked or _refresh_bands_clicked) and bbox_4326 is not None:
+        with st.spinner(
+            "Preverjam / nalagam 4-kanalni izrez PlanetScope (max 768×768 px)..."
+            if lang == "sl"
+            else "Checking / loading 4-band PlanetScope AOI cutout (max 768×768 px)..."
+        ):
+            b_res = _planet_mod.fetch_planet_aoi_bands(
+                str(sel_scene["id"]),
+                bbox_4326,
+                api_key=p_key,
+                max_dim=768,
+            )
+            b_res["scene_id"] = str(sel_scene["id"])
+            st.session_state["ws1_planet_bands_res"] = b_res
+
+    b_show = st.session_state.get("ws1_planet_bands_res")
+    if isinstance(b_show, dict) and b_show.get("scene_id") == str(sel_scene["id"]):
+        b_stat = str(b_show.get("status") or "")
+        if b_stat == "activating":
+            st.info(f"⏳ {b_show.get('message')}")
+        elif b_stat == "tile_only_or_quota":
+            st.warning(f"ℹ️ {b_show.get('message')}")
+        elif b_stat == "error":
+            st.warning(f"⚠️ {b_show.get('message')}")
+        elif b_stat == "ok":
+            st.success(f"✅ {b_show.get('message')}")
+            rgb_u8 = b_show.get("rgb_uint8")
+            fc_u8 = b_show.get("false_color_uint8")
+            ndvi = b_show.get("ndvi")
+            ndwi = b_show.get("ndwi")
+            pc1, pc2 = st.columns(2)
+            if isinstance(rgb_u8, np.ndarray):
+                with pc1:
+                    st.image(rgb_u8, caption="PlanetScope 3 m — RGB", width="stretch")
+            if isinstance(fc_u8, np.ndarray):
+                with pc2:
+                    st.image(fc_u8, caption="PlanetScope 3 m — False Color (NIR, R, G)", width="stretch")
+            if isinstance(ndvi, np.ndarray) and isinstance(ndwi, np.ndarray):
+                import matplotlib.pyplot as plt
+
+                ic1, ic2 = st.columns(2)
+                with ic1:
+                    fig_v, ax_v = plt.subplots(figsize=(5.0, 4.0))
+                    im_v = ax_v.imshow(ndvi, cmap="RdYlGn", vmin=-0.4, vmax=0.9)
+                    ax_v.set_title("NDVI (3 m)")
+                    ax_v.axis("off")
+                    plt.colorbar(im_v, ax=ax_v, fraction=0.046, pad=0.04)
+                    st.pyplot(fig_v, width="stretch")
+                    plt.close(fig_v)
+                    ns = b_show.get("ndvi_stats") or {}
+                    if ns.get("mean") is not None:
+                        st.caption(f"NDVI mean: **{ns['mean']:.3f}** · min: {ns['min']:.3f} · max: {ns['max']:.3f}")
+                with ic2:
+                    fig_w, ax_w = plt.subplots(figsize=(5.0, 4.0))
+                    im_w = ax_w.imshow(ndwi, cmap="BrBG", vmin=-0.6, vmax=0.6)
+                    ax_w.set_title("NDWI (3 m)")
+                    ax_w.axis("off")
+                    plt.colorbar(im_w, ax=ax_w, fraction=0.046, pad=0.04)
+                    st.pyplot(fig_w, width="stretch")
+                    plt.close(fig_w)
+                    ws_s = b_show.get("ndwi_stats") or {}
+                    if ws_s.get("mean") is not None:
+                        st.caption(f"NDWI mean: **{ws_s['mean']:.3f}** · min: {ws_s['min']:.3f} · max: {ws_s['max']:.3f}")
 
 
 def _sync_ws1_radius(source_key: str = "ws1_map_radius_slider") -> None:
@@ -12749,6 +13082,26 @@ def _build_gnss_open_sky_folium_map(
             ).add_to(fg_net_ctx)
         fg_net_ctx.add_to(m_sky)
 
+    # Optional PlanetScope 3 m fresh-scene overlay (ONLY when PLANET_API_KEY is active — zero calls otherwise!)
+    if _planet_mod is not None:
+        _p_key_gnss = _planet_mod.get_planet_api_key()
+        if _p_key_gnss:
+            _p_tile_info = _get_recent_planet_tile_for_gnss(round(sta_lat, 3), round(sta_lon, 3), _p_key_gnss)
+            if isinstance(_p_tile_info, dict) and _p_tile_info.get("tile_url"):
+                _p_dt_lbl = str(_p_tile_info.get("date_str") or "").strip()
+                _p_layer_nm = t("planet_gnss_layer_name", lang=lang)
+                if _p_dt_lbl:
+                    _p_layer_nm = f"{_p_layer_nm} ({_p_dt_lbl})"
+                folium.TileLayer(
+                    tiles=str(_p_tile_info["tile_url"]),
+                    attr="© Planet Labs PBC (PlanetScope 3 m)",
+                    name=_p_layer_nm,
+                    overlay=True,
+                    control=True,
+                    show=False,
+                    max_zoom=19,
+                ).add_to(m_sky)
+
     folium.LayerControl(position="topright", collapsed=True).add_to(m_sky)
 
     if anim_frames:
@@ -18744,6 +19097,49 @@ def _render_sidebar_gee_settings(lang: str, *, use_expander: bool = True) -> Non
             )
 
 
+def _render_sidebar_planet_settings(lang: str) -> None:
+    """Render compact collapsed '🛰️ PlanetScope (3 m) — opcijsko' panel in Sidebar."""
+    with st.expander(t("planet_sidebar_expander", lang=lang), expanded=False):
+        if _planet_mod is None:
+            st.caption("Modul `planet_api` ni na voljo." if lang == "sl" else "`planet_api` module unavailable.")
+            return
+        p_key = _planet_mod.get_planet_api_key()
+        p_src = _planet_mod.get_planet_key_source()
+        if p_key:
+            src_lbl = {"secrets": "Secrets", "env": "ENV", "session": "Seja" if lang == "sl" else "Session"}.get(p_src, p_src)
+            st.success(f"{t('planet_key_active', lang=lang)} ({src_lbl})")
+            c_pt1, c_pt2 = st.columns([1.2, 1.0]) if p_src == "session" else (st.container(), None)
+            with c_pt1:
+                if st.button(t("planet_test_btn", lang=lang), width="stretch", key="sb_planet_test_btn"):
+                    chk = _planet_mod.check_planet_connection(p_key)
+                    if chk.get("ok"):
+                        st.success(chk.get("message") or "OK")
+                    else:
+                        st.warning(f"⚠️ {chk.get('message')}")
+            if c_pt2 is not None:
+                with c_pt2:
+                    if st.button(t("planet_key_clear_btn", lang=lang), width="stretch", key="sb_planet_clear_btn"):
+                        st.session_state.pop("planet_api_key_override", None)
+                        st.session_state.pop("ws1_planet_search_res", None)
+                        st.session_state.pop("ws1_planet_bands_res", None)
+                        st.rerun()
+        else:
+            st.caption(t("planet_key_missing_note", lang=lang))
+            p_in = st.text_input(
+                t("planet_key_input_label", lang=lang),
+                type="password",
+                placeholder="PLAK...",
+                key="sb_planet_key_input",
+            )
+            if st.button(t("planet_key_save_btn", lang=lang), width="stretch", key="sb_planet_save_btn"):
+                clean_k = str(p_in or "").strip()
+                if clean_k:
+                    st.session_state["planet_api_key_override"] = clean_k
+                    st.rerun()
+                else:
+                    st.warning("Vnesite veljaven Planet API ključ." if lang == "sl" else "Enter a valid Planet API key.")
+
+
 def _render_sidebar_gemini_settings(lang: str, *, use_expander: bool = True) -> tuple[str | None, str, str]:
     """Render the compact collapsible '⚙️ Gemini API in model' panel inside the Sidebar."""
     preset_ids: list[str] = [m["id"] for m in GEMINI_MODEL_OPTIONS]
@@ -19439,6 +19835,8 @@ def main() -> None:
                 if not _sb_has_gee:
                     _render_sidebar_gee_settings(lang, use_expander=False)
 
+        _render_sidebar_planet_settings(lang)
+
     # Automatic processing defaults resolved cleanly from session_state (no duplicate sidebar Global Settings)
     res_options: list[int] = list(sensor_cfg["res_options"])
     cur_sel_res = int(
@@ -19635,6 +20033,16 @@ def main() -> None:
             if bbox_4326 is None:
                 st.warning(t("t3_no_aoi_warn"))
                 return
+            if sensor == SENSOR_PLANET:
+                _run_ws1_planet_search(
+                    bbox_4326=bbox_4326,
+                    aoi_polygon_4326=aoi_polygon_4326,
+                    start_date=st.session_state.get("search_start_date", start_date),
+                    end_date=st.session_state.get("search_end_date", end_date),
+                    max_cloud_cover=float(st.session_state.get("search_max_cloud", max_cloud_cover)),
+                    lang=lang,
+                )
+                return
             if ws1_use_gee_auto:
                 with st.spinner(
                     t("ws1_gee_spinner", lang=lang, sensor=sensor_cfg["short_name"], area=area_km2)
@@ -19799,7 +20207,18 @@ def main() -> None:
             # PODZAVIHEK 1.1: POSNETEK (RGB / NIR / SWIR / SAR)
             # -------------------------------------------------------------------
             with ws1_scene_tab:
-                if ws1_use_gee_auto:
+                if sensor == SENSOR_PLANET:
+                    _render_ws1_planet_panel(
+                        bbox_4326=bbox_4326,
+                        aoi_polygon_4326=aoi_polygon_4326,
+                        center_lat=center_lat,
+                        center_lon=center_lon,
+                        start_date=st.session_state.get("search_start_date", start_date),
+                        end_date=st.session_state.get("search_end_date", end_date),
+                        max_cloud_cover=float(st.session_state.get("search_max_cloud", max_cloud_cover)),
+                        lang=lang,
+                    )
+                elif ws1_use_gee_auto:
                     _render_ws1_gee_composite_panel(
                         sensor=sensor,
                         bbox_4326=bbox_4326,
@@ -20125,7 +20544,20 @@ def main() -> None:
             # PODZAVIHEK 1.2: SPEKTRALNI INDEKSI, NDSI SNEG, LST °C, SAR & RABA TAL
             # -------------------------------------------------------------------
             with ws2_idx_tab:
-                if ws1_use_gee_auto:
+                if sensor == SENSOR_PLANET:
+                    st.info(
+                        "Analitični indeksi **NDVI** in **NDWI** za **PlanetScope (3 m)** so na voljo neposredno v podzavihku **Posnetek** (gumb *Naloži analitične kanale*). Za vseh 13 indeksov, NDSI sneg in rabo tal preklopite na brezplačni **Sentinel-2 L2A**."
+                        if lang == "sl"
+                        else "Analytic **NDVI** and **NDWI** for **PlanetScope (3 m)** are available directly in the **Scene** sub-tab (*Load analytic bands*). For all 13 indices, NDSI snow, and land cover, switch back to free **Sentinel-2 L2A**."
+                    )
+                    if st.button(
+                        t("planet_switch_s2_btn", lang=lang),
+                        width="stretch",
+                        key="ws2_idx_planet_switch_s2_btn",
+                    ):
+                        _sync_sensor_state(explicit_sensor=SENSOR_S2)
+                        st.rerun()
+                elif ws1_use_gee_auto:
                     _render_ws1_gee_index_panel(
                         sensor=sensor,
                         bbox_4326=bbox_4326,
@@ -20777,7 +21209,13 @@ def main() -> None:
                 st.markdown(f"#### {t('comp_header')}")
                 st.caption(t("comp_caption"))
 
-                if ws1_use_gee_auto:
+                if sensor == SENSOR_PLANET:
+                    st.info(
+                        "Brezoblačni mediani mozaik obdobja je na voljo za brezplačne senzorje (Sentinel-2, Landsat, Sentinel-1, MODIS). Za 3 m posnetke PlanetScope uporabite prvi podzavihek **Posnetek**."
+                        if lang == "sl"
+                        else "Cloud-free median period composites are available for free sensors (Sentinel-2, Landsat, Sentinel-1, MODIS). For 3 m PlanetScope imagery, use the **Scene** sub-tab."
+                    )
+                elif ws1_use_gee_auto:
                     _render_ws1_gee_composite_panel(
                         sensor=sensor,
                         bbox_4326=bbox_4326,
@@ -21233,10 +21671,13 @@ def main() -> None:
             st.markdown(f"**{t('t3_ctrl_header')}**")
             t3_today = date.today()
             t3_sensor_cur = str(st.session_state["selected_sensor"])
+            if t3_sensor_cur not in STAC_SENSOR_KEYS:
+                t3_sensor_cur = SENSOR_S2
+                st.session_state["tab3_sensor_select"] = SENSOR_S2
 
             _touch_selector(
                 t("sensor_select_label"),
-                options=SENSOR_KEYS,
+                options=STAC_SENSOR_KEYS,
                 default=t3_sensor_cur,
                 format_func=lambda s, _lang=lang: t(SENSOR_META[s]["pill_key"], lang=_lang),
                 key="tab3_sensor_select",

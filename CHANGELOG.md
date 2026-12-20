@@ -26,6 +26,27 @@ Kronološki pregled razvoja geodetske spletne platforme **GeoSat Plan**, urejen 
 
 ---
 
+## [2026-12-20] — Opcijska podpora za satelite PlanetScope (3 m / `PSScene` in Planet Basemaps)
+
+### Dodano (`Added`)
+- **Nov lahki odjemalec `planet_api.py` za Planet Labs (`PSScene` 3 m + `Basemaps`):**
+  - Razreševanje ključa `PLANET_API_KEY` po prioriteti: `st.session_state["planet_api_key_override"]` → `st.secrets` → okoljska spremenljivka `PLANET_API_KEY`, ter hitro preverjanje povezave (`check_planet_connection`, `timeout=6`, predpomnjenje 300 s).
+  - Iskanje metapodatkov prek **Planet Data API v1** (`search_planet_scenes`, `search_planet_scenes_status`) z `GeometryFilter`, `DateRangeFilter`, oblačnostjo in samodejnim ponovnim poskusom brez `PermissionFilter` za E&R/predogledne račune.
+  - Takojšen **XYZ Tile sloj** (`tiles.planet.com`) brez obremenitve RAM-a za Leaflet/Folium ter pomnilniško varno branje izreza po AOI (`fetch_planet_aoi_bands`, `rasterio` oknjeni dostop, omejeno na `≤ 768×768 px`) za 4-kanalni izračun **RGB**, **False-Color (NIR, R, G)**, **NDVI** in **NDWI**.
+- **Integracija v uporabniški vmesnik (`app.py`, `i18n.py`, `README.md`, `.streamlit/secrets.toml.example`):**
+  - Zložen razdelek v stranski vrstici **`🛰️ PlanetScope (3 m) — opcijsko`** (stanje ključa iz Secrets/ENV/seje, gumb za test povezave ali začasen vnos ključa za sejo).
+  - Dodan senzor **`PlanetScope (3 m — Planet)`** v delovnem prostoru 1 (`Posnetki, analize in relief`), pri čemer ostaja **`Sentinel-2 L2A`** privzet.
+  - Opcijski sloj **`🛰️ PlanetScope 3 m (svež posnetek)`** (`show=False`) v `LayerControl` karte GNSS odprtega neba samo takrat, ko je veljaven ključ nastavljen.
+
+### Izboljšano (`Changed / Improved`)
+- Popolnoma varen, nevsiljiv preklop nazaj na brezplačne senzorje (`Sentinel-2 L2A`, `Landsat C2 L2`, `Sentinel-1 SAR`, `GURS DOF 0,25 m`, `Esri`): brez `PLANET_API_KEY` (ali ob napaki/kvoti) nobena obstoječa funkcionalnost ne vrže napake in ni dodatnih API klicev.
+- Delovni prostor 2 (`Časovne vrste`) varno ostaja na `STAC_SENSOR_KEYS` brez napak ob izbiri PlanetScope v delovnem prostoru 1.
+
+### Prizadeti moduli (`Modules`)
+- `planet_api.py`, `app.py`, `i18n.py`, `README.md`, `.streamlit/secrets.toml.example`
+
+---
+
 ## [2026-12-18] — Sferična predprojekcija nagnjenih `0,5×` posnetkov pred 2D NCC ujemanjem in ločena obvestila za EXIF poravnavo
 
 ### Izboljšano (`Changed / Improved`)
