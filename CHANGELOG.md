@@ -37,6 +37,9 @@ Kronološki pregled razvoja geodetske spletne platforme **GeoSat Plan**, urejen 
   - `save_field_capture`, `list_field_captures`, `update_field_capture_note` in `delete_field_capture` (za prijavljene uporabnike trajno v `data/users/<username>/field_captures/` z opcijsko GitHub sinhronizacijo; za goste v `st.session_state["guest_field_captures"]`, omejitev `≤ 20` posnetkov).
   - Galerija **`🗂️ Shranjeni terenski zajemi (za delo v pisarni)`** z izbiro `AR slika` / `Čista slika`, koordinatami `D96/TM` + `WGS84`, opombami točk, izvozom **`.zip`** (`clean.jpg`, `ar.jpg`, `telemetry.csv`) in 1-klik gumbom **`🔬 Odpri izbrane zajeme v pisarniški GNSS analizi (Ena točka)`**, ki ohrani zajeti `lat`, `lon`, `azimuth_deg`, `pitch_deg` in `hfov_deg`.
 
+### Popravljeno (`Fixed`)
+- Uvožen `propagate_gnss_constellations` v `_render_ws_gnss_ar_skyview_mode` (`app.py`) z izrisom `±60 min` tirnic satelitov, tako da AR SkyView takoj ob odprtju prikaže vse vidne satelite (GPS, GLONASS, Galileo, BeiDou) tudi pred prvim izračunom `Ena točka`.
+
 ### Prizadeti moduli (`Modules`)
 - `components/ar_skyview/index.html`, `ar_skyview.py`, `app.py`, `i18n.py`, `README.md`
 

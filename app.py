@@ -11896,26 +11896,39 @@ def _render_ws_gnss_ar_skyview_mode(
         ar_sats, ar_horizon, ar_svf_pct = _ar_mod.build_ar_satellites_payload(gnss_cached, epoch_idx=ep_idx)
     else:
         try:
-            _ep_dt = datetime.combine(date.today(), datetime.min.time()).replace(tzinfo=timezone.utc) + timedelta(minutes=ar_time_min)
-            _ep_sats_list, _ = propagate_gnss_constellations(
+            from gnss_plan import propagate_gnss_constellations as _prop_ar_gnss
+
+            _ep_center = datetime.combine(date.today(), datetime.min.time()).replace(tzinfo=timezone.utc) + timedelta(minutes=ar_time_min)
+            _arc_offsets = (-60, -45, -30, -15, 0, 15, 30, 45, 60)
+            _ep_list = [_ep_center + timedelta(minutes=dm) for dm in _arc_offsets]
+            _ep_sats_list, _ = _prop_ar_gnss(
                 GNSS_CONSTELLATIONS,
                 float(g_lat_cur),
                 float(g_lon_cur),
                 300.0,
-                [_ep_dt],
+                _ep_list,
                 use_live_tle=False,
             )
-            for s in (_ep_sats_list[0] if _ep_sats_list else []):
+            _arc_map: dict[str, list[list[float]]] = {}
+            for _ep_s in _ep_sats_list:
+                for _s in _ep_s or []:
+                    _prn = str(_s.get("prn") or "")
+                    _el = float(_s.get("el_deg", -1.0))
+                    if _prn and _el >= 0.0:
+                        _arc_map.setdefault(_prn, []).append([round(float(_s.get("az_deg", 0.0)), 1), round(_el, 1)])
+            _center_sats = _ep_sats_list[4] if len(_ep_sats_list) > 4 else (_ep_sats_list[0] if _ep_sats_list else [])
+            for s in _center_sats:
                 el_v = float(s.get("el_deg", -1.0))
                 if el_v >= 0.0:
+                    _prn = str(s.get("prn") or "")
                     ar_sats.append(
                         {
-                            "prn": str(s.get("prn") or ""),
+                            "prn": _prn,
                             "constellation": str(s.get("constellation") or "GPS"),
                             "az_deg": round(float(s.get("az_deg", 0.0)), 1),
                             "el_deg": round(el_v, 1),
                             "visible": el_v >= ar_cutoff,
-                            "arc": [],
+                            "arc": _arc_map.get(_prn, []),
                         }
                     )
         except Exception:
