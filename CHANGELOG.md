@@ -26,6 +26,28 @@ Kronološki pregled razvoja geodetske spletne platforme **GeoSat Plan**, urejen 
 
 ---
 
+## [2026-12-23] — Terenski AR SkyView: realnočasovna maska ovir (rdeča/rumena), klasifikacija vidnih/zakritih satelitov in samodejni kompas/žiroskop (pokončno/ležeče)
+
+### Dodano (`Added`)
+- **Realnočasovna maska ovir v živo na sliki kamere (`components/ar_skyview/index.html`):**
+  - Stikalo **`🚧 Maska ovir: VKLOP / IZKLOP`** (privzeto VKLOPLJENO) in drsnik **`Občutljivost maske`** neposredno v spodnji vrstici AR prikaza.
+  - Hitra `160 × 120` segmentacija neba vs. ovir vsakih `120 ms` (ocena prototipa neba iz zgornjih `35 %` kadra z `AR SVF = 0 %`, kadar je cel kader ovira, združeno s svetlostjo, Sobel gradientom, izločanjem toplih streh in zelene vegetacije ter top-down BFS povezano regijo neba + profilom horizonta).
+  - Jasen vizualni prikaz na AR platnu: polprosojna **rdeča maska ovir** (`rgba(220, 38, 38, 0.34)`) in izrazita **rumena črta horizonta** (`#FACC15`, `2 px`).
+- **Klasifikacija vidnih in zakritih satelitov ter realen HUD (`components/ar_skyview/index.html`):**
+  - Vsak projiciran satelit vzorči živo masko ovir (`isScreenPointBlocked`): sateliti na odprtem nebu svetijo v barvi konstelacije z oznako PRN, sateliti za streho/drevesom/zidom pa se prikažejo zatemnjeno rdeče z belim križcem **`✕`** (`zakrit`).
+  - Zgornji HUD zdaj realno prikazuje `Vidni v kadru: X / Y · AR SVF: ZZ.Z %` (odpravlja lažnih `100.0 %`).
+
+### Popravljeno (`Fixed`)
+- **Samodejni kompas in žiroskop v pokončnem in ležečem načinu (`components/ar_skyview/index.html`):**
+  - Samodejna vezava `deviceorientationabsolute` (Android Chrome) in `deviceorientation` ob zagonu komponente ter ob kliku na `📷 Zaženi kamero` / `🧭 Kompas / Žiroskop` (z iOS 13+ `requestPermission()` ob uporabnikovi gesti).
+  - Natančen 3D rotacijski izračun smeri zadnje kamere (`-Z_device` v Earth ENU) s kompenzacijo orientacije zaslona `screen.orientation.angle` (`0°`, `90°`, `-90°`, `270°`) in gladkim EMA filtrom.
+  - Jasna statusna značka: zelena **`🧭 Senzorji aktivni`** ob veljavnih senzorskih dogodkih oziroma jantarna **`✋ Ročni način (senzorji niso na voljo)`** na napravah brez senzorjev; ročno vlečenje deluje kot fin azimutni popravek brez preglasitve živega sledenja.
+
+### Prizadeti moduli (`Modules`)
+- `components/ar_skyview/index.html`, `CHANGELOG.md`
+
+---
+
 ## [2026-12-23] — Terenski AR SkyView: zajem fotografij (čista + AR), lokalno snemanje videa, trajna galerija in 1-klik prenos v pisarniško analizo
 
 ### Dodano (`Added`)
