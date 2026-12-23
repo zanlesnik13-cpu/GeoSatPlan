@@ -337,6 +337,10 @@ try:
     import planet_api as _planet_mod
 except Exception:
     _planet_mod = None  # type: ignore[assignment]
+try:
+    import ar_skyview as _ar_mod
+except Exception:
+    _ar_mod = None  # type: ignore[assignment]
 
 _gee_needs_reload = not (
     hasattr(_gee_mod, "gee_build_composite_and_tiles")
@@ -11805,6 +11809,312 @@ def _render_gnss_object_network_designer(
                 _render_gnss_ephemerides_tab_fragment(default_date=_date_on.today(), lang=lang)
             except Exception as exc:
                 st.error(f"Napaka pri prikazu GNSS produktov: {exc}")
+
+
+class _TransferredARPhoto:
+    """Lightweight file-like wrapper matching st.file_uploader items for AR-to-office handoff."""
+
+    def __init__(self, name: str, data: bytes) -> None:
+        self.name = str(name)
+        self._data = bytes(data)
+
+    def getvalue(self) -> bytes:
+        return self._data
+
+
+def _render_ws_gnss_ar_skyview_mode(
+    g_lat_cur: float,
+    g_lon_cur: float,
+    *,
+    lang: str = "sl",
+) -> None:
+    """Workspace 4 -> Field AR SkyView (live camera, photo capture, local video, persistent gallery, office handoff)."""
+    if _ar_mod is None:
+        st.error("Modul `ar_skyview` ni na voljo." if lang == "sl" else "`ar_skyview` module is unavailable.")
+        return
+
+    st.markdown(
+        "#### 📱 Terenski AR SkyView (kamera v živo)"
+        if lang == "sl"
+        else "#### 📱 Field AR SkyView (live camera)"
+    )
+    st.caption(
+        "Usmerite telefon proti nebu za prikaz satelitov GNSS in maske ovir v živo. "
+        "Na namiznem računalniku lahko pogled obračate z vlečenjem miške."
+        if lang == "sl"
+        else "Point your phone toward the sky for live GNSS satellite & horizon overlays. "
+        "On desktop browsers, drag to pan around the sky dome."
+    )
+
+    c_ar1, c_ar2, c_ar3 = st.columns([1.0, 1.0, 1.2], vertical_alignment="center")
+    with c_ar1:
+        ar_hfov = float(
+            st.slider(
+                "Vidni kot kamere (HFOV) [°]" if lang == "sl" else "Camera HFOV [°]",
+                min_value=45,
+                max_value=120,
+                value=68,
+                step=2,
+                key="ws4_ar_hfov_slider",
+            )
+        )
+    with c_ar2:
+        ar_cutoff = float(
+            st.slider(
+                "Kot odseka (Cutoff) [°]" if lang == "sl" else "Elevation cutoff [°]",
+                min_value=0,
+                max_value=40,
+                value=10,
+                step=1,
+                key="ws4_ar_cutoff_slider",
+            )
+        )
+    with c_ar3:
+        _now_dt = datetime.now()
+        ar_time_min = int(
+            st.slider(
+                "Simuliran čas [ura]" if lang == "sl" else "Simulated time [hour]",
+                min_value=0,
+                max_value=1425,
+                value=int((_now_dt.hour * 60 + _now_dt.minute) // 15 * 15),
+                step=15,
+                format="%d min",
+                key="ws4_ar_time_min_slider",
+            )
+        )
+        st.caption(f"🕒 {ar_time_min // 60:02d}:{ar_time_min % 60:02d}")
+
+    # Build live satellite list (reuse computed ws5_gnss_result if available, else fast Walker/TLE propagation)
+    gnss_cached = st.session_state.get("ws5_gnss_result")
+    planned_date_str = str(st.session_state.get("gnss_obs_date") or date.today().isoformat())
+    ar_sats: list[dict[str, Any]] = []
+    ar_horizon: list[float] = []
+    ar_svf_pct = 100.0
+
+    if isinstance(gnss_cached, dict) and gnss_cached.get("all_epoch_sats"):
+        ep_idx = max(0, min(len(gnss_cached["all_epoch_sats"]) - 1, ar_time_min // 15))
+        ar_sats, ar_horizon, ar_svf_pct = _ar_mod.build_ar_satellites_payload(gnss_cached, epoch_idx=ep_idx)
+    else:
+        try:
+            _ep_dt = datetime.combine(date.today(), datetime.min.time()).replace(tzinfo=timezone.utc) + timedelta(minutes=ar_time_min)
+            _ep_sats_list, _ = propagate_gnss_constellations(
+                GNSS_CONSTELLATIONS,
+                float(g_lat_cur),
+                float(g_lon_cur),
+                300.0,
+                [_ep_dt],
+                use_live_tle=False,
+            )
+            for s in (_ep_sats_list[0] if _ep_sats_list else []):
+                el_v = float(s.get("el_deg", -1.0))
+                if el_v >= 0.0:
+                    ar_sats.append(
+                        {
+                            "prn": str(s.get("prn") or ""),
+                            "constellation": str(s.get("constellation") or "GPS"),
+                            "az_deg": round(float(s.get("az_deg", 0.0)), 1),
+                            "el_deg": round(el_v, 1),
+                            "visible": el_v >= ar_cutoff,
+                            "arc": [],
+                        }
+                    )
+        except Exception:
+            ar_sats = []
+
+    ar_event = _ar_mod.render_ar_skyview(
+        lat=float(g_lat_cur),
+        lon=float(g_lon_cur),
+        planned_date=planned_date_str,
+        sim_time_min=ar_time_min,
+        satellites=ar_sats,
+        horizon_deg=ar_horizon,
+        ar_svf_pct=ar_svf_pct,
+        hfov_deg=ar_hfov,
+        elev_mask_deg=ar_cutoff,
+        init_azimuth_deg=180.0,
+        init_pitch_deg=35.0,
+        lang=lang,
+        key="ws4_ar_skyview_comp",
+    )
+
+    auth_user = st.session_state.get("auth_user")
+    logged_username = str(auth_user.get("username") or "").strip() if isinstance(auth_user, dict) else None
+    guest_store = st.session_state.setdefault("guest_field_captures", [])
+
+    # Handle photo capture event (guarded against duplicate saves on Streamlit reruns)
+    if isinstance(ar_event, dict) and ar_event.get("event") == "capture_photo":
+        cap_id_in = str(ar_event.get("capture_id") or "")
+        if cap_id_in and st.session_state.get("_ar_last_saved_capture_id") != cap_id_in:
+            st.session_state["_ar_last_saved_capture_id"] = cap_id_in
+            save_res = _ar_mod.save_field_capture(
+                ar_event,
+                username=logged_username or None,
+                guest_store=guest_store,
+                sync_github=True,
+            )
+            if save_res.get("ok") and save_res.get("status") == "saved":
+                st.toast(
+                    f"✅ Zajeto in shranjeno ({cap_id_in})!" if lang == "sl" else f"✅ Captured & saved ({cap_id_in})!"
+                )
+            elif save_res.get("status") == "limit_reached":
+                st.warning(f"⚠️ {save_res.get('message')}")
+            elif not save_res.get("ok"):
+                st.warning(f"⚠️ {save_res.get('message')}")
+
+    # ------------------------------------------------------------------
+    # Persistent Field Gallery (for office analysis & thesis export)
+    # ------------------------------------------------------------------
+    st.divider()
+    st.markdown(f"#### {t('ar_gallery_title', lang=lang)}")
+    if not logged_username:
+        st.caption(f"ℹ️ {t('ar_guest_note', lang=lang)}")
+
+    captures = _ar_mod.list_field_captures(
+        username=logged_username or None,
+        guest_store=guest_store,
+        include_bytes=True,
+    )
+    if len(captures) >= _ar_mod.MAX_FIELD_CAPTURES - 3 and len(captures) > 0:
+        st.warning(
+            f"⚠️ Shranjenih {len(captures)} / {_ar_mod.MAX_FIELD_CAPTURES} terenskih zajemov. Izbrišite starejše posnetke, da sprostite prostor."
+            if lang == "sl"
+            else f"⚠️ {len(captures)} / {_ar_mod.MAX_FIELD_CAPTURES} field captures used. Delete older photos to free space."
+        )
+
+    if not captures:
+        st.info(
+            "Še ni shranjenih terenskih zajemov. Kliknite **📸 Zajemi in shrani v projekt** v zgornjem AR oknu."
+            if lang == "sl"
+            else "No field captures saved yet. Click **📸 Capture & save to project** in the AR viewport above."
+        )
+        return
+
+    # 1-Click Office Handoff & ZIP Export toolbar right above the gallery
+    selected_captures: list[dict[str, Any]] = [
+        rec for rec in captures if bool(st.session_state.get(f"ar_sel_{rec['capture_id']}", True))
+    ]
+    tb_c1, tb_c2 = st.columns([1.35, 1.0])
+    with tb_c1:
+        if st.button(
+            t("ar_open_office_btn", lang=lang),
+            type="primary",
+            width="stretch",
+            disabled=(len(selected_captures) == 0),
+            key="ar_handoff_office_btn",
+        ):
+            trans_list: list[dict[str, Any]] = []
+            for rec in selected_captures:
+                cb = rec.get("clean_bytes") or rec.get("ar_bytes") or b""
+                if not cb:
+                    continue
+                trans_list.append(
+                    {
+                        "capture_id": str(rec["capture_id"]),
+                        "name": f"{rec['capture_id']}_clean.jpg",
+                        "bytes": cb,
+                        "azimuth_deg": float(rec.get("azimuth_deg", 0.0)),
+                        "pitch_deg": float(rec.get("pitch_deg", 35.0)),
+                        "hfov_deg": float(rec.get("hfov_deg", 68.0)),
+                        "lat": float(rec.get("lat", g_lat_cur)),
+                        "lon": float(rec.get("lon", g_lon_cur)),
+                        "note": str(rec.get("note") or ""),
+                    }
+                )
+            if trans_list:
+                st.session_state["_ws5_ar_transferred_photos"] = trans_list
+                st.session_state["gnss_sta_lat"] = round(float(np.mean([p["lat"] for p in trans_list])), 6)
+                st.session_state["gnss_sta_lon"] = round(float(np.mean([p["lon"] for p in trans_list])), 6)
+                st.session_state["gnss_map_ver"] = int(st.session_state.get("gnss_map_ver", 0)) + 1
+                st.session_state["ws5_sky_photo_north_deg"] = int(round(trans_list[0]["azimuth_deg"])) % 360
+                st.session_state["ws5_sky_photo_pitch_deg"] = int(round(max(0.0, min(65.0, trans_list[0]["pitch_deg"]))))
+                st.session_state["ws5_sky_photo_mp_pitch_deg"] = int(round(max(0.0, min(65.0, np.mean([p["pitch_deg"] for p in trans_list])))))
+                st.session_state["ws5_sky_photo_lens_preset"] = "manual"
+                st.session_state["ws5_sky_photo_custom_hfov"] = int(round(max(40.0, min(120.0, trans_list[0]["hfov_deg"]))))
+                st.session_state["_ws5_photo_az_overrides"] = {
+                    i: round(float(p["azimuth_deg"]) % 360.0, 1) for i, p in enumerate(trans_list)
+                }
+                st.session_state["_ws5_photo_enabled_indices"] = list(range(len(trans_list)))
+                st.session_state["_ws5_expand_sky_photo"] = True
+                st.session_state["_pending_ws5_gnss_plan_mode"] = "single"
+                st.rerun()
+    with tb_c2:
+        zip_bytes = _ar_mod.build_field_captures_zip(selected_captures) if selected_captures else b""
+        st.download_button(
+            t("ar_download_zip_btn", lang=lang),
+            data=zip_bytes,
+            file_name=f"geosat_ar_captures_{date.today().strftime('%Y%m%d')}.zip",
+            mime="application/zip",
+            width="stretch",
+            disabled=(len(selected_captures) == 0),
+            key="ar_download_zip_btn",
+        )
+
+    # Responsive 3-column card grid
+    n_cols = 3 if len(captures) >= 3 else max(1, len(captures))
+    cols = st.columns(n_cols)
+    for idx, rec in enumerate(captures):
+        cid = str(rec["capture_id"])
+        with cols[idx % n_cols]:
+            with st.container(border=True):
+                view_mode = st.radio(
+                    "Slika" if lang == "sl" else "Image",
+                    options=["ar", "clean"],
+                    format_func=lambda k: ("AR slika" if k == "ar" else "Čista slika") if lang == "sl" else ("AR image" if k == "ar" else "Clean image"),
+                    horizontal=True,
+                    label_visibility="collapsed",
+                    key=f"ar_view_{cid}",
+                )
+                img_bytes = (rec.get("ar_bytes") if view_mode == "ar" else rec.get("clean_bytes")) or rec.get("ar_bytes") or rec.get("clean_bytes") or b""
+                if img_bytes:
+                    st.image(img_bytes, width="stretch")
+
+                ts_txt = str(rec.get("timestamp_utc") or "").replace("T", " ").replace("Z", " UTC")
+                d96_e = rec.get("d96_e")
+                d96_n = rec.get("d96_n")
+                d96_line = f"D96/TM: E {d96_e:.1f}, N {d96_n:.1f}" if (d96_e is not None and d96_n is not None) else ""
+                st.caption(
+                    f"🕒 {ts_txt}  \n"
+                    f"📍 WGS84: `{float(rec.get('lat', 0.0)):.5f}°, {float(rec.get('lon', 0.0)):.5f}°`  \n"
+                    f"{d96_line + '  ' if d96_line else ''}\n"
+                    f"🧭 AZ **{float(rec.get('azimuth_deg', 0.0)):.1f}°** · EL **{float(rec.get('pitch_deg', 0.0)):.1f}°** · SVF **{float(rec.get('ar_svf_pct', 0.0)):.1f}%**"
+                )
+                note_val = st.text_input(
+                    "Opomba točke" if lang == "sl" else "Station note",
+                    value=str(rec.get("note") or ""),
+                    placeholder="npr. Stojišče P1 - sever" if lang == "sl" else "e.g. Station P1 - North",
+                    key=f"ar_note_{cid}",
+                )
+                if note_val != str(rec.get("note") or ""):
+                    _ar_mod.update_field_capture_note(
+                        cid,
+                        note_val,
+                        username=logged_username or None,
+                        guest_store=guest_store,
+                        sync_github=False,
+                    )
+                st.checkbox(
+                    "Izberi za pisarniško analizo" if lang == "sl" else "Select for office analysis",
+                    value=bool(st.session_state.get(f"ar_sel_{cid}", True)),
+                    key=f"ar_sel_{cid}",
+                )
+                cb1, cb2 = st.columns(2)
+                with cb1:
+                    st.download_button(
+                        "📥 Prenesi AR" if lang == "sl" else "📥 Download AR",
+                        data=rec.get("ar_bytes") or img_bytes,
+                        file_name=f"{cid}_ar.jpg",
+                        mime="image/jpeg",
+                        width="stretch",
+                        key=f"ar_dl_{cid}",
+                    )
+                with cb2:
+                    if st.button("🗑️ Izbriši" if lang == "sl" else "🗑️ Delete", width="stretch", key=f"ar_del_{cid}"):
+                        _ar_mod.delete_field_capture(
+                            cid,
+                            username=logged_username or None,
+                            guest_store=guest_store,
+                        )
+                        st.rerun()
 
 
 def _render_ws_gnss_multipoint_mode(
@@ -24438,19 +24748,30 @@ def main() -> None:
         g_lon_cur = float(st.session_state["gnss_sta_lon"])
         g_loc_cur = str(st.session_state.get("gnss_location_name") or "").strip()
 
-        _gnss_mode_opts = ["single", "multi"]
+        _pending_gm = st.session_state.pop("_pending_ws5_gnss_plan_mode", None)
+        if _pending_gm in ("single", "multi", "ar"):
+            st.session_state["ws5_gnss_plan_mode"] = _pending_gm
+
+        _gnss_mode_opts = ["single", "multi", "ar"]
+        _gnss_mode_labels = {
+            "single": t("gnss_mode_single", lang=lang),
+            "multi": t("gnss_mode_multi", lang=lang),
+            "ar": t("gnss_mode_ar", lang=lang),
+        }
         _gnss_plan_mode = st.radio(
             "Način načrtovanja izmere" if lang == "sl" else "Survey planning mode",
             options=_gnss_mode_opts,
-            format_func=lambda m: (
-                t("gnss_mode_single", lang=lang) if m == "single" else t("gnss_mode_multi", lang=lang)
-            ),
+            format_func=lambda m: _gnss_mode_labels.get(m, m),
             horizontal=True,
             label_visibility="collapsed",
             key="ws5_gnss_plan_mode",
         )
         if _gnss_plan_mode == "multi":
             _render_ws_gnss_multipoint_mode(g_lat_cur, g_lon_cur, lang=lang)
+            _inject_tablet_no_keyboard_js()
+            return
+        if _gnss_plan_mode == "ar":
+            _render_ws_gnss_ar_skyview_mode(g_lat_cur, g_lon_cur, lang=lang)
             _inject_tablet_no_keyboard_js()
             return
 
@@ -24992,11 +25313,13 @@ def main() -> None:
             _photo_sky_res_run: dict[str, Any] | None = None
             _photo_analysis_mode_run: str = "fused"
             _photo_fusion_strategy_run: str = "photo_priority"
+            _ar_trans_list = st.session_state.get("_ws5_ar_transferred_photos") or []
+            _exp_sky_default = bool(st.session_state.pop("_ws5_expand_sky_photo", False)) or bool(_ar_trans_list)
             with st.expander(
                 "📷 360° / terenska fotografija neba (avtomatska maska ovir)"
                 if lang == "sl"
                 else "📷 360° / field sky photo (automatic obstacle mask)",
-                expanded=False,
+                expanded=_exp_sky_default,
             ):
                 _photo_up_nonce = int(st.session_state.get("gnss_photo_uploader_nonce", 0))
                 _sky_photo_files = st.file_uploader(
@@ -25007,6 +25330,18 @@ def main() -> None:
                     accept_multiple_files=True,
                     key=f"ws5_sky_photo_upload_{_photo_up_nonce}",
                 )
+                if not _sky_photo_files and _ar_trans_list:
+                    _sky_photo_files = [
+                        _TransferredARPhoto(p["name"], p["bytes"])
+                        for p in _ar_trans_list
+                        if isinstance(p, dict) and p.get("bytes")
+                    ]
+                    if _sky_photo_files:
+                        st.success(
+                            f"📱 Prenesenih **{len(_sky_photo_files)}** čistih AR terenskih zajemov (z ohranjenim azimutom, naklonom, HFOV in lokacijo)."
+                            if lang == "sl"
+                            else f"📱 Loaded **{len(_sky_photo_files)}** clean AR field captures (with preserved azimuth, pitch, HFOV & coordinates)."
+                        )
                 if _sky_photo_files:
                     if st.button(
                         f"🗑️ Počisti vse fotografije ({len(_sky_photo_files)})"
@@ -25016,6 +25351,7 @@ def main() -> None:
                         type="secondary",
                     ):
                         st.session_state["gnss_photo_uploader_nonce"] = _photo_up_nonce + 1
+                        st.session_state["_ws5_ar_transferred_photos"] = []
                         st.session_state["_ws5_active_photo_orientations"] = []
                         st.session_state["_ws5_active_photo_orientations_sig"] = None
                         st.session_state["_ws5_sky_photo_applied_sig"] = None
@@ -25321,7 +25657,10 @@ def main() -> None:
                     else:
                         _sp_mirror = False
                         _def_pitch_s = int(round(_sp_mod.compute_default_camera_pitch_deg(float(_eff_vf_s))))
-                        if st.session_state.get("_ws5_pitch_single_vfov_sig") != (_sp_sig, round(float(_eff_vf_s), 1)):
+                        if (
+                            st.session_state.get("_ws5_pitch_single_vfov_sig") != (_sp_sig, round(float(_eff_vf_s), 1))
+                            and not bool(_ar_trans_list)
+                        ):
                             st.session_state["_ws5_pitch_single_vfov_sig"] = (_sp_sig, round(float(_eff_vf_s), 1))
                             st.session_state["ws5_sky_photo_pitch_deg"] = _def_pitch_s
                         with _pt3:
@@ -25602,7 +25941,10 @@ def main() -> None:
                         custom_hfov_deg=_mp_custom_hfov,
                     )
                     _def_pitch_mp = int(round(_sp_mod.compute_default_camera_pitch_deg(float(_mp_est_vf))))
-                    if st.session_state.get("_ws5_pitch_mp_vfov_sig") != (_mp_sig, str(_mp_lens_sel), _mp_custom_hfov):
+                    if (
+                        st.session_state.get("_ws5_pitch_mp_vfov_sig") != (_mp_sig, str(_mp_lens_sel), _mp_custom_hfov)
+                        and not bool(_ar_trans_list)
+                    ):
                         st.session_state["_ws5_pitch_mp_vfov_sig"] = (_mp_sig, str(_mp_lens_sel), _mp_custom_hfov)
                         st.session_state["ws5_sky_photo_mp_pitch_deg"] = _def_pitch_mp
 

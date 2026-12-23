@@ -26,6 +26,22 @@ Kronološki pregled razvoja geodetske spletne platforme **GeoSat Plan**, urejen 
 
 ---
 
+## [2026-12-23] — Terenski AR SkyView: zajem fotografij (čista + AR), lokalno snemanje videa, trajna galerija in 1-klik prenos v pisarniško analizo
+
+### Dodano (`Added`)
+- **Nov interaktivni AR komponentni modul (`components/ar_skyview/index.html`, `ar_skyview.py`):**
+  - Prikaz satelitov GNSS (GPS, GLONASS, Galileo, BeiDou), tirnic, horizonta in azimutne/elevacijske mreže prek kamere v živo s kompasom/žiroskopom (ter namizno simulacijo z vlečenjem miške brez kamere).
+  - **`📸 Zajemi in shrani v projekt`:** hkrati stisne in pošlje **dve lahki JPEG sliki** (`max 1280 px`, kakovost `0,82`): čisto sliko brez AR grafike (`clean.jpg`) in dokumentacijsko AR sliko z vodnim žigom (`ar.jpg`), skupaj s popolno telemetrijo (`lat, lon, D96/TM, azimuth_deg, pitch_deg, hfov_deg, ar_svf_pct`).
+  - **`🎥 Snemaj AR video (v telefon)`:** 100 % odjemalsko snemanje prek `canvas.captureStream(24)` in `MediaRecorder` (`video/mp4` na iOS Safari, `video/webm;codecs=vp8` na Android/Chrome) z živim števcem `● REC MM:SS` in neposrednim prenosom na telefon brez obremenitve strežniškega RAM-a.
+- **Trajna terenska galerija in izvoz (`ar_skyview.py`, `app.py`, `i18n.py`):**
+  - `save_field_capture`, `list_field_captures`, `update_field_capture_note` in `delete_field_capture` (za prijavljene uporabnike trajno v `data/users/<username>/field_captures/` z opcijsko GitHub sinhronizacijo; za goste v `st.session_state["guest_field_captures"]`, omejitev `≤ 20` posnetkov).
+  - Galerija **`🗂️ Shranjeni terenski zajemi (za delo v pisarni)`** z izbiro `AR slika` / `Čista slika`, koordinatami `D96/TM` + `WGS84`, opombami točk, izvozom **`.zip`** (`clean.jpg`, `ar.jpg`, `telemetry.csv`) in 1-klik gumbom **`🔬 Odpri izbrane zajeme v pisarniški GNSS analizi (Ena točka)`**, ki ohrani zajeti `lat`, `lon`, `azimuth_deg`, `pitch_deg` in `hfov_deg`.
+
+### Prizadeti moduli (`Modules`)
+- `components/ar_skyview/index.html`, `ar_skyview.py`, `app.py`, `i18n.py`, `README.md`
+
+---
+
 ## [2026-12-20] — Opcijska podpora za satelite PlanetScope (3 m / `PSScene` in Planet Basemaps)
 
 ### Dodano (`Added`)

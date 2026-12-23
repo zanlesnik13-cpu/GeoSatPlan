@@ -1,0 +1,905 @@
+<!DOCTYPE html>
+<html lang="sl">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<title>GeoSat Plan — AR SkyView</title>
+<style>
+  :root {
+    --bg: #0b1220;
+    --panel: rgba(15, 23, 42, 0.80);
+    --border: rgba(148, 163, 184, 0.28);
+    --text: #f8fafc;
+    --muted: #cbd5e1;
+    --accent: #38bdf8;
+    --ok: #22c55e;
+    --rec: #ef4444;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    overflow: hidden;
+  }
+  #ar-root {
+    position: relative;
+    width: 100%;
+    height: 520px;
+    background: radial-gradient(circle at 50% 35%, #1e293b 0%, #0b1220 75%);
+    border-radius: 12px;
+    overflow: hidden;
+    border: 1px solid var(--border);
+    user-select: none;
+    touch-action: none;
+  }
+  #ar-video {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: none;
+  }
+  #ar-canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+    cursor: grab;
+  }
+  #ar-canvas:active { cursor: grabbing; }
+
+  .hud-top {
+    position: absolute;
+    top: 10px;
+    left: 10px;
+    right: 10px;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 6px;
+    pointer-events: none;
+    z-index: 10;
+  }
+  .hud-pill {
+    background: var(--panel);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 5px 10px;
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.2;
+    color: var(--text);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .hud-pill.rec {
+    background: rgba(127, 29, 29, 0.90);
+    border-color: rgba(248, 113, 113, 0.8);
+    color: #fecaca;
+  }
+  .rec-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--rec);
+    animation: pulseRec 1s infinite;
+  }
+  @keyframes pulseRec {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.25; }
+  }
+
+  .hud-bottom {
+    position: absolute;
+    left: 10px;
+    right: 10px;
+    bottom: 10px;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    z-index: 12;
+  }
+  .hud-btn-group {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+  }
+  .hud-btn {
+    appearance: none;
+    border: 1px solid var(--border);
+    background: var(--panel);
+    color: var(--text);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    border-radius: 10px;
+    padding: 8px 12px;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    transition: transform 0.08s ease, background 0.15s ease, border-color 0.15s ease;
+  }
+  .hud-btn:hover:not(:disabled) {
+    background: rgba(30, 41, 59, 0.92);
+    border-color: rgba(56, 189, 248, 0.65);
+  }
+  .hud-btn:active:not(:disabled) { transform: scale(0.97); }
+  .hud-btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+  .hud-btn.primary {
+    background: rgba(14, 116, 144, 0.92);
+    border-color: rgba(56, 189, 248, 0.8);
+  }
+  .hud-btn.recording {
+    background: rgba(185, 28, 28, 0.94);
+    border-color: rgba(252, 165, 165, 0.9);
+  }
+
+  .hud-flash {
+    position: absolute;
+    inset: 0;
+    background: #ffffff;
+    opacity: 0;
+    pointer-events: none;
+    z-index: 25;
+    transition: opacity 0.22s ease-out;
+  }
+  .hud-flash.on {
+    opacity: 0.82;
+    transition: none;
+  }
+
+  .hud-toast {
+    position: absolute;
+    top: 52px;
+    left: 50%;
+    transform: translateX(-50%);
+    background: rgba(20, 83, 45, 0.92);
+    border: 1px solid rgba(74, 222, 128, 0.75);
+    color: #dcfce7;
+    padding: 7px 14px;
+    border-radius: 999px;
+    font-size: 12.5px;
+    font-weight: 600;
+    z-index: 30;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.22s ease;
+    white-space: nowrap;
+  }
+  .hud-toast.warn {
+    background: rgba(120, 53, 15, 0.92);
+    border-color: rgba(251, 191, 36, 0.75);
+    color: #fef3c7;
+  }
+  .hud-toast.show { opacity: 1; }
+
+  .hud-legend {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 11px;
+    color: var(--muted);
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 4px 10px;
+  }
+  .dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    display: inline-block;
+    margin-right: 3px;
+  }
+</style>
+</head>
+<body>
+<div id="ar-root">
+  <video id="ar-video" playsinline autoplay muted></video>
+  <canvas id="ar-canvas"></canvas>
+
+  <div class="hud-top">
+    <div class="hud-btn-group">
+      <div class="hud-pill" id="hud-compass">AZ 0° · EL +35°</div>
+      <div class="hud-pill" id="hud-sats">SAT 0/0 · SVF --%</div>
+      <div class="hud-pill rec" id="hud-rec" style="display:none;">
+        <span class="rec-dot"></span>
+        <span id="hud-rec-time">REC 00:00</span>
+      </div>
+    </div>
+    <div class="hud-legend" id="hud-legend">
+      <span><i class="dot" style="background:#3b82f6"></i>GPS</span>
+      <span><i class="dot" style="background:#ef4444"></i>GLO</span>
+      <span><i class="dot" style="background:#f59e0b"></i>GAL</span>
+      <span><i class="dot" style="background:#10b981"></i>BDS</span>
+    </div>
+  </div>
+
+  <div class="hud-bottom">
+    <div class="hud-btn-group">
+      <button type="button" class="hud-btn" id="btn-camera">📷 Kamera</button>
+      <button type="button" class="hud-btn" id="btn-sensors">🧭 Kompas</button>
+      <button type="button" class="hud-btn primary" id="btn-capture">📸 Zajemi in shrani v projekt</button>
+      <button type="button" class="hud-btn" id="btn-record">🎥 Snemaj AR video (v telefon)</button>
+    </div>
+    <div class="hud-pill" id="hud-mode">Simulacija (povlecite za pogled)</div>
+  </div>
+
+  <div class="hud-flash" id="hud-flash"></div>
+  <div class="hud-toast" id="hud-toast"></div>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  const CONST_COLORS = {
+    GPS: "#3b82f6",
+    GLONASS: "#ef4444",
+    Galileo: "#f59e0b",
+    BeiDou: "#10b981",
+  };
+
+  let state = {
+    lang: "sl",
+    lat: 46.0569,
+    lon: 14.5058,
+    planned_date: "",
+    sim_time_min: 720,
+    hfov_deg: 68.0,
+    elev_mask_deg: 10.0,
+    ar_svf_pct: 100.0,
+    satellites: [],
+    horizon_deg: [],
+    azimuth_deg: 180.0,
+    pitch_deg: 35.0,
+    cameraActive: false,
+    sensorsActive: false,
+    dragging: false,
+    lastX: 0,
+    lastY: 0,
+    toastTimer: null,
+    mediaRecorder: null,
+    recordedChunks: [],
+    recStartMs: 0,
+    recTimer: null,
+    recMime: "",
+    recExt: "webm",
+  };
+
+  const rootEl = document.getElementById("ar-root");
+  const videoEl = document.getElementById("ar-video");
+  const canvas = document.getElementById("ar-canvas");
+  const ctx = canvas.getContext("2d");
+
+  const hudCompass = document.getElementById("hud-compass");
+  const hudSats = document.getElementById("hud-sats");
+  const hudMode = document.getElementById("hud-mode");
+  const hudRec = document.getElementById("hud-rec");
+  const hudRecTime = document.getElementById("hud-rec-time");
+  const hudFlash = document.getElementById("hud-flash");
+  const hudToast = document.getElementById("hud-toast");
+
+  const btnCamera = document.getElementById("btn-camera");
+  const btnSensors = document.getElementById("btn-sensors");
+  const btnCapture = document.getElementById("btn-capture");
+  const btnRecord = document.getElementById("btn-record");
+
+  function sendMsg(type, payload) {
+    window.parent.postMessage(Object.assign({ isStreamlitMessage: true, type: type }, payload || {}), "*");
+  }
+
+  function setFrameHeight(h) {
+    sendMsg("streamlit:setFrameHeight", { height: Math.max(480, Math.round(h)) });
+  }
+
+  function setComponentValue(val) {
+    sendMsg("streamlit:setComponentValue", { value: val, dataType: "json" });
+  }
+
+  function tr(sl, en) {
+    return state.lang === "en" ? en : sl;
+  }
+
+  function updateLabels() {
+    btnCamera.textContent = state.cameraActive
+      ? tr("⏹️ Ustavi kamero", "⏹️ Stop camera")
+      : tr("📷 Kamera v živo", "📷 Live camera");
+    btnSensors.textContent = state.sensorsActive
+      ? tr("🧭 Kompas aktiven", "🧭 Compass active")
+      : tr("🧭 Kompas / žiroskop", "🧭 Compass / gyro");
+    btnCapture.textContent = tr("📸 Zajemi in shrani v projekt", "📸 Capture & save to project");
+    if (!state.mediaRecorder) {
+      btnRecord.textContent = tr("🎥 Snemaj AR video (v telefon)", "🎥 Record AR video (to phone)");
+    }
+    hudMode.textContent = state.cameraActive
+      ? tr("Kamera v živo", "Live camera")
+      : tr("Simulacija (povlecite za pogled)", "Simulation (drag to look around)");
+  }
+
+  function showToast(msg, isWarn) {
+    hudToast.textContent = msg;
+    hudToast.classList.toggle("warn", !!isWarn);
+    hudToast.classList.add("show");
+    if (state.toastTimer) clearTimeout(state.toastTimer);
+    state.toastTimer = setTimeout(() => hudToast.classList.remove("show"), 2600);
+  }
+
+  function triggerFlash() {
+    hudFlash.classList.add("on");
+    requestAnimationFrame(() => {
+      setTimeout(() => hudFlash.classList.remove("on"), 45);
+    });
+  }
+
+  function resizeCanvas() {
+    const rect = rootEl.getBoundingClientRect();
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const w = Math.max(320, Math.round(rect.width));
+    const h = Math.max(320, Math.round(rect.height));
+    if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+  }
+
+  function normAz(deg) {
+    let v = deg % 360;
+    if (v < 0) v += 360;
+    return v;
+  }
+
+  function deltaAz(az, center) {
+    return ((az - center + 540) % 360) - 180;
+  }
+
+  function projectToScreen(azDeg, elDeg, viewW, viewH) {
+    const hfov = Math.max(35, Math.min(125, Number(state.hfov_deg) || 68));
+    const vfov = hfov * (viewH / Math.max(1, viewW));
+    const dAz = deltaAz(azDeg, state.azimuth_deg);
+    const dEl = elDeg - state.pitch_deg;
+    if (Math.abs(dAz) > hfov * 0.72 || Math.abs(dEl) > vfov * 0.75) return null;
+    const x = viewW * 0.5 + (dAz / hfov) * viewW;
+    const y = viewH * 0.5 - (dEl / vfov) * viewH;
+    return { x, y };
+  }
+
+  function getHorizonAtAz(azDeg) {
+    const arr = state.horizon_deg;
+    if (!Array.isArray(arr) || arr.length === 0) return Number(state.elev_mask_deg) || 10;
+    const idx = Math.floor((normAz(azDeg) / 360) * arr.length) % arr.length;
+    return Number(arr[idx]) || 0;
+  }
+
+  function renderFrameToContext(targetCtx, viewW, viewH, includeCamera, includeAR) {
+    targetCtx.save();
+    targetCtx.clearRect(0, 0, viewW, viewH);
+
+    // 1. Background (live camera video or clean synthetic sky gradient)
+    if (includeCamera && state.cameraActive && videoEl.readyState >= 2) {
+      const vw = videoEl.videoWidth || viewW;
+      const vh = videoEl.videoHeight || viewH;
+      const vAspect = vw / vh;
+      const cAspect = viewW / viewH;
+      let sx = 0, sy = 0, sw = vw, sh = vh;
+      if (vAspect > cAspect) {
+        sw = vh * cAspect;
+        sx = (vw - sw) * 0.5;
+      } else {
+        sh = vw / cAspect;
+        sy = (vh - sh) * 0.5;
+      }
+      targetCtx.drawImage(videoEl, sx, sy, sw, sh, 0, 0, viewW, viewH);
+    } else {
+      // Daylight/twilight synthetic sky dome so AR works cleanly on desktop without a camera
+      const horizY = (() => {
+        const p = projectToScreen(state.azimuth_deg, 0, viewW, viewH);
+        return p ? Math.max(0, Math.min(viewH, p.y)) : viewH * 0.85;
+      })();
+      const skyGrad = targetCtx.createLinearGradient(0, 0, 0, Math.max(40, horizY));
+      skyGrad.addColorStop(0, "#103266");
+      skyGrad.addColorStop(0.55, "#2b6cb0");
+      skyGrad.addColorStop(1, "#7db4e0");
+      targetCtx.fillStyle = skyGrad;
+      targetCtx.fillRect(0, 0, viewW, viewH);
+
+      if (horizY < viewH) {
+        const gGrad = targetCtx.createLinearGradient(0, horizY, 0, viewH);
+        gGrad.addColorStop(0, "#334155");
+        gGrad.addColorStop(1, "#0f172a");
+        targetCtx.fillStyle = gGrad;
+        targetCtx.fillRect(0, horizY, viewW, viewH - horizY);
+      }
+
+      // Subtle horizon obstacle silhouette from model if available
+      if (Array.isArray(state.horizon_deg) && state.horizon_deg.length > 0) {
+        targetCtx.beginPath();
+        let started = false;
+        const hfov = Math.max(35, Math.min(125, Number(state.hfov_deg) || 68));
+        for (let i = 0; i <= 60; i++) {
+          const az = state.azimuth_deg - hfov * 0.55 + (hfov * 1.1 * i) / 60;
+          const elH = getHorizonAtAz(az);
+          const pt = projectToScreen(az, elH, viewW, viewH);
+          if (!pt) continue;
+          if (!started) {
+            targetCtx.moveTo(pt.x, viewH);
+            targetCtx.lineTo(pt.x, pt.y);
+            started = true;
+          } else {
+            targetCtx.lineTo(pt.x, pt.y);
+          }
+        }
+        if (started) {
+          targetCtx.lineTo(viewW, viewH);
+          targetCtx.closePath();
+          targetCtx.fillStyle = "rgba(15, 23, 42, 0.55)";
+          targetCtx.fill();
+        }
+      }
+    }
+
+    if (!includeAR) {
+      targetCtx.restore();
+      return;
+    }
+
+    // 2. Elevation grid lines (0°, 15°, 30°, 45°, 60°, 75°)
+    targetCtx.lineWidth = 1;
+    targetCtx.font = "11px sans-serif";
+    targetCtx.textAlign = "left";
+    targetCtx.textBaseline = "middle";
+    for (const el of [0, 15, 30, 45, 60, 75]) {
+      const pL = projectToScreen(state.azimuth_deg - 45, el, viewW, viewH);
+      const pR = projectToScreen(state.azimuth_deg + 45, el, viewW, viewH);
+      if (!pL || !pR) continue;
+      targetCtx.strokeStyle = el === 0 ? "rgba(250, 204, 21, 0.75)" : "rgba(226, 232, 240, 0.25)";
+      targetCtx.setLineDash(el === 0 ? [] : [5, 5]);
+      targetCtx.beginPath();
+      targetCtx.moveTo(0, pL.y);
+      targetCtx.lineTo(viewW, pR.y);
+      targetCtx.stroke();
+      targetCtx.setLineDash([]);
+      targetCtx.fillStyle = el === 0 ? "#fde047" : "rgba(241, 245, 249, 0.8)";
+      targetCtx.fillText(el + "°", 8, pL.y - 8);
+    }
+
+    // 3. Cardinal azimuth markers (N, NE, E, SE, S, SW, W, NW)
+    const cardinals = [
+      [0, "S (0°)"], [45, "SV"], [90, "V (90°)"], [135, "JV"],
+      [180, "J (180°)"], [225, "JZ"], [270, "Z (270°)"], [315, "SZ"],
+    ];
+    const cardinalsEn = [
+      [0, "N (0°)"], [45, "NE"], [90, "E (90°)"], [135, "SE"],
+      [180, "S (180°)"], [225, "SW"], [270, "W (270°)"], [315, "NW"],
+    ];
+    const cList = state.lang === "en" ? cardinalsEn : cardinals;
+    targetCtx.textAlign = "center";
+    for (const [az, lbl] of cList) {
+      const p = projectToScreen(az, Math.max(0, state.pitch_deg), viewW, viewH);
+      const p0 = projectToScreen(az, 0, viewW, viewH);
+      if (!p) continue;
+      targetCtx.strokeStyle = "rgba(148, 163, 184, 0.20)";
+      targetCtx.beginPath();
+      targetCtx.moveTo(p.x, 0);
+      targetCtx.lineTo(p.x, viewH);
+      targetCtx.stroke();
+      if (p0) {
+        targetCtx.fillStyle = az === 0 ? "#f87171" : "#e2e8f0";
+        targetCtx.font = "bold 11px sans-serif";
+        targetCtx.fillText(lbl, p0.x, Math.max(24, Math.min(viewH - 50, p0.y + 14)));
+      }
+    }
+
+    // 4. Obstacle horizon curve (yellow dashed)
+    if (Array.isArray(state.horizon_deg) && state.horizon_deg.length > 0) {
+      const hfov = Math.max(35, Math.min(125, Number(state.hfov_deg) || 68));
+      targetCtx.strokeStyle = "rgba(250, 204, 21, 0.85)";
+      targetCtx.lineWidth = 2;
+      targetCtx.setLineDash([6, 4]);
+      targetCtx.beginPath();
+      let stPath = false;
+      for (let i = 0; i <= 72; i++) {
+        const az = state.azimuth_deg - hfov * 0.6 + (hfov * 1.2 * i) / 72;
+        const pt = projectToScreen(az, getHorizonAtAz(az), viewW, viewH);
+        if (!pt) continue;
+        if (!stPath) {
+          targetCtx.moveTo(pt.x, pt.y);
+          stPath = true;
+        } else {
+          targetCtx.lineTo(pt.x, pt.y);
+        }
+      }
+      if (stPath) targetCtx.stroke();
+      targetCtx.setLineDash([]);
+    }
+
+    // 5. GNSS Satellites + Orbit Arcs
+    let visCount = 0;
+    const totalCount = state.satellites.length;
+    for (const sat of state.satellites) {
+      if (sat.visible) visCount++;
+      const col = CONST_COLORS[sat.constellation] || "#38bdf8";
+
+      // Optional orbit arc
+      if (Array.isArray(sat.arc) && sat.arc.length > 1) {
+        targetCtx.strokeStyle = sat.visible ? col + "99" : "rgba(148,163,184,0.30)";
+        targetCtx.lineWidth = sat.visible ? 1.8 : 1.0;
+        targetCtx.beginPath();
+        let inArc = false;
+        for (const [aAz, aEl] of sat.arc) {
+          const ap = projectToScreen(aAz, aEl, viewW, viewH);
+          if (!ap) {
+            inArc = false;
+            continue;
+          }
+          if (!inArc) {
+            targetCtx.moveTo(ap.x, ap.y);
+            inArc = true;
+          } else {
+            targetCtx.lineTo(ap.x, ap.y);
+          }
+        }
+        targetCtx.stroke();
+      }
+
+      const pt = projectToScreen(sat.az_deg, sat.el_deg, viewW, viewH);
+      if (!pt) continue;
+
+      targetCtx.beginPath();
+      targetCtx.arc(pt.x, pt.y, sat.visible ? 11 : 8, 0, Math.PI * 2);
+      targetCtx.fillStyle = sat.visible ? col : "rgba(71, 85, 105, 0.72)";
+      targetCtx.fill();
+      targetCtx.lineWidth = 2;
+      targetCtx.strokeStyle = sat.visible ? "#ffffff" : "rgba(226, 232, 240, 0.45)";
+      targetCtx.stroke();
+
+      targetCtx.fillStyle = "#ffffff";
+      targetCtx.font = "bold 9px sans-serif";
+      targetCtx.textAlign = "center";
+      targetCtx.textBaseline = "middle";
+      targetCtx.fillText(String(sat.prn || ""), pt.x, pt.y);
+    }
+
+    // Center reticle
+    const cx = viewW * 0.5;
+    const cy = viewH * 0.5;
+    targetCtx.strokeStyle = "rgba(56, 189, 248, 0.75)";
+    targetCtx.lineWidth = 1.5;
+    targetCtx.beginPath();
+    targetCtx.arc(cx, cy, 14, 0, Math.PI * 2);
+    targetCtx.moveTo(cx - 22, cy);
+    targetCtx.lineTo(cx - 8, cy);
+    targetCtx.moveTo(cx + 8, cy);
+    targetCtx.lineTo(cx + 22, cy);
+    targetCtx.moveTo(cx, cy - 22);
+    targetCtx.lineTo(cx, cy - 8);
+    targetCtx.moveTo(cx, cy + 8);
+    targetCtx.lineTo(cx, cy + 22);
+    targetCtx.stroke();
+
+    // Update live HUD badges
+    hudCompass.textContent = `AZ ${Math.round(normAz(state.azimuth_deg))}° · EL +${Math.round(state.pitch_deg)}°`;
+    hudSats.textContent = `SAT ${visCount}/${totalCount} · SVF ${Number(state.ar_svf_pct || 0).toFixed(1)}%`;
+
+    targetCtx.restore();
+  }
+
+  function burnTelemetryWatermark(targetCtx, w, h, tsIso) {
+    targetCtx.save();
+    targetCtx.fillStyle = "rgba(15, 23, 42, 0.72)";
+    targetCtx.fillRect(0, h - 30, w, 30);
+    targetCtx.fillStyle = "#f8fafc";
+    targetCtx.font = "600 12px sans-serif";
+    targetCtx.textAlign = "left";
+    targetCtx.textBaseline = "middle";
+    const info = `GeoSat Plan AR · ${tsIso} · ${state.lat.toFixed(5)}°, ${state.lon.toFixed(5)}° · AZ ${state.azimuth_deg.toFixed(1)}° · EL ${state.pitch_deg.toFixed(1)}° · SVF ${Number(state.ar_svf_pct || 0).toFixed(1)}%`;
+    targetCtx.fillText(info, 10, h - 15);
+    targetCtx.restore();
+  }
+
+  function loop() {
+    resizeCanvas();
+    const rect = rootEl.getBoundingClientRect();
+    renderFrameToContext(ctx, rect.width, rect.height, true, true);
+    requestAnimationFrame(loop);
+  }
+
+  // Drag-to-look simulation fallback for desktop browsers without compass
+  canvas.addEventListener("pointerdown", (e) => {
+    if (state.sensorsActive) return;
+    state.dragging = true;
+    state.lastX = e.clientX;
+    state.lastY = e.clientY;
+    canvas.setPointerCapture(e.pointerId);
+  });
+  canvas.addEventListener("pointermove", (e) => {
+    if (!state.dragging || state.sensorsActive) return;
+    const dx = e.clientX - state.lastX;
+    const dy = e.clientY - state.lastY;
+    state.lastX = e.clientX;
+    state.lastY = e.clientY;
+    state.azimuth_deg = normAz(state.azimuth_deg - dx * 0.25);
+    state.pitch_deg = Math.max(0, Math.min(85, state.pitch_deg + dy * 0.22));
+  });
+  canvas.addEventListener("pointerup", () => { state.dragging = false; });
+  canvas.addEventListener("pointercancel", () => { state.dragging = false; });
+
+  // Live Camera toggle
+  btnCamera.addEventListener("click", async () => {
+    if (state.cameraActive) {
+      if (videoEl.srcObject) {
+        videoEl.srcObject.getTracks().forEach((t) => t.stop());
+        videoEl.srcObject = null;
+      }
+      videoEl.style.display = "none";
+      state.cameraActive = false;
+      updateLabels();
+      return;
+    }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      showToast(tr("Kamera ni podprta v tem brskalniku.", "Camera is not supported in this browser."), true);
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } },
+        audio: false,
+      });
+      videoEl.srcObject = stream;
+      await videoEl.play();
+      videoEl.style.display = "none"; // Drawn directly onto canvas for video recording & clean snapshot
+      state.cameraActive = true;
+      updateLabels();
+    } catch (err) {
+      showToast(tr("Dostop do kamere zavrnjen.", "Camera permission denied."), true);
+    }
+  });
+
+  // Device compass/orientation toggle
+  function handleOrientation(ev) {
+    if (!state.sensorsActive) return;
+    let az = null;
+    if (typeof ev.webkitCompassHeading === "number" && !isNaN(ev.webkitCompassHeading)) {
+      az = ev.webkitCompassHeading;
+    } else if (typeof ev.alpha === "number" && !isNaN(ev.alpha)) {
+      az = normAz(360 - ev.alpha);
+    }
+    if (az !== null) state.azimuth_deg = normAz(az);
+    if (typeof ev.beta === "number" && !isNaN(ev.beta)) {
+      // Holding phone upright facing sky: beta ~ 90° -> pitch 0°, beta ~ 135° -> pitch 45°
+      const p = ev.beta - 90;
+      state.pitch_deg = Math.max(0, Math.min(85, p < 0 ? 0 : p));
+    }
+  }
+
+  btnSensors.addEventListener("click", async () => {
+    if (state.sensorsActive) {
+      window.removeEventListener("deviceorientationabsolute", handleOrientation);
+      window.removeEventListener("deviceorientation", handleOrientation);
+      state.sensorsActive = false;
+      updateLabels();
+      return;
+    }
+    if (typeof DeviceOrientationEvent === "undefined") {
+      showToast(tr("Senzorji orientacije niso na voljo.", "Orientation sensors unavailable."), true);
+      return;
+    }
+    try {
+      if (typeof DeviceOrientationEvent.requestPermission === "function") {
+        const perm = await DeviceOrientationEvent.requestPermission();
+        if (perm !== "granted") {
+          showToast(tr("Dostop do kompasa zavrnjen.", "Compass permission denied."), true);
+          return;
+        }
+      }
+      window.addEventListener("deviceorientationabsolute", handleOrientation, true);
+      window.addEventListener("deviceorientation", handleOrientation, true);
+      state.sensorsActive = true;
+      updateLabels();
+      showToast(tr("🧭 Kompas aktiviran!", "🧭 Compass enabled!"), false);
+    } catch (err) {
+      showToast(tr("Kompasa ni bilo mogoče zagnati.", "Could not start compass."), true);
+    }
+  });
+
+  // 1. Capture TWO compressed JPEGs (clean + annotated AR, max 1280 px, quality 0.82)
+  function captureSnapshots() {
+    const rect = rootEl.getBoundingClientRect();
+    const srcW = Math.max(320, Math.round(rect.width));
+    const srcH = Math.max(240, Math.round(rect.height));
+    const maxW = 1280;
+    const scale = Math.min(1, maxW / srcW);
+    const outW = Math.max(320, Math.round(srcW * scale));
+    const outH = Math.max(240, Math.round(srcH * scale));
+    const tsIso = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+    const captureId = "ar_" + tsIso.replace(/[-:TZ]/g, "") + "_" + Math.floor(100 + Math.random() * 900);
+
+    const offClean = document.createElement("canvas");
+    offClean.width = outW;
+    offClean.height = outH;
+    renderFrameToContext(offClean.getContext("2d"), outW, outH, true, false);
+    const cleanB64 = offClean.toDataURL("image/jpeg", 0.82).split(",")[1];
+
+    const offAr = document.createElement("canvas");
+    offAr.width = outW;
+    offAr.height = outH;
+    const arCtx = offAr.getContext("2d");
+    renderFrameToContext(arCtx, outW, outH, true, true);
+    burnTelemetryWatermark(arCtx, outW, outH, tsIso);
+    const arB64 = offAr.toDataURL("image/jpeg", 0.82).split(",")[1];
+
+    const visCount = state.satellites.filter((s) => !!s.visible).length;
+    triggerFlash();
+    showToast(tr("✅ Shranjeno v projekt!", "✅ Saved to project!"), false);
+
+    setComponentValue({
+      event: "capture_photo",
+      capture_id: captureId,
+      timestamp_utc: tsIso,
+      planned_date: state.planned_date,
+      sim_time_min: state.sim_time_min,
+      lat: Number(state.lat),
+      lon: Number(state.lon),
+      azimuth_deg: Math.round(normAz(state.azimuth_deg) * 10) / 10,
+      pitch_deg: Math.round(state.pitch_deg * 10) / 10,
+      hfov_deg: Math.round(Number(state.hfov_deg) * 10) / 10,
+      ar_svf_pct: Math.round(Number(state.ar_svf_pct) * 10) / 10,
+      visible_sat_count: visCount,
+      total_sat_count: state.satellites.length,
+      clean_jpg_b64: cleanB64,
+      ar_jpg_b64: arB64,
+    });
+  }
+
+  btnCapture.addEventListener("click", captureSnapshots);
+
+  // 2. Client-side AR Video Recording (canvas.captureStream(24) + MediaRecorder)
+  function pickRecorderMime() {
+    if (typeof MediaRecorder === "undefined" || typeof canvas.captureStream !== "function") {
+      return { mime: "", ext: "webm" };
+    }
+    const candidates = [
+      { mime: "video/mp4", ext: "mp4" },
+      { mime: "video/webm;codecs=vp8", ext: "webm" },
+      { mime: "video/webm", ext: "webm" },
+    ];
+    for (const c of candidates) {
+      if (MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(c.mime)) {
+        return c;
+      }
+    }
+    return { mime: "", ext: "webm" };
+  }
+
+  const supportedRec = pickRecorderMime();
+  if (typeof MediaRecorder === "undefined" || typeof canvas.captureStream !== "function") {
+    btnRecord.disabled = true;
+    btnRecord.title = tr("Snemanje videa ni podprto v tem brskalniku.", "Video recording is not supported in this browser.");
+  }
+
+  function formatTimer(sec) {
+    const m = Math.floor(sec / 60);
+    const s = sec % 60;
+    return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+  }
+
+  function stopRecording() {
+    if (state.mediaRecorder && state.mediaRecorder.state !== "inactive") {
+      state.mediaRecorder.stop();
+    }
+    if (state.recTimer) {
+      clearInterval(state.recTimer);
+      state.recTimer = null;
+    }
+    hudRec.style.display = "none";
+    btnRecord.classList.remove("recording");
+    btnRecord.textContent = tr("🎥 Snemaj AR video (v telefon)", "🎥 Record AR video (to phone)");
+  }
+
+  btnRecord.addEventListener("click", () => {
+    if (state.mediaRecorder && state.mediaRecorder.state !== "inactive") {
+      stopRecording();
+      return;
+    }
+    try {
+      const stream = canvas.captureStream(24);
+      const opts = supportedRec.mime ? { mimeType: supportedRec.mime } : undefined;
+      const mr = opts ? new MediaRecorder(stream, opts) : new MediaRecorder(stream);
+      state.recordedChunks = [];
+      state.recExt = supportedRec.ext || "webm";
+      state.recMime = supportedRec.mime || mr.mimeType || "video/webm";
+
+      mr.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) state.recordedChunks.push(ev.data);
+      };
+      mr.onstop = () => {
+        const blob = new Blob(state.recordedChunks, { type: state.recMime });
+        const now = new Date();
+        const pad = (n) => String(n).padStart(2, "0");
+        const fname = `geosat_ar_${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}.${state.recExt}`;
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = fname;
+        document.body.appendChild(a);
+        a.click();
+        setTimeout(() => {
+          document.body.removeChild(a);
+          URL.revokeObjectURL(url);
+        }, 500);
+        state.mediaRecorder = null;
+        showToast(tr("🎥 AR video prenesen!", "🎥 AR video downloaded!"), false);
+      };
+
+      mr.start(250);
+      state.mediaRecorder = mr;
+      state.recStartMs = Date.now();
+      hudRec.style.display = "inline-flex";
+      hudRecTime.textContent = "REC 00:00";
+      btnRecord.classList.add("recording");
+      btnRecord.textContent = tr("⏹️ Ustavi snemanje", "⏹️ Stop recording");
+      state.recTimer = setInterval(() => {
+        const sec = Math.floor((Date.now() - state.recStartMs) / 1000);
+        hudRecTime.textContent = "REC " + formatTimer(sec);
+      }, 500);
+    } catch (err) {
+      state.mediaRecorder = null;
+      showToast(tr("Snemanje AR videa ni uspelo.", "Failed to start AR video recording."), true);
+    }
+  });
+
+  // Streamlit component protocol
+  window.addEventListener("message", (event) => {
+    const data = event.data;
+    if (!data || data.type !== "streamlit:render") return;
+    const args = data.args || {};
+    state.lang = args.lang === "en" ? "en" : "sl";
+    if (typeof args.lat === "number") state.lat = args.lat;
+    if (typeof args.lon === "number") state.lon = args.lon;
+    if (typeof args.planned_date === "string") state.planned_date = args.planned_date;
+    if (typeof args.sim_time_min === "number") state.sim_time_min = args.sim_time_min;
+    if (typeof args.hfov_deg === "number") state.hfov_deg = args.hfov_deg;
+    if (typeof args.elev_mask_deg === "number") state.elev_mask_deg = args.elev_mask_deg;
+    if (typeof args.ar_svf_pct === "number") state.ar_svf_pct = args.ar_svf_pct;
+    if (Array.isArray(args.satellites)) state.satellites = args.satellites;
+    if (Array.isArray(args.horizon_deg)) state.horizon_deg = args.horizon_deg;
+    if (!state.sensorsActive && !state.dragging) {
+      if (typeof args.init_azimuth_deg === "number" && !state._initAzApplied) {
+        state.azimuth_deg = normAz(args.init_azimuth_deg);
+        state._initAzApplied = true;
+      }
+      if (typeof args.init_pitch_deg === "number" && !state._initPitchApplied) {
+        state.pitch_deg = Math.max(0, Math.min(85, args.init_pitch_deg));
+        state._initPitchApplied = true;
+      }
+    }
+    updateLabels();
+    setFrameHeight(530);
+  });
+
+  updateLabels();
+  sendMsg("streamlit:componentReady", { apiVersion: 1 });
+  setFrameHeight(530);
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>

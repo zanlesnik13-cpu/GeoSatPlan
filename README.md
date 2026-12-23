@@ -192,6 +192,13 @@ Platforma **GeoSat Plan** podpira opcijski modul `planet_api.py` za posnetke **P
 - **Akademski dostop:** študenti, raziskovalci in fakultete lahko zaprosijo za brezplačen račun prek programa **[Planet Education & Research Program](https://www.planet.com/markets/education-and-research/)**.
 - **Varčna raba pomnilnika (1 GB RAM):** za prikaz na zemljevidu se uporablja pretočni sloj `tiles.planet.com` (XYZ), za izračun **RGB / False-Color / NDVI / NDWI** pa oknjeni prenos izreza po AOI (`rasterio`, največ `768×768 px`).
 
+#### Terenski AR SkyView → pisarniška GNSS analiza (`ar_skyview.py`)
+V delovnem prostoru **4 (`GNSS planiranje`) → `📱 Terenski AR SkyView (kamera v živo)`** lahko na terenu v živo:
+1. Usmerite telefon proti nebu (ali vrtite pogled z miško na računalniku) in preverite položaje satelitov GNSS ter masko ovir.
+2. Zajemete par slik (**`📸 Zajemi in shrani v projekt`**): čisto fotografijo (`clean.jpg`) za segmentacijo ovir in dokumentacijsko AR sliko (`ar.jpg`) z vodnim žigom in telemetrijo (`D96/TM`, `WGS84`, azimut, naklon, SVF).
+3. Posnamete AR video neposredno v telefon (**`🎥 Snemaj AR video (v telefon)`** prek brskalniškega `MediaRecorder`, brez nalaganja na strežnik).
+4. V galeriji **`🗂️ Shranjeni terenski zajemi (za delo v pisarni)`** (omejeno na `20` zajemov na profil/sejo) prenesete **`.zip`** z `telemetry.csv` ali z enim klikom (**`🔬 Odpri izbrane zajeme v pisarniški GNSS analizi (Ena točka)`**) prenesete čiste slike skupaj z zajetimi `lat`, `lon`, `azimuth_deg`, `pitch_deg` in `hfov_deg` neposredno v `sky_photo.py` analizo.
+
 ---
 
 ## Dnevnik sprememb
