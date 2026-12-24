@@ -26,6 +26,22 @@ Kronološki pregled razvoja geodetske spletne platforme **GeoSat Plan**, urejen 
 
 ---
 
+## [2026-12-24] — Terenski AR SkyView: Vodeni 360° zajem obzorja (`🎯 360° zajem`) s ciljnimi krogi, samodejnim zaklepom in takojšnjo 360° masko ovir
+
+### Dodano (`Added`)
+- **Vodeni 360° AR zajem (`components/ar_skyview/index.html`):**
+  - Nov gumb **`🎯 360° zajem`** v spodnji vrstici AR pogleda, ki v 3D ENU prostoru postavi 6 ciljnih krogov (vsakih `60°` pri `36°` naklona za `0.5×` objektiv) ali 8 ciljnih krogov (vsakih `45°` pri `32°` za `1×` objektiv).
+  - Sprotno usmerjanje s puščicami (`◀ Obrni levo`, `▶ Obrni desno`, `▲ Dvigni telefon`, `▼ Spusti telefon`), zeleni zaklep poravnave (`±9°` azimut, `±8°` naklon) s krožnim indikatorjem napredka za samodejni zajem po `0,9 s` mirne drže (ali takojšnji ročni klik na `📸`), gumb **`↩ Razveljavi`** in **`✅ Sestavi 360° masko ovir`**.
+  - Stroga varnost za 1 GB RAM: vsak zajet sektor se na odjemalcu stisne na `max 960 px` (JPEG kakovost `0,80`, `~90–140 KB`/sliko).
+- **Samodejno sestavljanje 360° panorame in maske ovir (`ar_skyview.py`, `app.py`, `i18n.py`):**
+  - Nova funkcija `process_guided_360_capture_batch(...)` v `ar_skyview.py` trajno shrani zajete sektorje in jih s točnimi senzorskimi azimuti ter naklonom takoj posreduje v `sky_photo.stitch_multi_sky_photos(...)`.
+  - Takojšnja kartica z rezultati neposredno pod AR oknom: sestavljena 360° panorama zaznanih ovir, polarni Skyplot, 3 KPI (`SVF foto [%]`, `Povprečna višina ovir [°]`, `Pokritost obzorja [°]`) ter 1-klik gumb **`🚀 Odpri to 360° masko v polni GNSS analizi (Skyplot + 24h DOP + Elaborat)`**.
+
+### Prizadeti moduli (`Modules`)
+- `components/ar_skyview/index.html`, `ar_skyview.py`, `app.py`, `i18n.py`, `README.md`, `CHANGELOG.md`
+
+---
+
 ## [2026-12-24] — Terenski AR SkyView: 3D ENU senzorsko sledenje brez gimbal locka (iOS/Android) in kompakten mobilni vmesnik
 
 ### Izboljšano (`Changed / Improved`)

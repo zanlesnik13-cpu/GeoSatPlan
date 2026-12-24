@@ -194,9 +194,9 @@ Platforma **GeoSat Plan** podpira opcijski modul `planet_api.py` za posnetke **P
 
 #### Terenski AR SkyView → pisarniška GNSS analiza (`ar_skyview.py`)
 V delovnem prostoru **4 (`GNSS planiranje`) → `📱 Terenski AR SkyView (kamera v živo)`** lahko na terenu v živo:
-1. Usmerite telefon proti nebu (ali vrtite pogled z miško na računalniku) in preverite položaje satelitov GNSS ter masko ovir.
-2. Zajemete par slik (**`📸 Zajemi in shrani v projekt`**): čisto fotografijo (`clean.jpg`) za segmentacijo ovir in dokumentacijsko AR sliko (`ar.jpg`) z vodnim žigom in telemetrijo (`D96/TM`, `WGS84`, azimut, naklon, SVF).
-3. Posnamete AR video neposredno v telefon (**`🎥 Snemaj AR video (v telefon)`** prek brskalniškega `MediaRecorder`, brez nalaganja na strežnik).
+1. Usmerite telefon proti nebu (ali vrtite pogled z miško na računalniku) in preverite položaje satelitov GNSS ter živo rdečo/rumeno masko ovir z 3D ENU senzorskim sledenjem brez gimbal locka.
+2. Zaženete **`🎯 360° zajem`** (vodeni 360° obroč po 6 ali 8 sektorjih s ciljnimi krogi, usmerjevalnimi puščicami in samodejnim zaklepom po `0,9 s`) za takojšnjo sestavo 360° panorame, polarnega Skyplota in 360° maske ovir ter 1-klik prenos v polno GNSS analizo (`Ena točka`).
+3. Zajemete posamezen par slik (**`📸`**): čisto fotografijo (`clean.jpg`) za segmentacijo ovir in dokumentacijsko AR sliko (`ar.jpg`) z vodnim žigom in telemetrijo (`D96/TM`, `WGS84`, azimut, naklon, SVF), ali posnamete lokalni AR video (**`🎥 Snemaj AR video`** v predalu `⚙️`).
 4. V galeriji **`🗂️ Shranjeni terenski zajemi (za delo v pisarni)`** (omejeno na `20` zajemov na profil/sejo) prenesete **`.zip`** z `telemetry.csv` ali z enim klikom (**`🔬 Odpri izbrane zajeme v pisarniški GNSS analizi (Ena točka)`**) prenesete čiste slike skupaj z zajetimi `lat`, `lon`, `azimuth_deg`, `pitch_deg` in `hfov_deg` neposredno v `sky_photo.py` analizo.
 
 ---

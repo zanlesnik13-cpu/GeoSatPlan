@@ -11998,6 +11998,82 @@ def _render_ws_gnss_ar_skyview_mode(
             elif not save_res.get("ok"):
                 st.warning(f"⚠️ {save_res.get('message')}")
 
+    # Handle Guided 360° Capture batch completion (guarded against duplicate processing via batch_id)
+    if isinstance(ar_event, dict) and ar_event.get("event") == "guided_360_complete":
+        batch_id_in = str(ar_event.get("batch_id") or "")
+        if batch_id_in and st.session_state.get("_ar_last_guided_batch_id") != batch_id_in:
+            st.session_state["_ar_last_guided_batch_id"] = batch_id_in
+            with st.spinner(
+                "⏳ Sestavljam 360° panoramo, polarni Skyplot in masko ovir ..."
+                if lang == "sl"
+                else "⏳ Stitching 360° panorama, polar Skyplot & obstacle mask..."
+            ):
+                g360_res = _ar_mod.process_guided_360_capture_batch(
+                    ar_event,
+                    username=logged_username or None,
+                    guest_store=guest_store,
+                    sync_github=True,
+                )
+            if g360_res.get("ok"):
+                st.session_state["_ar_guided_360_result"] = g360_res
+                st.toast(
+                    f"✅ 360° maska sestavljena ({g360_res.get('photo_count', 0)} sektorjev · SVF {g360_res.get('svf_pct', 0):.1f} %)!"
+                    if lang == "sl"
+                    else f"✅ 360° mask built ({g360_res.get('photo_count', 0)} sectors · SVF {g360_res.get('svf_pct', 0):.1f}%)!"
+                )
+            else:
+                st.warning(f"⚠️ {g360_res.get('message') or 'Napaka pri sestavljanju 360° maske.'}")
+
+    # Instant Guided 360° Results Panel right below AR SkyView
+    g360_cur = st.session_state.get("_ar_guided_360_result")
+    if isinstance(g360_cur, dict) and g360_cur.get("ok"):
+        with st.container(border=True):
+            st.markdown(f"#### {t('ar_guided360_title', lang=lang)}")
+            mk1, mk2, mk3 = st.columns(3)
+            mk1.metric("SVF foto [%]" if lang == "sl" else "Photo SVF [%]", f"{float(g360_cur.get('svf_pct', 0.0)):.1f} %")
+            mk2.metric(
+                "Povprečna višina ovir [°]" if lang == "sl" else "Mean obstacle elev. [°]",
+                f"{float(g360_cur.get('mean_obstacle_elev_deg', 0.0)):.1f}°",
+            )
+            mk3.metric(
+                "Pokritost obzorja [°]" if lang == "sl" else "Horizon coverage [°]",
+                f"{float(g360_cur.get('covered_azimuth_deg', 0.0)):.0f}°",
+            )
+            img_c1, img_c2 = st.columns([1.6, 1.0])
+            pano_bytes = g360_cur.get("stitched_panorama_overlay") or b""
+            polar_bytes = g360_cur.get("polar_skyplot_img") or b""
+            with img_c1:
+                if pano_bytes:
+                    st.image(pano_bytes, caption=t("ar_guided360_pano_cap", lang=lang), use_container_width=True)
+            with img_c2:
+                if polar_bytes:
+                    st.image(polar_bytes, caption=t("ar_guided360_polar_cap", lang=lang), use_container_width=True)
+
+            if st.button(
+                t("ar_guided360_open_gnss_btn", lang=lang),
+                type="primary",
+                width="stretch",
+                key="ar_guided360_handoff_btn",
+            ):
+                trans_list = list(g360_cur.get("photos_for_office") or [])
+                if trans_list:
+                    st.session_state["_ws5_ar_transferred_photos"] = trans_list
+                    st.session_state["gnss_sta_lat"] = round(float(g360_cur.get("lat", g_lat_cur)), 6)
+                    st.session_state["gnss_sta_lon"] = round(float(g360_cur.get("lon", g_lon_cur)), 6)
+                    st.session_state["gnss_map_ver"] = int(st.session_state.get("gnss_map_ver", 0)) + 1
+                    st.session_state["ws5_sky_photo_north_deg"] = int(round(trans_list[0]["azimuth_deg"])) % 360
+                    st.session_state["ws5_sky_photo_pitch_deg"] = int(round(max(0.0, min(65.0, float(g360_cur.get("pitch_deg", 34.0))))))
+                    st.session_state["ws5_sky_photo_mp_pitch_deg"] = int(round(max(0.0, min(65.0, float(g360_cur.get("pitch_deg", 34.0))))))
+                    st.session_state["ws5_sky_photo_lens_preset"] = "manual"
+                    st.session_state["ws5_sky_photo_custom_hfov"] = int(round(max(40.0, min(120.0, float(g360_cur.get("hfov_deg", 68.0))))))
+                    st.session_state["_ws5_photo_az_overrides"] = {
+                        i: round(float(p["azimuth_deg"]) % 360.0, 1) for i, p in enumerate(trans_list)
+                    }
+                    st.session_state["_ws5_photo_enabled_indices"] = list(range(len(trans_list)))
+                    st.session_state["_ws5_expand_sky_photo"] = True
+                    st.session_state["_pending_ws5_gnss_plan_mode"] = "single"
+                    st.rerun()
+
     # ------------------------------------------------------------------
     # Persistent Field Gallery (for office analysis & thesis export)
     # ------------------------------------------------------------------

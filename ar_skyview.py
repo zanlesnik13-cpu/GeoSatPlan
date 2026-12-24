@@ -420,3 +420,168 @@ def build_ar_satellites_payload(
             }
         )
     return out_sats, hor_list, svf_val
+
+
+def process_guided_360_capture_batch(
+    batch_payload: dict[str, Any],
+    user_dir: Path | str | None = None,
+    *,
+    username: str | None = None,
+    guest_store: list[dict[str, Any]] | None = None,
+    base_users_dir: Path | None = None,
+    sync_github: bool = False,
+    sensitivity: float = 0.0,
+) -> dict[str, Any]:
+    """Save guided 360° AR sector captures and immediately stitch a 360° obstacle mask & polar Skyplot.
+
+    Memory-safe for Streamlit Cloud (1 GB RAM): operates on client-compressed ``<= 960 px`` JPEGs
+    and delegates to ``sky_photo.stitch_multi_sky_photos`` with exact guided sensor orientations.
+    """
+    if not isinstance(batch_payload, dict):
+        return {"ok": False, "message": "Neveljaven paket 360° zajema."}
+
+    batch_id = _sanitize_id(str(batch_payload.get("batch_id") or ""))
+    ts_iso = str(batch_payload.get("timestamp_utc") or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+    lat = float(batch_payload.get("lat", 46.0569))
+    lon = float(batch_payload.get("lon", 14.5058))
+    hfov_deg = max(35.0, min(125.0, float(batch_payload.get("hfov_deg", 68.0))))
+    planned_date = str(batch_payload.get("planned_date") or "")
+    sim_time_min = int(batch_payload.get("sim_time_min", 720))
+
+    raw_captures = batch_payload.get("captures") or []
+    if not isinstance(raw_captures, list) or len(raw_captures) < 3:
+        return {"ok": False, "message": "Za sestavo 360° maske so potrebni vsaj 3 zajeti sektorji."}
+
+    photo_bytes_list: list[bytes] = []
+    az_overrides: dict[int, float] = {}
+    exif_overrides: list[dict[str, Any]] = []
+    filenames: list[str] = []
+    pitches: list[float] = []
+    capture_ids: list[str] = []
+    photos_for_office: list[dict[str, Any]] = []
+
+    target_dir: Path | None = None
+    if user_dir is not None:
+        target_dir = Path(user_dir)
+        target_dir.mkdir(parents=True, exist_ok=True)
+
+    for idx, item in enumerate(raw_captures):
+        if not isinstance(item, dict):
+            continue
+        jpg_bytes = _decode_b64_jpeg(item.get("jpg_b64") or item.get("clean_jpg_b64"))
+        if not jpg_bytes:
+            continue
+
+        sec_idx = int(item.get("sector_idx", idx))
+        az_val = float(item.get("azimuth_deg", (idx * 360.0) / max(1, len(raw_captures)))) % 360.0
+        pitch_val = max(0.0, min(85.0, float(item.get("pitch_deg", 34.0))))
+        cid = _sanitize_id(f"{batch_id}_s{sec_idx + 1}")
+        fname = f"{cid}_clean.jpg"
+        note_str = f"360° #{sec_idx + 1} (AZ {az_val:.0f}°)"
+
+        # Persist individual capture (either to explicit user_dir, logged-in user folder, or guest_store)
+        single_payload = {
+            "capture_id": cid,
+            "timestamp_utc": ts_iso,
+            "planned_date": planned_date,
+            "sim_time_min": sim_time_min,
+            "lat": lat,
+            "lon": lon,
+            "azimuth_deg": round(az_val, 1),
+            "pitch_deg": round(pitch_val, 1),
+            "hfov_deg": round(hfov_deg, 1),
+            "ar_svf_pct": 100.0,
+            "clean_jpg_b64": item.get("jpg_b64") or item.get("clean_jpg_b64") or "",
+            "ar_jpg_b64": item.get("jpg_b64") or item.get("clean_jpg_b64") or "",
+        }
+        if target_dir is not None:
+            meta = _build_capture_metadata(single_payload, note=note_str)
+            (target_dir / f"{cid}_clean.jpg").write_bytes(jpg_bytes)
+            (target_dir / f"{cid}.json").write_text(
+                json.dumps(meta, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+        else:
+            save_field_capture(
+                single_payload,
+                username=username,
+                guest_store=guest_store,
+                note=note_str,
+                base_users_dir=base_users_dir,
+                sync_github=sync_github,
+            )
+
+        out_i = len(photo_bytes_list)
+        photo_bytes_list.append(jpg_bytes)
+        az_overrides[out_i] = round(az_val, 1)
+        exif_overrides.append(
+            {
+                "has_gps": True,
+                "lat": lat,
+                "lon": lon,
+                "altitude_m": None,
+                "heading_deg": round(az_val, 1),
+            }
+        )
+        filenames.append(fname)
+        pitches.append(pitch_val)
+        capture_ids.append(cid)
+        photos_for_office.append(
+            {
+                "capture_id": cid,
+                "name": fname,
+                "bytes": jpg_bytes,
+                "azimuth_deg": round(az_val, 1),
+                "pitch_deg": round(pitch_val, 1),
+                "hfov_deg": round(hfov_deg, 1),
+                "lat": lat,
+                "lon": lon,
+                "note": note_str,
+            }
+        )
+
+    if len(photo_bytes_list) < 3:
+        return {"ok": False, "message": "Premalo veljavnih JPEG slik za sestavo 360° maske."}
+
+    pitches_sorted = sorted(pitches)
+    median_pitch = float(pitches_sorted[len(pitches_sorted) // 2])
+
+    from sky_photo import stitch_multi_sky_photos
+
+    stitch_res = stitch_multi_sky_photos(
+        photo_bytes_list,
+        sensitivity=float(sensitivity),
+        pitch_deg=median_pitch,
+        lens_preset="custom",
+        custom_hfov_deg=hfov_deg,
+        photo_azimuth_overrides=az_overrides,
+        exif_overrides=exif_overrides,
+        filenames=filenames,
+    )
+
+    hor_raw = stitch_res.get("horizon_deg")
+    horizon_list = [round(float(x), 1) for x in hor_raw] if hor_raw is not None else [0.0] * 360
+    pano_ov = stitch_res.get("stitched_panorama_overlay_jpeg") or b""
+    polar_ov = stitch_res.get("overlay_jpeg_bytes") or stitch_res.get("polar_jpeg_bytes") or b""
+
+    return {
+        "ok": True,
+        "batch_id": batch_id,
+        "timestamp_utc": ts_iso,
+        "lat": round(lat, 6),
+        "lon": round(lon, 6),
+        "hfov_deg": round(hfov_deg, 1),
+        "pitch_deg": round(median_pitch, 1),
+        "photo_count": len(photo_bytes_list),
+        "capture_ids": capture_ids,
+        "stitched_panorama_overlay": pano_ov,
+        "polar_skyplot_img": polar_ov,
+        "horizon_deg": horizon_list,
+        "svf_pct": round(float(stitch_res.get("svf_pct", 0.0)), 1),
+        "mean_obstacle_elev_deg": round(float(stitch_res.get("mean_obstacle_elev_deg", 0.0)), 1),
+        "covered_azimuth_deg": round(float(stitch_res.get("covered_azimuth_deg", 0.0)), 1),
+        "alignment_label_sl": str(stitch_res.get("alignment_label_sl") or ""),
+        "alignment_label_en": str(stitch_res.get("alignment_label_en") or ""),
+        "photos_for_office": photos_for_office,
+    }
+
