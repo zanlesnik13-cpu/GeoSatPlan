@@ -11822,6 +11822,79 @@ class _TransferredARPhoto:
         return self._data
 
 
+def _render_interactive_360_dome_viewer(
+    *,
+    panorama_bytes: bytes,
+    horizon_deg: list[float],
+    lat: float,
+    lon: float,
+    svf_pct: float = 100.0,
+    elev_mask_deg: float = 10.0,
+    planned_date: str = "",
+    constellations: list[str] | None = None,
+    lang: str = "sl",
+) -> None:
+    """Render the interactive 60 FPS 360° Panorama Dome Viewer with animated 24h GNSS satellites."""
+    if _ar_mod is None or not panorama_bytes:
+        return
+    try:
+        import importlib
+        if not hasattr(_ar_mod, "build_dome_viewer_html"):
+            importlib.reload(_ar_mod)
+    except Exception:
+        return
+
+    import streamlit.components.v1 as _st_comp
+
+    # Reuse cached 24h satellite epochs if date matches, else fast 24h Walker propagation (30-min steps -> 48 epochs)
+    gnss_cached = st.session_state.get("ws5_gnss_result")
+    _p_date = str(planned_date or date.today().isoformat())[:10]
+    _cached_date = str((gnss_cached or {}).get("obs_date") or "")[:10] if isinstance(gnss_cached, dict) else ""
+    ep_sats_24h: list[list[dict[str, Any]]] = []
+    if isinstance(gnss_cached, dict) and gnss_cached.get("all_epoch_sats") and _cached_date == _p_date:
+        ep_sats_24h = list(gnss_cached["all_epoch_sats"])
+    else:
+        try:
+            from gnss_plan import propagate_gnss_constellations as _prop_dome
+
+            try:
+                _d_obj = date.fromisoformat(_p_date)
+            except Exception:
+                _d_obj = date.today()
+            _base_dt = datetime.combine(_d_obj, datetime.min.time()).replace(tzinfo=timezone.utc)
+            _ep_list = [_base_dt + timedelta(minutes=30 * k) for k in range(48)]
+            _consts = list(constellations or GNSS_CONSTELLATIONS)
+            ep_sats_24h, _ = _prop_dome(
+                _consts,
+                float(lat),
+                float(lon),
+                300.0,
+                _ep_list,
+                use_live_tle=False,
+            )
+        except Exception:
+            ep_sats_24h = []
+
+    _now_m = datetime.now().hour * 60 + datetime.now().minute
+    html_str = _ar_mod.build_dome_viewer_html(
+        panorama_jpg_bytes=panorama_bytes,
+        horizon_deg=horizon_deg,
+        epoch_satellites=ep_sats_24h,
+        svf_pct=svf_pct,
+        elev_mask_deg=elev_mask_deg,
+        planned_date=_p_date,
+        init_time_min=_now_m,
+        lang=lang,
+    )
+    st.markdown(f"##### {t('ar_dome_viewer_title', lang=lang)}")
+    st.caption(
+        "Povlecite z miško ali prstom za ogled 360° okoli stojišča (0°–360°) in navzgor (0°–90°) ter kliknite **▶ Animiraj dan** za celodnevni prelet satelitov GNSS."
+        if lang == "sl"
+        else "Drag with mouse or touch to look 360° around the station (0°–360°) and tilt up (0°–90°), or click **▶ Animate day** for full-day GNSS satellite passes."
+    )
+    _st_comp.html(html_str, height=520, scrolling=False)
+
+
 def _render_ws_gnss_ar_skyview_mode(
     g_lat_cur: float,
     g_lon_cur: float,
@@ -12065,30 +12138,69 @@ def _render_ws_gnss_ar_skyview_mode(
                 if polar_bytes:
                     st.image(polar_bytes, caption=t("ar_guided360_polar_cap", lang=lang), use_container_width=True)
 
-            if st.button(
-                t("ar_guided360_open_gnss_btn", lang=lang),
-                type="primary",
-                width="stretch",
-                key="ar_guided360_handoff_btn",
-            ):
-                trans_list = list(g360_cur.get("photos_for_office") or [])
-                if trans_list:
-                    st.session_state["_ws5_ar_transferred_photos"] = trans_list
-                    st.session_state["gnss_sta_lat"] = round(float(g360_cur.get("lat", g_lat_cur)), 6)
-                    st.session_state["gnss_sta_lon"] = round(float(g360_cur.get("lon", g_lon_cur)), 6)
-                    st.session_state["gnss_map_ver"] = int(st.session_state.get("gnss_map_ver", 0)) + 1
-                    st.session_state["ws5_sky_photo_north_deg"] = int(round(trans_list[0]["azimuth_deg"])) % 360
-                    st.session_state["ws5_sky_photo_pitch_deg"] = int(round(max(0.0, min(65.0, float(g360_cur.get("pitch_deg", 34.0))))))
-                    st.session_state["ws5_sky_photo_mp_pitch_deg"] = int(round(max(0.0, min(65.0, float(g360_cur.get("pitch_deg", 34.0))))))
-                    st.session_state["ws5_sky_photo_lens_preset"] = "manual"
-                    st.session_state["ws5_sky_photo_custom_hfov"] = int(round(max(40.0, min(120.0, float(g360_cur.get("hfov_deg", 68.0))))))
-                    st.session_state["_ws5_photo_az_overrides"] = {
-                        i: round(float(p["azimuth_deg"]) % 360.0, 1) for i, p in enumerate(trans_list)
-                    }
-                    st.session_state["_ws5_photo_enabled_indices"] = list(range(len(trans_list)))
-                    st.session_state["_ws5_expand_sky_photo"] = True
-                    st.session_state["_pending_ws5_gnss_plan_mode"] = "single"
-                    st.rerun()
+            _g360_lat = float(g360_cur.get("lat", g_lat_cur))
+            _g360_lon = float(g360_cur.get("lon", g_lon_cur))
+            _g360_date_tag = str(g360_cur.get("planned_date") or date.today().isoformat()).replace("-", "")[:8]
+            _g360_zip_fname = f"geosat_360_{_g360_lat:.4f}_{_g360_lon:.4f}_{_g360_date_tag}.zip"
+            _g360_zip_bytes = b""
+            try:
+                import importlib
+                if not hasattr(_ar_mod, "export_360_field_package_zip"):
+                    importlib.reload(_ar_mod)
+                _g360_zip_bytes = _ar_mod.export_360_field_package_zip(g360_cur)
+            except Exception:
+                _g360_zip_bytes = b""
+
+            act_c1, act_c2 = st.columns([1.35, 1.0])
+            with act_c1:
+                if st.button(
+                    t("ar_guided360_open_gnss_btn", lang=lang),
+                    type="primary",
+                    width="stretch",
+                    key="ar_guided360_handoff_btn",
+                ):
+                    trans_list = list(g360_cur.get("photos_for_office") or [])
+                    if trans_list:
+                        st.session_state["_ws5_ar_transferred_photos"] = trans_list
+                        st.session_state["gnss_sta_lat"] = round(_g360_lat, 6)
+                        st.session_state["gnss_sta_lon"] = round(_g360_lon, 6)
+                        st.session_state["gnss_map_ver"] = int(st.session_state.get("gnss_map_ver", 0)) + 1
+                        st.session_state["ws5_sky_photo_north_deg"] = int(round(trans_list[0]["azimuth_deg"])) % 360
+                        st.session_state["ws5_sky_photo_pitch_deg"] = int(round(max(0.0, min(65.0, float(g360_cur.get("pitch_deg", 34.0))))))
+                        st.session_state["ws5_sky_photo_mp_pitch_deg"] = int(round(max(0.0, min(65.0, float(g360_cur.get("pitch_deg", 34.0))))))
+                        st.session_state["ws5_sky_photo_lens_preset"] = "manual"
+                        st.session_state["ws5_sky_photo_custom_hfov"] = int(round(max(40.0, min(120.0, float(g360_cur.get("hfov_deg", 68.0))))))
+                        st.session_state["_ws5_photo_az_overrides"] = {
+                            i: round(float(p["azimuth_deg"]) % 360.0, 1) for i, p in enumerate(trans_list)
+                        }
+                        st.session_state["_ws5_photo_enabled_indices"] = list(range(len(trans_list)))
+                        st.session_state["_ws5_expand_sky_photo"] = True
+                        st.session_state["_pending_ws5_gnss_plan_mode"] = "single"
+                        st.rerun()
+            with act_c2:
+                st.download_button(
+                    t("ar_export_360_pkg_btn", lang=lang),
+                    data=_g360_zip_bytes,
+                    file_name=_g360_zip_fname,
+                    mime="application/zip",
+                    width="stretch",
+                    disabled=(len(_g360_zip_bytes) == 0),
+                    key="ar_export_360_pkg_dl_btn",
+                )
+
+            _dome_pano = g360_cur.get("stitched_panorama_clean") or pano_bytes
+            if _dome_pano:
+                _render_interactive_360_dome_viewer(
+                    panorama_bytes=_dome_pano,
+                    horizon_deg=list(g360_cur.get("horizon_deg") or [0.0] * 360),
+                    lat=_g360_lat,
+                    lon=_g360_lon,
+                    svf_pct=float(g360_cur.get("svf_pct", 100.0)),
+                    elev_mask_deg=float(ar_cutoff),
+                    planned_date=planned_date_str,
+                    constellations=ar_constellations,
+                    lang=lang,
+                )
 
     # ------------------------------------------------------------------
     # Persistent Field Gallery (for office analysis & thesis export)
@@ -25443,13 +25555,74 @@ def main() -> None:
             _photo_analysis_mode_run: str = "fused"
             _photo_fusion_strategy_run: str = "photo_priority"
             _ar_trans_list = st.session_state.get("_ws5_ar_transferred_photos") or []
-            _exp_sky_default = bool(st.session_state.pop("_ws5_expand_sky_photo", False)) or bool(_ar_trans_list)
+            _imp_360_pkg = st.session_state.get("_ws5_imported_360_pkg")
+            _exp_sky_default = (
+                bool(st.session_state.pop("_ws5_expand_sky_photo", False))
+                or bool(_ar_trans_list)
+                or isinstance(_imp_360_pkg, dict)
+            )
             with st.expander(
                 "📷 360° / terenska fotografija neba (avtomatska maska ovir)"
                 if lang == "sl"
                 else "📷 360° / field sky photo (automatic obstacle mask)",
                 expanded=_exp_sky_default,
             ):
+                _pkg_up_nonce = int(st.session_state.get("gnss_360_pkg_uploader_nonce", 0))
+                _pkg_zip_file = st.file_uploader(
+                    t("ar_import_360_pkg_lbl", lang=lang),
+                    type=["zip"],
+                    accept_multiple_files=False,
+                    key=f"ws5_360_pkg_upload_{_pkg_up_nonce}",
+                )
+                if _pkg_zip_file is not None and _ar_mod is not None:
+                    _pkg_raw = bytes(_pkg_zip_file.getvalue())
+                    _pkg_sig = (str(_pkg_zip_file.name), len(_pkg_raw))
+                    if st.session_state.get("_ws5_imported_360_pkg_sig") != _pkg_sig:
+                        try:
+                            import importlib
+                            if not hasattr(_ar_mod, "load_360_field_package_zip"):
+                                importlib.reload(_ar_mod)
+                            _loaded_pkg = _ar_mod.load_360_field_package_zip(_pkg_raw)
+                        except Exception as _pkg_err:
+                            _loaded_pkg = {"ok": False, "message": str(_pkg_err)}
+                        if _loaded_pkg.get("ok"):
+                            st.session_state["_ws5_imported_360_pkg"] = _loaded_pkg
+                            st.session_state["_ws5_imported_360_pkg_sig"] = _pkg_sig
+                            st.session_state["gnss_sta_lat"] = float(_loaded_pkg["lat"])
+                            st.session_state["gnss_sta_lon"] = float(_loaded_pkg["lon"])
+                            st.session_state["gnss_location_name"] = (
+                                f"360° ZIP ({float(_loaded_pkg['lat']):.5f}°, {float(_loaded_pkg['lon']):.5f}°)"
+                            )
+                            st.session_state["gnss_map_zoom_target"] = 18
+                            if _loaded_pkg.get("planned_date"):
+                                try:
+                                    st.session_state["gnss_obs_date"] = date.fromisoformat(str(_loaded_pkg["planned_date"])[:10])
+                                except Exception:
+                                    pass
+                            _request_gnss_map_recenter()
+                            st.rerun()
+                        else:
+                            st.warning(f"⚠️ {_loaded_pkg.get('message') or 'Neveljaven 360° ZIP paket.'}")
+
+                _imp_360_pkg = st.session_state.get("_ws5_imported_360_pkg")
+                if isinstance(_imp_360_pkg, dict) and _imp_360_pkg.get("ok"):
+                    st.success(
+                        f"📦 Uvožen 360° terenski paket (`{float(_imp_360_pkg['lat']):.5f}°, {float(_imp_360_pkg['lon']):.5f}°` · "
+                        f"SVF `{float(_imp_360_pkg['svf_pct']):.1f} %` · `{len(_imp_360_pkg.get('raw_sectors') or [])}` sektorjev) — pripravljeno za takojšnjo GNSS analizo brez ponovnega sestavljanja!"
+                        if lang == "sl"
+                        else f"📦 Imported 360° field package (`{float(_imp_360_pkg['lat']):.5f}°, {float(_imp_360_pkg['lon']):.5f}°` · "
+                        f"SVF `{float(_imp_360_pkg['svf_pct']):.1f}%` · `{len(_imp_360_pkg.get('raw_sectors') or [])}` sectors) — ready for instant GNSS analysis with zero re-stitching!"
+                    )
+                    if st.button(
+                        "🗑️ Odstrani uvožen 360° paket" if lang == "sl" else "🗑️ Remove imported 360° package",
+                        key="ws5_clear_360_pkg_btn",
+                        type="secondary",
+                    ):
+                        st.session_state["_ws5_imported_360_pkg"] = None
+                        st.session_state["_ws5_imported_360_pkg_sig"] = None
+                        st.session_state["gnss_360_pkg_uploader_nonce"] = _pkg_up_nonce + 1
+                        st.rerun()
+
                 _photo_up_nonce = int(st.session_state.get("gnss_photo_uploader_nonce", 0))
                 _sky_photo_files = st.file_uploader(
                     "Naložite 360° fotografijo, eno fotografijo ali več prekrivajočih fotografij okrog in okrog (JPG, PNG, WEBP, HEIC)"
@@ -26313,6 +26486,48 @@ def main() -> None:
                                 else f"Multi-photo panorama stitching error (please check that files are valid images): {_mp_exc}"
                             )
                             _photo_sky_res_run = None
+
+                if _photo_sky_res_run is None and isinstance(_imp_360_pkg, dict) and _imp_360_pkg.get("ok"):
+                    _photo_sky_res_run = _imp_360_pkg.get("sky_photo_res")
+                    _photo_analysis_mode_run = st.radio(
+                        "Način analize" if lang == "sl" else "Analysis mode",
+                        options=["fused", "photo_only"],
+                        format_func=lambda k: _am_labels[k],
+                        horizontal=True,
+                        key="ws5_360_pkg_analysis_mode",
+                    )
+                    _pk_m1, _pk_m2, _pk_m3 = st.columns(3)
+                    _pk_m1.metric("SVF foto [%]" if lang == "sl" else "Photo SVF [%]", f"{float(_imp_360_pkg.get('svf_pct', 0.0)):.1f} %")
+                    _pk_m2.metric("Povprečna višina ovir [°]" if lang == "sl" else "Mean obstacle elev. [°]", f"{float(_imp_360_pkg.get('mean_obstacle_elev_deg', 0.0)):.1f}°")
+                    _pk_m3.metric("Pokritost obzorja [°]" if lang == "sl" else "Horizon coverage [°]", f"{float(_imp_360_pkg.get('covered_azimuth_deg', 360.0)):.0f}°")
+                    _pk_i1, _pk_i2 = st.columns([1.6, 1.0])
+                    with _pk_i1:
+                        if _imp_360_pkg.get("panorama_360_overlay_bytes"):
+                            st.image(_imp_360_pkg["panorama_360_overlay_bytes"], caption=t("ar_guided360_pano_cap", lang=lang), use_container_width=True)
+                    with _pk_i2:
+                        if _imp_360_pkg.get("polar_skyplot_bytes"):
+                            st.image(_imp_360_pkg["polar_skyplot_bytes"], caption=t("ar_guided360_polar_cap", lang=lang), use_container_width=True)
+
+                if isinstance(_photo_sky_res_run, dict) and (
+                    _photo_sky_res_run.get("stitched_panorama_clean_jpeg")
+                    or _photo_sky_res_run.get("stitched_panorama_overlay_jpeg")
+                ):
+                    _dome_b = (
+                        _photo_sky_res_run.get("stitched_panorama_clean_jpeg")
+                        or _photo_sky_res_run.get("stitched_panorama_overlay_jpeg")
+                    )
+                    _dome_h = [float(x) for x in (_photo_sky_res_run.get("horizon_deg") if _photo_sky_res_run.get("horizon_deg") is not None else [0.0] * 360)]
+                    _render_interactive_360_dome_viewer(
+                        panorama_bytes=_dome_b,
+                        horizon_deg=_dome_h,
+                        lat=float(g_lat_cur),
+                        lon=float(g_lon_cur),
+                        svf_pct=float(_photo_sky_res_run.get("svf_pct", 100.0)),
+                        elev_mask_deg=float(gnss_elev_mask),
+                        planned_date=str(gnss_obs_date),
+                        constellations=list(gnss_consts_sel),
+                        lang=lang,
+                    )
 
             def _mark_gnss_run_requested() -> None:
                 st.session_state["_gnss_run_requested"] = True

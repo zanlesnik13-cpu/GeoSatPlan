@@ -26,6 +26,20 @@ Kronološki pregled razvoja geodetske spletne platforme **GeoSat Plan**, urejen 
 
 ---
 
+## [2026-12-24] — Terensko-pisarniški 360° paket (`.zip` izvoz/uvoz) in Interaktivni 360° pregledovalnik kupole s sateliti
+
+### Dodano (`Added`)
+- **Prenosljiv 360° terenski paket (`.zip`, telefon → računalnik) (`ar_skyview.py`, `app.py`, `i18n.py`):**
+  - **`📦 Prenesi 360° terenski paket (.zip)`** (`export_360_field_package_zip`): zapakira `manifest.json` (`lat, lon, alt_m, captured_utc, planned_date, hfov_deg, svf_pct, mean_obstacle_elev_deg, covered_azimuth_deg, horizon_deg[360], sectors`), čisto `panorama_360.jpg`, `panorama_360_overlay.jpg`, `polar_skyplot.jpg` in vse surove sektorje `raw_sectors/sector_01.jpg ... sector_NN.jpg` (`< 2 MB`).
+  - **`📂 Uvozi 360° terenski paket s telefona (.zip)`** (`load_360_field_package_zip` v `Ena točka` → `360° / terenska fotografija neba`): z enim klikom obnovi koordinate, datum, 360° masko ovir (`horizon_deg`), `SVF` in panoramo ter takoj omogoči 24-urno GNSS DOP analizo, Skyplot, primerjavo s 3D modelom in Geodetski elaborat **brez ponovnega sestavljanja**.
+- **Interaktivni 360° pregledovalnik kupole (`🌐 Interaktivni 360° pogled s sateliti`) (`ar_skyview.py`, `app.py`):**
+  - 60 FPS HTML5 Canvas pregledovalnik (`build_dome_viewer_html`), ki deluje neposredno pod rezultati vodenega 360° zajema in v načinu `Ena točka`: vlečenje z miško/prstom 360° okoli stojišča (`0°–360°`) in navzgor (`0°–90°`), rumena linija obzorja + preklopljivo rdeče senčenje ovir, 24-urni prelet satelitov GNSS (`GPS, GLONASS, Galileo, BeiDou`) s predvajanjem **`▶ Animiraj dan`** (`00:00–23:55`) in samodejnim označevanjem vidnih/zakritih (`✕`) satelitov.
+
+### Prizadeti moduli (`Modules`)
+- `ar_skyview.py`, `app.py`, `i18n.py`, `README.md`, `CHANGELOG.md`
+
+---
+
 ## [2026-12-24] — Terenski AR SkyView: odprava zenitnega sukanja (> 50°), izbirnik `Datum izmere` in čistejše zgornje nastavitve
 
 ### Popravljeno (`Fixed`)
