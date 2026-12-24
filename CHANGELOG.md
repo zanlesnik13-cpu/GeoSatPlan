@@ -26,6 +26,23 @@ Kronološki pregled razvoja geodetske spletne platforme **GeoSat Plan**, urejen 
 
 ---
 
+## [2026-12-24] — Terenski AR SkyView: odprava zenitnega sukanja (> 50°), izbirnik `Datum izmere` in čistejše zgornje nastavitve
+
+### Popravljeno (`Fixed`)
+- **Odprava zenitnega sukanja pri visokem naklonu telefona (`EL > 50°–90°`) (`components/ar_skyview/index.html`):**
+  - Vsi trije bazni vektorji kamere (`f_world = R*[0,0,-1]`, `r_world = R*[1,0,0]`, `u_world = R*[0,1,0]`) izvirajo neposredno iz polne 3D W3C `Z-X'-Y''` rotacijske matrike s 3D kartezičnim glajenjem in ortonormalizacijo prek `cross(f, u)` (nikoli `cross(f, WorldUp)`).
+  - Na iOS se posodabljanje `iosNorthOffset` samodejno **zamrzne pri naklonu `> 50°`** (`pitchDeg <= 50.0`), s čimer šum magnetnega kompasa v zenitu ne povzroča več vrtenja slike; dodan je tudi miren izračun `AZ` pri pogledu naravnost v zenit (`+90°`).
+
+### Izboljšano (`Changed / Improved`)
+- **Pravi izbirnik `Datum izmere` in `Konstelacije` v zgornjih nastavitvah AR SkyView (`app.py`):**
+  - V `⚙️ Nastavitve datuma, kota odseka in lokacije` dodan pravi koledar `st.date_input("Datum izmere", ...)` (sinhroniziran z `gnss_obs_date`) in `Konstelacije` (`GPS`, `GLONASS`, `Galileo`, `BeiDou`), ki takoj posodobita satelitske tirnice.
+  - Odstranjena odvečna drsnika `Vidni kot kamere (HFOV)` in `Simuliran čas [0..1425 min]` iz zgornjega panela (objektiv `1× / 0.5×` je v AR `⚙️ Več`, časovni drsnik pa v `▶ Animacija`).
+
+### Prizadeti moduli (`Modules`)
+- `components/ar_skyview/index.html`, `app.py`, `CHANGELOG.md`
+
+---
+
 ## [2026-12-24] — Terenski AR SkyView: popravki za Android & iOS (pravi sever, zaklep vlečenja, obvezna kamera za 360°, neposreden gumb Animacija in odprava `AttributeError`)
 
 ### Popravljeno (`Fixed`)

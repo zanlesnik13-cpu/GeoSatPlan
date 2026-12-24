@@ -1691,6 +1691,8 @@
     const cS = Math.cos(sr);
     const sS = Math.sin(sr);
 
+    // Full 3D camera basis directly from W3C Z-X'-Y'' rotation matrix R (rotated by screen.orientation.angle):
+    //   f_world = R * [0, 0, -1],  r_world = R * [1, 0, 0],  u_world = R * [0, 1, 0]
     let f_world = [-m02, -m12, -m22];
     let r_world = [
       m00 * cS - m01 * sS,
@@ -1703,11 +1705,12 @@
       m20 * sS + m21 * cS,
     ];
 
-    // iOS Safari gyro-stabilized North fusion (iosNorthOffset); Android uses absolute alpha directly
+    // iOS Safari gyro-stabilized North fusion (iosNorthOffset):
+    // FREEZE magnetic offset updates whenever pitch > 50° so zenith compass noise NEVER twists the 3D gyro basis!
     if (typeof webkitHeading === "number" && !isNaN(webkitHeading)) {
       const pitchDeg = Math.asin(Math.max(-1, Math.min(1, f_world[2]))) * R2D;
       const accOk = typeof webkitAccuracy !== "number" || isNaN(webkitAccuracy) || webkitAccuracy < 50;
-      if (pitchDeg < 65.0 && accOk) {
+      if (pitchDeg <= 50.0 && pitchDeg >= -45.0 && accOk) {
         const gyroAz = normAz(Math.atan2(f_world[0], f_world[1]) * R2D);
         const magHeading = normAz(webkitHeading + scrDeg);
         const targetOffset = deltaAz(magHeading, gyroAz);
@@ -1768,6 +1771,7 @@
       }
       updateLabels();
     } else {
+      // Smooth (f_world, u_world) directly in 3D Cartesian space and re-orthonormalize via cross(f, u) (NEVER WorldUp!)
       const fBlend = vecNorm([
         0.75 * state.camF[0] + 0.25 * next.f[0],
         0.75 * state.camF[1] + 0.25 * next.f[1],
@@ -1785,7 +1789,13 @@
       state.camU = uOrtho;
     }
 
-    state.azimuth_deg = normAz(Math.atan2(state.camF[0], state.camF[1]) * R2D);
+    // Stable azimuth readout even near +90° zenith (fall back to -u_world horizontal projection when looking straight up)
+    const horizLen = Math.hypot(state.camF[0], state.camF[1]);
+    if (horizLen >= 0.14) {
+      state.azimuth_deg = normAz(Math.atan2(state.camF[0], state.camF[1]) * R2D);
+    } else {
+      state.azimuth_deg = normAz(Math.atan2(-state.camU[0], -state.camU[1]) * R2D);
+    }
     state.pitch_deg = Math.max(-20, Math.min(90, Math.asin(Math.max(-1, Math.min(1, state.camF[2]))) * R2D));
   }
 

@@ -11840,7 +11840,20 @@ def _render_ws_gnss_ar_skyview_mode(
     )
 
     _now_dt = datetime.now()
-    _default_ar_time_min = int((_now_dt.hour * 60 + _now_dt.minute) // 15 * 15)
+    ar_time_min = int((_now_dt.hour * 60 + _now_dt.minute) // 5 * 5)
+    ar_hfov = 68.0  # Lens 1× / 0.5× is selected directly inside AR ⚙️ Več drawer
+
+    _raw_obs_date = st.session_state.get("gnss_obs_date")
+    if isinstance(_raw_obs_date, date):
+        _init_ar_date = _raw_obs_date
+    elif isinstance(_raw_obs_date, str):
+        try:
+            _init_ar_date = date.fromisoformat(_raw_obs_date[:10])
+        except Exception:
+            _init_ar_date = date.today()
+    else:
+        _init_ar_date = date.today()
+
     with st.expander(
         "⚙️ Nastavitve datuma, kota odseka in lokacije"
         if lang == "sl"
@@ -11848,24 +11861,19 @@ def _render_ws_gnss_ar_skyview_mode(
         expanded=False,
     ):
         st.caption(
-            f"📍 Lokacija: `{float(g_lat_cur):.5f}°, {float(g_lon_cur):.5f}°` · "
-            f"📅 Datum: `{str(st.session_state.get('gnss_obs_date') or date.today().isoformat())}`"
+            f"📍 Lokacija: `{float(g_lat_cur):.5f}°, {float(g_lon_cur):.5f}°`"
             if lang == "sl"
-            else f"📍 Location: `{float(g_lat_cur):.5f}°, {float(g_lon_cur):.5f}°` · "
-            f"📅 Date: `{str(st.session_state.get('gnss_obs_date') or date.today().isoformat())}`"
+            else f"📍 Location: `{float(g_lat_cur):.5f}°, {float(g_lon_cur):.5f}°`"
         )
-        c_ar1, c_ar2, c_ar3 = st.columns([1.0, 1.0, 1.2], vertical_alignment="center")
+        c_ar1, c_ar2, c_ar3 = st.columns([1.0, 1.0, 1.3], vertical_alignment="center")
         with c_ar1:
-            ar_hfov = float(
-                st.slider(
-                    "Vidni kot kamere (HFOV) [°]" if lang == "sl" else "Camera HFOV [°]",
-                    min_value=45,
-                    max_value=120,
-                    value=68,
-                    step=2,
-                    key="ws4_ar_hfov_slider",
-                )
+            ar_obs_date = st.date_input(
+                "Datum izmere" if lang == "sl" else "Survey date",
+                value=_init_ar_date,
+                key="ws4_ar_obs_date_input",
             )
+            if isinstance(ar_obs_date, date):
+                st.session_state["gnss_obs_date"] = ar_obs_date
         with c_ar2:
             ar_cutoff = float(
                 st.slider(
@@ -11878,38 +11886,40 @@ def _render_ws_gnss_ar_skyview_mode(
                 )
             )
         with c_ar3:
-            ar_time_min = int(
-                st.slider(
-                    "Simuliran čas [ura]" if lang == "sl" else "Simulated time [hour]",
-                    min_value=0,
-                    max_value=1425,
-                    value=_default_ar_time_min,
-                    step=15,
-                    format="%d min",
-                    key="ws4_ar_time_min_slider",
-                )
+            _all_consts = list(GNSS_CONSTELLATIONS)
+            ar_constellations = st.multiselect(
+                "Konstelacije" if lang == "sl" else "Constellations",
+                options=_all_consts,
+                default=_all_consts,
+                key="ws4_ar_constellations_ms",
             )
-            st.caption(f"🕒 {ar_time_min // 60:02d}:{ar_time_min % 60:02d}")
+            if not ar_constellations:
+                ar_constellations = _all_consts
 
-    # Build live satellite list (reuse computed ws5_gnss_result if available, else fast Walker/TLE propagation)
+    planned_date_obj = ar_obs_date if isinstance(ar_obs_date, date) else date.today()
+    planned_date_str = planned_date_obj.isoformat()
+
+    # Build live satellite list for the selected Datum izmere & Konstelacije
     gnss_cached = st.session_state.get("ws5_gnss_result")
-    planned_date_str = str(st.session_state.get("gnss_obs_date") or date.today().isoformat())
+    _cached_date = str((gnss_cached or {}).get("obs_date") or "")[:10] if isinstance(gnss_cached, dict) else ""
     ar_sats: list[dict[str, Any]] = []
     ar_horizon: list[float] = []
     ar_svf_pct = 100.0
 
-    if isinstance(gnss_cached, dict) and gnss_cached.get("all_epoch_sats"):
+    if isinstance(gnss_cached, dict) and gnss_cached.get("all_epoch_sats") and _cached_date == planned_date_str:
         ep_idx = max(0, min(len(gnss_cached["all_epoch_sats"]) - 1, ar_time_min // 15))
-        ar_sats, ar_horizon, ar_svf_pct = _ar_mod.build_ar_satellites_payload(gnss_cached, epoch_idx=ep_idx)
+        _raw_sats, ar_horizon, ar_svf_pct = _ar_mod.build_ar_satellites_payload(gnss_cached, epoch_idx=ep_idx)
+        _const_set = set(ar_constellations)
+        ar_sats = [s for s in _raw_sats if str(s.get("constellation") or "") in _const_set]
     else:
         try:
             from gnss_plan import propagate_gnss_constellations as _prop_ar_gnss
 
-            _ep_center = datetime.combine(date.today(), datetime.min.time()).replace(tzinfo=timezone.utc) + timedelta(minutes=ar_time_min)
+            _ep_center = datetime.combine(planned_date_obj, datetime.min.time()).replace(tzinfo=timezone.utc) + timedelta(minutes=ar_time_min)
             _arc_offsets = (-60, -45, -30, -15, 0, 15, 30, 45, 60)
             _ep_list = [_ep_center + timedelta(minutes=dm) for dm in _arc_offsets]
             _ep_sats_list, _ = _prop_ar_gnss(
-                GNSS_CONSTELLATIONS,
+                ar_constellations,
                 float(g_lat_cur),
                 float(g_lon_cur),
                 300.0,
