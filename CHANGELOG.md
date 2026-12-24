@@ -26,6 +26,24 @@ Kronološki pregled razvoja geodetske spletne platforme **GeoSat Plan**, urejen 
 
 ---
 
+## [2026-12-24] — Terenski AR SkyView: 3D ENU senzorsko sledenje brez gimbal locka (iOS/Android) in kompakten mobilni vmesnik
+
+### Izboljšano (`Changed / Improved`)
+- **3D ENU rotacijska matrika brez gimbal locka in preskokov (`components/ar_skyview/index.html`):**
+  - Zamenjana naivna Eulerjeva projekcija s točno W3C `Z-X'-Y''` 3D rotacijsko matriko (`computeCameraBasisFromDeviceOrientation`) in kompenzacijo orientacije zaslona (`screen.orientation.angle`), ki preslika 3D bazne vektorje zadnje kamere `(f_world, r_world, u_world)` v svetovni sistem ENU.
+  - **iOS Safari fuzija žiroskopa in magnetnega severa (`iosNorthOffset`):** magnetni odmik iz `webkitCompassHeading` se posodablja z nežnim krožnim nizkoprepustnim filtrom (`0,04`) izključno pri naklonih `< 65°` (stran od zenitnega gimbal locka), kar zagotavlja gladko odzivnost žiroskopa ob ohranjenem pravem magnetnem severu.
+  - 3D kartezično glajenje enotskih vektorjev (`0.75 * v_prev + 0.25 * v_new` + ponovna ortonormalizacija) odpravlja preskoke čez `0°/360°`.
+  - Neposredna 3D projekcija satelitov, elevacijskih krogov in meridianov prek skalarnih produktov (`vecDot(s_world, basis.r) / cz`, `vecDot(s_world, basis.u) / cz`) natančno podpira nagib telefona v stran (roll) in pogled naravnost v zenit (`+90°`).
+- **Kompakten mobilni AR vmesnik (> 82 % neoviranega pogleda kamere) (`components/ar_skyview/index.html`, `app.py`):**
+  - Povečana višina AR pogleda (`600 px`), enovrstična zgornja vrstica HUD (`AZ · EL · 🛰️ X/Y · SVF %`) in kompaktna enovrstična spodnja vrstica s 5 gumbi (`📷 Kamera`, pravi preklopnik `🧭 Senzorji: VKLOP / ✋ Ročno`, `🚧 Maska`, okrogel sprožilec `📸` in `⚙️ Nastavitve`).
+  - Sekundarne nastavitve (`Občutljivost maske`, `Poravnava severa [°]` + `🧭 Centriraj sever`, `Objektiv 1× / 0.5×`, `🔴 V živo / 🕒 Animacija` s časovnim drsnikom, `📍 Moja GPS lokacija` in `🎥 Snemaj AR video`) prestavljene v izvlečni predal `⚙️`.
+  - Parametri nad AR pogledom v Delovnem prostoru 4 (`app.py`) zloženi v kompakten `st.expander("⚙️ Nastavitve datuma, kota odseka in lokacije", expanded=False)` s podporo za posodobitev GPS lokacije iz AR predala.
+
+### Prizadeti moduli (`Modules`)
+- `components/ar_skyview/index.html`, `app.py`, `CHANGELOG.md`
+
+---
+
 ## [2026-12-23] — Terenski AR SkyView: realnočasovna maska ovir (rdeča/rumena), klasifikacija vidnih/zakritih satelitov in samodejni kompas/žiroskop (pokončno/ležeče)
 
 ### Dodano (`Added`)

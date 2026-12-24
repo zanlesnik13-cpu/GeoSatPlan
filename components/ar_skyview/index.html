@@ -7,7 +7,8 @@
 <style>
   :root {
     --bg: #0b1220;
-    --panel: rgba(15, 23, 42, 0.82);
+    --panel: rgba(15, 23, 42, 0.80);
+    --panel-strong: rgba(15, 23, 42, 0.94);
     --border: rgba(148, 163, 184, 0.28);
     --text: #f8fafc;
     --muted: #cbd5e1;
@@ -16,10 +17,11 @@
     --warn: #f59e0b;
     --rec: #ef4444;
   }
-  * { box-sizing: border-box; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   html, body {
     margin: 0;
     padding: 0;
+    width: 100%;
     background: var(--bg);
     color: var(--text);
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -28,9 +30,9 @@
   #ar-root {
     position: relative;
     width: 100%;
-    height: 540px;
+    height: 600px;
     background: radial-gradient(circle at 50% 35%, #1e293b 0%, #0b1220 75%);
-    border-radius: 12px;
+    border-radius: 14px;
     overflow: hidden;
     border: 1px solid var(--border);
     user-select: none;
@@ -54,18 +56,25 @@
   }
   #ar-canvas:active { cursor: grabbing; }
 
+  /* Slim Top HUD (<= 36 px tall) */
   .hud-top {
     position: absolute;
-    top: 10px;
-    left: 10px;
-    right: 10px;
+    top: 8px;
+    left: 8px;
+    right: 8px;
     display: flex;
-    flex-wrap: wrap;
-    justify-content: space-between;
+    flex-direction: column;
     align-items: center;
-    gap: 6px;
+    gap: 4px;
     pointer-events: none;
-    z-index: 10;
+    z-index: 12;
+  }
+  .hud-top-row {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    max-width: 100%;
   }
   .hud-pill {
     background: var(--panel);
@@ -73,33 +82,28 @@
     -webkit-backdrop-filter: blur(8px);
     border: 1px solid var(--border);
     border-radius: 999px;
-    padding: 5px 10px;
+    padding: 5px 12px;
+    height: 30px;
     font-size: 12px;
     font-weight: 600;
-    line-height: 1.2;
+    line-height: 1;
     color: var(--text);
     display: inline-flex;
     align-items: center;
     gap: 6px;
-  }
-  .hud-pill.sensor-ok {
-    background: rgba(20, 83, 45, 0.88);
-    border-color: rgba(74, 222, 128, 0.72);
-    color: #dcfce7;
-  }
-  .hud-pill.sensor-manual {
-    background: rgba(120, 53, 15, 0.88);
-    border-color: rgba(251, 191, 36, 0.75);
-    color: #fef3c7;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 100%;
   }
   .hud-pill.rec {
-    background: rgba(127, 29, 29, 0.90);
-    border-color: rgba(248, 113, 113, 0.8);
+    background: rgba(127, 29, 29, 0.92);
+    border-color: rgba(248, 113, 113, 0.85);
     color: #fecaca;
   }
   .rec-dot {
-    width: 8px;
-    height: 8px;
+    width: 7px;
+    height: 7px;
     border-radius: 50%;
     background: var(--rec);
     animation: pulseRec 1s infinite;
@@ -108,85 +112,192 @@
     0%, 100% { opacity: 1; }
     50% { opacity: 0.25; }
   }
+  .hud-subbar {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 10.5px;
+    color: var(--muted);
+    background: rgba(15, 23, 42, 0.62);
+    border: 1px solid rgba(148, 163, 184, 0.20);
+    border-radius: 999px;
+    padding: 2px 9px;
+    line-height: 1.2;
+  }
+  .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    display: inline-block;
+    margin-right: 3px;
+  }
+  .sensor-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    display: inline-block;
+    background: var(--warn);
+  }
+  .sensor-dot.ok { background: var(--ok); }
 
-  .hud-bottom {
+  /* Compact 1-Row Bottom Action Bar (~52 px tall, leaving >82% camera unobstructed) */
+  .hud-bottom-bar {
     position: absolute;
-    left: 10px;
-    right: 10px;
-    bottom: 10px;
+    left: 8px;
+    right: 8px;
+    bottom: 8px;
+    height: 52px;
+    display: grid;
+    grid-template-columns: 1fr 1fr 1fr auto 1fr;
+    align-items: center;
+    gap: 6px;
+    background: rgba(15, 23, 42, 0.72);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 4px 6px;
+    z-index: 16;
+  }
+  .bar-btn {
+    appearance: none;
+    border: 1px solid transparent;
+    background: rgba(30, 41, 59, 0.65);
+    color: var(--text);
+    border-radius: 11px;
+    height: 42px;
+    padding: 3px 4px;
+    font-size: 10.5px;
+    font-weight: 600;
+    cursor: pointer;
     display: flex;
     flex-direction: column;
-    gap: 6px;
-    z-index: 12;
+    align-items: center;
+    justify-content: center;
+    gap: 1px;
+    line-height: 1.1;
+    transition: transform 0.08s ease, background 0.15s ease, border-color 0.15s ease;
+    min-width: 0;
+    overflow: hidden;
   }
-  .hud-row {
+  .bar-btn .ic { font-size: 15px; line-height: 1; }
+  .bar-btn .lb {
+    font-size: 10px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 100%;
+  }
+  .bar-btn:active:not(:disabled) { transform: scale(0.95); }
+  .bar-btn.active-ok {
+    background: rgba(20, 83, 45, 0.85);
+    border-color: rgba(74, 222, 128, 0.72);
+    color: #dcfce7;
+  }
+  .bar-btn.active-mask {
+    background: rgba(153, 27, 27, 0.85);
+    border-color: rgba(248, 113, 113, 0.78);
+    color: #fee2e2;
+  }
+  .bar-btn.active-accent {
+    background: rgba(14, 116, 144, 0.88);
+    border-color: rgba(56, 189, 248, 0.82);
+  }
+  .bar-btn.shutter {
+    width: 46px;
+    height: 46px;
+    border-radius: 50%;
+    background: linear-gradient(145deg, #0ea5e9, #0284c7);
+    border: 2.5px solid #e0f2fe;
+    box-shadow: 0 2px 10px rgba(14, 165, 233, 0.55);
+    padding: 0;
+  }
+  .bar-btn.shutter .ic { font-size: 19px; }
+
+  /* Sleek Slide-Up Settings Drawer */
+  .settings-drawer {
+    position: absolute;
+    left: 8px;
+    right: 8px;
+    bottom: 66px;
+    background: var(--panel-strong);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    border: 1px solid rgba(148, 163, 184, 0.35);
+    border-radius: 14px;
+    padding: 12px 14px;
+    z-index: 18;
+    display: none;
+    flex-direction: column;
+    gap: 10px;
+    max-height: 72%;
+    overflow-y: auto;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55);
+  }
+  .settings-drawer.open { display: flex; }
+  .drawer-head {
     display: flex;
-    flex-wrap: wrap;
+    align-items: center;
     justify-content: space-between;
-    align-items: center;
-    gap: 6px;
+    font-size: 12.5px;
+    font-weight: 700;
+    color: var(--text);
+    border-bottom: 1px solid rgba(148, 163, 184, 0.22);
+    padding-bottom: 6px;
   }
-  .hud-btn-group {
+  .drawer-close {
+    appearance: none;
+    background: rgba(51, 65, 85, 0.75);
+    border: 1px solid var(--border);
+    color: var(--text);
+    border-radius: 8px;
+    padding: 3px 8px;
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  .drawer-row {
     display: flex;
     flex-wrap: wrap;
-    gap: 6px;
     align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--muted);
   }
-  .hud-btn {
+  .drawer-row input[type="range"] {
+    flex: 1;
+    min-width: 110px;
+    accent-color: #38bdf8;
+    cursor: pointer;
+  }
+  .drawer-btn {
     appearance: none;
     border: 1px solid var(--border);
-    background: var(--panel);
+    background: rgba(30, 41, 59, 0.85);
     color: var(--text);
-    backdrop-filter: blur(8px);
-    -webkit-backdrop-filter: blur(8px);
-    border-radius: 10px;
-    padding: 7px 11px;
-    font-size: 12px;
+    border-radius: 9px;
+    padding: 6px 10px;
+    font-size: 11.5px;
     font-weight: 600;
     cursor: pointer;
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    transition: transform 0.08s ease, background 0.15s ease, border-color 0.15s ease;
   }
-  .hud-btn:hover:not(:disabled) {
-    background: rgba(30, 41, 59, 0.94);
-    border-color: rgba(56, 189, 248, 0.65);
+  .drawer-btn.active {
+    background: rgba(14, 116, 144, 0.90);
+    border-color: rgba(56, 189, 248, 0.85);
   }
-  .hud-btn:active:not(:disabled) { transform: scale(0.97); }
-  .hud-btn:disabled {
-    opacity: 0.45;
-    cursor: not-allowed;
-  }
-  .hud-btn.primary {
-    background: rgba(14, 116, 144, 0.92);
-    border-color: rgba(56, 189, 248, 0.8);
-  }
-  .hud-btn.mask-on {
-    background: rgba(153, 27, 27, 0.88);
-    border-color: rgba(248, 113, 113, 0.82);
-  }
-  .hud-btn.recording {
+  .drawer-btn.recording {
     background: rgba(185, 28, 28, 0.94);
     border-color: rgba(252, 165, 165, 0.9);
   }
-
-  .hud-slider-wrap {
+  .drawer-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .drawer-pill-group {
     display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    background: var(--panel);
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    padding: 5px 10px;
-    font-size: 11.5px;
-    color: var(--muted);
-    backdrop-filter: blur(8px);
-  }
-  .hud-slider-wrap input[type="range"] {
-    width: 78px;
-    accent-color: #facc15;
-    cursor: pointer;
+    gap: 5px;
+    flex-wrap: wrap;
   }
 
   .hud-flash {
@@ -198,28 +309,28 @@
     z-index: 25;
     transition: opacity 0.22s ease-out;
   }
-  .hud-flash.on {
-    opacity: 0.82;
-    transition: none;
-  }
+  .hud-flash.on { opacity: 0.82; transition: none; }
 
   .hud-toast {
     position: absolute;
-    top: 52px;
+    top: 48px;
     left: 50%;
     transform: translateX(-50%);
     background: rgba(20, 83, 45, 0.92);
     border: 1px solid rgba(74, 222, 128, 0.75);
     color: #dcfce7;
-    padding: 7px 14px;
+    padding: 6px 13px;
     border-radius: 999px;
-    font-size: 12.5px;
+    font-size: 12px;
     font-weight: 600;
     z-index: 30;
     opacity: 0;
     pointer-events: none;
     transition: opacity 0.22s ease;
     white-space: nowrap;
+    max-width: 92%;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .hud-toast.warn {
     background: rgba(120, 53, 15, 0.92);
@@ -227,25 +338,6 @@
     color: #fef3c7;
   }
   .hud-toast.show { opacity: 1; }
-
-  .hud-legend {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    font-size: 11px;
-    color: var(--muted);
-    background: var(--panel);
-    border: 1px solid var(--border);
-    border-radius: 999px;
-    padding: 4px 10px;
-  }
-  .dot {
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    display: inline-block;
-    margin-right: 3px;
-  }
 </style>
 </head>
 <body>
@@ -253,43 +345,85 @@
   <video id="ar-video" playsinline autoplay muted></video>
   <canvas id="ar-canvas"></canvas>
 
+  <!-- 1 Slim Top HUD Pill -->
   <div class="hud-top">
-    <div class="hud-btn-group">
-      <div class="hud-pill" id="hud-compass">AZ 180° · EL +35°</div>
-      <div class="hud-pill" id="hud-sats">Vidni v kadru: 0 / 0 · AR SVF: --%</div>
-      <div class="hud-pill sensor-manual" id="hud-sensor-badge">✋ Ročni način (senzorji niso na voljo)</div>
+    <div class="hud-top-row">
+      <div class="hud-pill" id="hud-main">AZ 180° · EL +35° · 🛰️ 0/0 · SVF --%</div>
       <div class="hud-pill rec" id="hud-rec" style="display:none;">
         <span class="rec-dot"></span>
         <span id="hud-rec-time">REC 00:00</span>
       </div>
     </div>
-    <div class="hud-legend" id="hud-legend">
+    <div class="hud-subbar" id="hud-subbar">
+      <span id="hud-sensor-mini"><i class="sensor-dot" id="hud-sensor-dot"></i><span id="hud-sensor-txt">Ročno</span></span>
       <span><i class="dot" style="background:#3b82f6"></i>GPS</span>
       <span><i class="dot" style="background:#ef4444"></i>GLO</span>
       <span><i class="dot" style="background:#f59e0b"></i>GAL</span>
       <span><i class="dot" style="background:#10b981"></i>BDS</span>
-      <span style="color:#fca5a5;">✕ zakrit</span>
+      <span style="color:#fca5a5;">✕</span>
     </div>
   </div>
 
-  <div class="hud-bottom">
-    <div class="hud-row">
-      <div class="hud-btn-group">
-        <button type="button" class="hud-btn" id="btn-camera">📷 Zaženi kamero</button>
-        <button type="button" class="hud-btn" id="btn-sensors">🧭 Kompas / Žiroskop</button>
-        <button type="button" class="hud-btn mask-on" id="btn-mask">🚧 Maska ovir: VKLOP</button>
-        <label class="hud-slider-wrap" id="wrap-mask-sens">
-          <span id="lbl-mask-sens">Občutljivost maske</span>
-          <input type="range" id="slider-mask-sens" min="-1" max="1" step="0.1" value="0" />
-        </label>
+  <!-- Sleek Slide-Up Settings Drawer -->
+  <div class="settings-drawer" id="settings-drawer">
+    <div class="drawer-head">
+      <span id="lbl-drawer-title">⚙️ Nastavitve AR SkyView</span>
+      <button type="button" class="drawer-close" id="btn-drawer-close">✕</button>
+    </div>
+
+    <div class="drawer-row">
+      <span id="lbl-mask-sens">Občutljivost maske</span>
+      <input type="range" id="slider-mask-sens" min="-1" max="1" step="0.1" value="0" />
+      <span id="val-mask-sens" style="min-width:28px;text-align:right;">0.0</span>
+    </div>
+
+    <div class="drawer-row">
+      <span id="lbl-north-offset">Poravnava severa [°]</span>
+      <input type="range" id="slider-north-offset" min="-180" max="180" step="1" value="0" />
+      <span id="val-north-offset" style="min-width:34px;text-align:right;">0°</span>
+      <button type="button" class="drawer-btn" id="btn-center-north">🧭 Centriraj sever</button>
+    </div>
+
+    <div class="drawer-row">
+      <span id="lbl-lens">Objektiv</span>
+      <div class="drawer-pill-group">
+        <button type="button" class="drawer-btn active" id="btn-lens-1x">1× (68°)</button>
+        <button type="button" class="drawer-btn" id="btn-lens-05x">0.5× (104°)</button>
       </div>
     </div>
-    <div class="hud-row">
-      <div class="hud-btn-group">
-        <button type="button" class="hud-btn primary" id="btn-capture">📸 Zajemi in shrani v projekt</button>
-        <button type="button" class="hud-btn" id="btn-record">🎥 Snemaj AR video (v telefon)</button>
+
+    <div class="drawer-row">
+      <div class="drawer-pill-group">
+        <button type="button" class="drawer-btn active" id="btn-time-live">🔴 V živo</button>
+        <button type="button" class="drawer-btn" id="btn-time-anim">🕒 Animacija</button>
       </div>
+      <input type="range" id="slider-time-scrub" min="-60" max="60" step="5" value="0" />
+      <span id="val-time-scrub" style="min-width:44px;text-align:right;">+0 min</span>
     </div>
+
+    <div class="drawer-row">
+      <button type="button" class="drawer-btn" id="btn-gps">📍 Moja GPS lokacija</button>
+      <button type="button" class="drawer-btn" id="btn-record">🎥 Snemaj AR video</button>
+    </div>
+  </div>
+
+  <!-- Compact 1-Row Bottom Action Bar (5 touch-friendly buttons) -->
+  <div class="hud-bottom-bar">
+    <button type="button" class="bar-btn" id="btn-camera">
+      <span class="ic">📷</span><span class="lb" id="lb-camera">Kamera</span>
+    </button>
+    <button type="button" class="bar-btn" id="btn-sensors">
+      <span class="ic">✋</span><span class="lb" id="lb-sensors">Ročno</span>
+    </button>
+    <button type="button" class="bar-btn active-mask" id="btn-mask">
+      <span class="ic">🚧</span><span class="lb" id="lb-mask">Maska</span>
+    </button>
+    <button type="button" class="bar-btn shutter" id="btn-capture" title="Zajemi in shrani v projekt">
+      <span class="ic">📸</span>
+    </button>
+    <button type="button" class="bar-btn" id="btn-settings">
+      <span class="ic">⚙️</span><span class="lb" id="lb-settings">Nastavitve</span>
+    </button>
   </div>
 
   <div class="hud-flash" id="hud-flash"></div>
@@ -299,6 +433,9 @@
 <script>
 (function () {
   "use strict";
+
+  const D2R = Math.PI / 180;
+  const R2D = 180 / Math.PI;
 
   const CONST_COLORS = {
     GPS: "#3b82f6",
@@ -325,6 +462,45 @@
   let horizonRow = new Int16Array(MASK_W);
   let lastMaskRunMs = 0;
 
+  // ---------------------------------------------------------------------------
+  // 3D ENU Vector Helpers (East = x, North = y, Up = z)
+  // ---------------------------------------------------------------------------
+  function vecNorm(v) {
+    const len = Math.hypot(v[0], v[1], v[2]);
+    if (len < 1e-9) return [0, 1, 0];
+    return [v[0] / len, v[1] / len, v[2] / len];
+  }
+  function vecDot(a, b) {
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  }
+  function vecCross(a, b) {
+    return [
+      a[1] * b[2] - a[2] * b[1],
+      a[2] * b[0] - a[0] * b[2],
+      a[0] * b[1] - a[1] * b[0],
+    ];
+  }
+  // Rotate an ENU vector clockwise around World-Up (Z) by azimuth delta (degrees)
+  function rotateClockwiseZ(v, deg) {
+    const r = deg * D2R;
+    const c = Math.cos(r);
+    const s = Math.sin(r);
+    return [v[0] * c + v[1] * s, -v[0] * s + v[1] * c, v[2]];
+  }
+  function azElToENU(azDeg, elDeg) {
+    const a = azDeg * D2R;
+    const e = elDeg * D2R;
+    const ce = Math.cos(e);
+    return [ce * Math.sin(a), ce * Math.cos(a), Math.sin(e)];
+  }
+  function buildManualBasis(azDeg, pitchDeg) {
+    const f = azElToENU(azDeg, pitchDeg);
+    const upRef = Math.abs(f[2]) > 0.985 ? [-Math.sin(azDeg * D2R), -Math.cos(azDeg * D2R), 0] : [0, 0, 1];
+    const r = vecNorm(vecCross(f, upRef));
+    const u = vecNorm(vecCross(r, f));
+    return { f, r, u };
+  }
+
   let state = {
     lang: "sl",
     lat: 46.0569,
@@ -342,12 +518,26 @@
     azimuth_deg: 180.0,
     pitch_deg: 35.0,
     manualAzOffset: 0.0,
+    // 3D ENU camera basis vectors (f_world, r_world, u_world)
+    camF: [0, -0.819, 0.574],
+    camR: [-1, 0, 0],
+    camU: [0, 0.574, 0.819],
+    basisInitialized: false,
+    // iOS Safari gyro-stabilized North fusion offset
+    iosNorthOffset: 0.0,
+    iosNorthOffsetInit: false,
+    // Modes & controls
     cameraActive: false,
-    sensorActive: false,
+    sensorModeEnabled: true,   // user toggle: true = live sensors, false = manual touch-drag
+    sensorReceiving: false,    // true once valid DeviceOrientation events arrive
     sensorListenersBound: false,
     sensorFallbackTimer: null,
     maskEnabled: true,
     maskSensitivity: 0.0,
+    drawerOpen: false,
+    timeOffsetMin: 0,          // -60..+60 min scrubber along satellite arcs
+    timeAnimRunning: false,
+    lastAnimMs: 0,
     dragging: false,
     lastX: 0,
     lastY: 0,
@@ -360,72 +550,130 @@
     recExt: "webm",
   };
 
+  // Initialize manual basis from initial azimuth/pitch
+  {
+    const b0 = buildManualBasis(state.azimuth_deg, state.pitch_deg);
+    state.camF = b0.f;
+    state.camR = b0.r;
+    state.camU = b0.u;
+  }
+
   const rootEl = document.getElementById("ar-root");
   const videoEl = document.getElementById("ar-video");
   const canvas = document.getElementById("ar-canvas");
   const ctx = canvas.getContext("2d");
 
-  const hudCompass = document.getElementById("hud-compass");
-  const hudSats = document.getElementById("hud-sats");
-  const hudSensorBadge = document.getElementById("hud-sensor-badge");
+  const hudMain = document.getElementById("hud-main");
+  const hudSensorDot = document.getElementById("hud-sensor-dot");
+  const hudSensorTxt = document.getElementById("hud-sensor-txt");
   const hudRec = document.getElementById("hud-rec");
   const hudRecTime = document.getElementById("hud-rec-time");
   const hudFlash = document.getElementById("hud-flash");
   const hudToast = document.getElementById("hud-toast");
 
   const btnCamera = document.getElementById("btn-camera");
+  const lbCamera = document.getElementById("lb-camera");
   const btnSensors = document.getElementById("btn-sensors");
+  const lbSensors = document.getElementById("lb-sensors");
   const btnMask = document.getElementById("btn-mask");
+  const lbMask = document.getElementById("lb-mask");
+  const btnCapture = document.getElementById("btn-capture");
+  const btnSettings = document.getElementById("btn-settings");
+  const lbSettings = document.getElementById("lb-settings");
+
+  const settingsDrawer = document.getElementById("settings-drawer");
+  const btnDrawerClose = document.getElementById("btn-drawer-close");
+  const lblDrawerTitle = document.getElementById("lbl-drawer-title");
   const lblMaskSens = document.getElementById("lbl-mask-sens");
   const sliderMaskSens = document.getElementById("slider-mask-sens");
-  const btnCapture = document.getElementById("btn-capture");
+  const valMaskSens = document.getElementById("val-mask-sens");
+  const lblNorthOffset = document.getElementById("lbl-north-offset");
+  const sliderNorthOffset = document.getElementById("slider-north-offset");
+  const valNorthOffset = document.getElementById("val-north-offset");
+  const btnCenterNorth = document.getElementById("btn-center-north");
+  const lblLens = document.getElementById("lbl-lens");
+  const btnLens1x = document.getElementById("btn-lens-1x");
+  const btnLens05x = document.getElementById("btn-lens-05x");
+  const btnTimeLive = document.getElementById("btn-time-live");
+  const btnTimeAnim = document.getElementById("btn-time-anim");
+  const sliderTimeScrub = document.getElementById("slider-time-scrub");
+  const valTimeScrub = document.getElementById("val-time-scrub");
+  const btnGps = document.getElementById("btn-gps");
   const btnRecord = document.getElementById("btn-record");
 
   function sendMsg(type, payload) {
     window.parent.postMessage(Object.assign({ isStreamlitMessage: true, type: type }, payload || {}), "*");
   }
-
   function setFrameHeight(h) {
-    sendMsg("streamlit:setFrameHeight", { height: Math.max(500, Math.round(h)) });
+    sendMsg("streamlit:setFrameHeight", { height: Math.max(540, Math.round(h)) });
   }
-
   function setComponentValue(val) {
     sendMsg("streamlit:setComponentValue", { value: val, dataType: "json" });
   }
-
   function tr(sl, en) {
     return state.lang === "en" ? en : sl;
   }
-
-  function updateSensorBadge() {
-    if (state.sensorActive) {
-      hudSensorBadge.textContent = tr("🧭 Senzorji aktivni", "🧭 Sensors active");
-      hudSensorBadge.classList.add("sensor-ok");
-      hudSensorBadge.classList.remove("sensor-manual");
-    } else {
-      hudSensorBadge.textContent = tr("✋ Ročni način (senzorji niso na voljo)", "✋ Manual mode (sensors unavailable)");
-      hudSensorBadge.classList.remove("sensor-ok");
-      hudSensorBadge.classList.add("sensor-manual");
+  function normAz(deg) {
+    let v = deg % 360;
+    if (v < 0) v += 360;
+    return v;
+  }
+  function deltaAz(az, center) {
+    return ((az - center + 540) % 360) - 180;
+  }
+  function getScreenOrientationAngle() {
+    if (window.screen && window.screen.orientation && typeof window.screen.orientation.angle === "number") {
+      return window.screen.orientation.angle;
     }
+    if (typeof window.orientation === "number") {
+      return window.orientation;
+    }
+    return 0;
   }
 
   function updateLabels() {
-    btnCamera.textContent = state.cameraActive
-      ? tr("⏹️ Ustavi kamero", "⏹️ Stop camera")
-      : tr("📷 Zaženi kamero", "📷 Start camera");
-    btnSensors.textContent = state.sensorActive
-      ? tr("🧭 Senzorji: VKLOP", "🧭 Sensors: ON")
-      : tr("🧭 Kompas / Žiroskop", "🧭 Compass / Gyro");
-    btnMask.textContent = state.maskEnabled
-      ? tr("🚧 Maska ovir: VKLOP", "🚧 Obstacle mask: ON")
-      : tr("🚧 Maska ovir: IZKLOP", "🚧 Obstacle mask: OFF");
-    btnMask.classList.toggle("mask-on", !!state.maskEnabled);
+    // Camera button
+    btnCamera.classList.toggle("active-accent", !!state.cameraActive);
+    lbCamera.textContent = state.cameraActive ? tr("Ustavi", "Stop") : tr("Kamera", "Camera");
+
+    // Sensors toggle button (crystal-clear: Senzorji: VKLOP vs Ročno)
+    const sensorsLive = state.sensorModeEnabled && state.sensorReceiving;
+    btnSensors.classList.toggle("active-ok", sensorsLive);
+    btnSensors.querySelector(".ic").textContent = sensorsLive ? "🧭" : "✋";
+    lbSensors.textContent = sensorsLive
+      ? tr("Senzorji: VKLOP", "Sensors: ON")
+      : tr("Ročno", "Manual");
+
+    hudSensorDot.classList.toggle("ok", sensorsLive);
+    hudSensorTxt.textContent = sensorsLive
+      ? tr("Senzorji aktivni", "Sensors active")
+      : tr("Ročni način", "Manual mode");
+
+    // Mask button
+    btnMask.classList.toggle("active-mask", !!state.maskEnabled);
+    lbMask.textContent = state.maskEnabled ? tr("Maska", "Mask ON") : tr("Maska OFF", "Mask OFF");
+
+    // Settings button
+    btnSettings.classList.toggle("active-accent", !!state.drawerOpen);
+    lbSettings.textContent = tr("Nastavitve", "Settings");
+
+    // Drawer texts
+    lblDrawerTitle.textContent = tr("⚙️ Nastavitve AR SkyView", "⚙️ AR SkyView Settings");
     lblMaskSens.textContent = tr("Občutljivost maske", "Mask sensitivity");
-    btnCapture.textContent = tr("📸 Zajemi in shrani v projekt", "📸 Capture & save to project");
+    lblNorthOffset.textContent = tr("Poravnava severa [°]", "North alignment [°]");
+    btnCenterNorth.textContent = tr("🧭 Centriraj sever", "🧭 Center North");
+    lblLens.textContent = tr("Objektiv", "Lens");
+    btnLens1x.classList.toggle("active", state.hfov_deg < 85);
+    btnLens05x.classList.toggle("active", state.hfov_deg >= 85);
+    btnTimeLive.textContent = tr("🔴 V živo", "🔴 Live");
+    btnTimeAnim.textContent = state.timeAnimRunning ? tr("⏸️ Pavza", "⏸️ Pause") : tr("🕒 Animacija", "🕒 Animate");
+    btnTimeLive.classList.toggle("active", !state.timeAnimRunning && state.timeOffsetMin === 0);
+    btnTimeAnim.classList.toggle("active", state.timeAnimRunning || state.timeOffsetMin !== 0);
+    btnGps.textContent = tr("📍 Moja GPS lokacija", "📍 My GPS location");
     if (!state.mediaRecorder) {
-      btnRecord.textContent = tr("🎥 Snemaj AR video (v telefon)", "🎥 Record AR video (to phone)");
+      btnRecord.textContent = tr("🎥 Snemaj AR video", "🎥 Record AR video");
     }
-    updateSensorBadge();
+    btnCapture.title = tr("📸 Zajemi in shrani v projekt", "📸 Capture & save to project");
   }
 
   function showToast(msg, isWarn) {
@@ -446,7 +694,7 @@
   function resizeCanvas() {
     const rect = rootEl.getBoundingClientRect();
     const dpr = Math.min(2, window.devicePixelRatio || 1);
-    const w = Math.max(320, Math.round(rect.width));
+    const w = Math.max(300, Math.round(rect.width));
     const h = Math.max(320, Math.round(rect.height));
     if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
       canvas.width = Math.round(w * dpr);
@@ -455,35 +703,38 @@
     }
   }
 
-  function normAz(deg) {
-    let v = deg % 360;
-    if (v < 0) v += 360;
-    return v;
-  }
-
-  function deltaAz(az, center) {
-    return ((az - center + 540) % 360) - 180;
-  }
-
-  function getScreenOrientationAngle() {
-    if (window.screen && window.screen.orientation && typeof window.screen.orientation.angle === "number") {
-      return window.screen.orientation.angle;
+  // ---------------------------------------------------------------------------
+  // Gimbal-Lock-Free 3D ENU Camera-Plane Dot-Product Projection
+  // Automatically supports full camera roll (sideways tilt) and zenith (+90°)!
+  // ---------------------------------------------------------------------------
+  function getActiveCameraBasis() {
+    if (state.sensorModeEnabled && state.sensorReceiving && state.basisInitialized) {
+      const totalOff = state.manualAzOffset;
+      if (Math.abs(totalOff) < 0.01) {
+        return { f: state.camF, r: state.camR, u: state.camU };
+      }
+      return {
+        f: rotateClockwiseZ(state.camF, totalOff),
+        r: rotateClockwiseZ(state.camR, totalOff),
+        u: rotateClockwiseZ(state.camU, totalOff),
+      };
     }
-    if (typeof window.orientation === "number") {
-      return window.orientation;
-    }
-    return 0;
+    return buildManualBasis(normAz(state.azimuth_deg + state.manualAzOffset), state.pitch_deg);
   }
 
-  function projectToScreen(azDeg, elDeg, viewW, viewH) {
+  function projectToScreen(azDeg, elDeg, viewW, viewH, basisOpt) {
+    const basis = basisOpt || getActiveCameraBasis();
+    const s_world = azElToENU(azDeg, elDeg);
+    const cz = vecDot(s_world, basis.f);
+    if (cz <= 0.05) return null;
+    const cx = vecDot(s_world, basis.r) / cz;
+    const cy = vecDot(s_world, basis.u) / cz;
+
     const hfov = Math.max(35, Math.min(125, Number(state.hfov_deg) || 68));
-    const vfov = hfov * (viewH / Math.max(1, viewW));
-    const effAz = normAz(state.azimuth_deg + state.manualAzOffset);
-    const dAz = deltaAz(azDeg, effAz);
-    const dEl = elDeg - state.pitch_deg;
-    if (Math.abs(dAz) > hfov * 0.72 || Math.abs(dEl) > vfov * 0.75) return null;
-    const x = viewW * 0.5 + (dAz / hfov) * viewW;
-    const y = viewH * 0.5 - (dEl / vfov) * viewH;
+    const fPx = (viewW * 0.5) / Math.tan((hfov * 0.5) * D2R);
+    const x = viewW * 0.5 + cx * fPx;
+    const y = viewH * 0.5 - cy * fPx;
+    if (x < -viewW * 0.6 || x > viewW * 1.6 || y < -viewH * 0.6 || y > viewH * 1.6) return null;
     return { x, y };
   }
 
@@ -494,7 +745,27 @@
     return Number(arr[idx]) || 0;
   }
 
-  function drawBackgroundOnly(targetCtx, viewW, viewH, includeCamera) {
+  // Interpolate satellite position along its +-60 min arc when time scrubber is active
+  function getSatAzElAtOffset(sat, offsetMin) {
+    if (!offsetMin || !Array.isArray(sat.arc) || sat.arc.length < 2) {
+      return { az: Number(sat.az_deg), el: Number(sat.el_deg) };
+    }
+    const n = sat.arc.length;
+    const tNorm = Math.max(0, Math.min(1, (offsetMin + 60) / 120));
+    const pos = tNorm * (n - 1);
+    const i0 = Math.floor(pos);
+    const i1 = Math.min(n - 1, i0 + 1);
+    const frac = pos - i0;
+    const az0 = Number(sat.arc[i0][0]);
+    const el0 = Number(sat.arc[i0][1]);
+    const az1 = Number(sat.arc[i1][0]);
+    const el1 = Number(sat.arc[i1][1]);
+    const az = normAz(az0 + deltaAz(az1, az0) * frac);
+    const el = el0 + (el1 - el0) * frac;
+    return { az, el };
+  }
+
+  function drawBackgroundOnly(targetCtx, viewW, viewH, includeCamera, basisOpt) {
     if (includeCamera && state.cameraActive && videoEl.readyState >= 2) {
       const vw = videoEl.videoWidth || viewW;
       const vh = videoEl.videoHeight || viewH;
@@ -510,11 +781,11 @@
       }
       targetCtx.drawImage(videoEl, sx, sy, sw, sh, 0, 0, viewW, viewH);
     } else {
-      const effAz = normAz(state.azimuth_deg + state.manualAzOffset);
-      const horizY = (() => {
-        const p = projectToScreen(effAz, 0, viewW, viewH);
-        return p ? Math.max(0, Math.min(viewH, p.y)) : viewH * 0.85;
-      })();
+      const basis = basisOpt || getActiveCameraBasis();
+      const centerAz = normAz(Math.atan2(basis.f[0], basis.f[1]) * R2D);
+      const pH = projectToScreen(centerAz, 0, viewW, viewH, basis);
+      const horizY = pH ? Math.max(0, Math.min(viewH, pH.y)) : viewH * 0.86;
+
       const skyGrad = targetCtx.createLinearGradient(0, 0, 0, Math.max(40, horizY));
       skyGrad.addColorStop(0, "#1d4ed8");
       skyGrad.addColorStop(0.55, "#60a5fa");
@@ -535,9 +806,9 @@
         let started = false;
         const hfov = Math.max(35, Math.min(125, Number(state.hfov_deg) || 68));
         for (let i = 0; i <= 60; i++) {
-          const az = effAz - hfov * 0.55 + (hfov * 1.1 * i) / 60;
+          const az = centerAz - hfov * 0.65 + (hfov * 1.3 * i) / 60;
           const elH = getHorizonAtAz(az);
-          const pt = projectToScreen(az, elH, viewW, viewH);
+          const pt = projectToScreen(az, elH, viewW, viewH, basis);
           if (!pt) continue;
           if (!started) {
             targetCtx.moveTo(pt.x, viewH);
@@ -557,7 +828,7 @@
     }
   }
 
-  // Real-time sky-vs-obstacle segmentation on 160x120 offscreen canvas (runs every 120 ms)
+  // Real-time sky-vs-obstacle segmentation on 160x120 offscreen canvas (every 120 ms)
   function computeLiveObstacleMask() {
     drawBackgroundOnly(sampleCtx, MASK_W, MASK_H, true);
     const img = sampleCtx.getImageData(0, 0, MASK_W, MASK_H).data;
@@ -578,7 +849,6 @@
       }
     }
 
-    // 1. Estimate sky color/luminance from brightest smooth low-gradient pixels in upper 35%
     const topLimitY = Math.floor(MASK_H * 0.35);
     const topCandidates = [];
     for (let y = 0; y < topLimitY; y++) {
@@ -601,7 +871,6 @@
     const rawSky = new Uint8Array(nPx);
 
     if (topCandidates.length < minTopSky) {
-      // Upper 35% has no bright smooth sky (e.g. pointing at wall/roof/floor) -> 100% obstacle, SVF = 0%
       obstacleMask.fill(1);
       horizonRow.fill(0);
       state.live_ar_svf_pct = 0.0;
@@ -627,20 +896,18 @@
       const gradThresh = Math.max(16, 44 - sens * 14);
       const chromaTol = Math.max(55, 138 - sens * 34);
 
-      // 2. Per-pixel sky classification (bright + smooth + cool/neutral sky chroma)
       for (let i = 0, p = 0; i < nPx; i++, p += 4) {
         const r = img[p], g = img[p + 1], b = img[p + 2];
         if (lum[i] < skyLThresh) continue;
         if (grad[i] > gradThresh) continue;
-        if (r > b + 18 && r > g + 6) continue; // reject warm terracotta roofs/brick
-        if (g > r + 8 && g > b + 8) continue;  // reject green foliage/trees
+        if (r > b + 18 && r > g + 6) continue;
+        if (g > r + 8 && g > b + 8) continue;
         const dCol = Math.abs(r - skyR) + Math.abs(g - skyG) + Math.abs(b - skyB);
         if (dCol <= chromaTol) {
           rawSky[i] = 1;
         }
       }
 
-      // 3. Top-down BFS connected sky region from top edge (rejects bright walls/windows below roof!)
       const connectedSky = new Uint8Array(nPx);
       const queue = new Int32Array(nPx);
       let qHead = 0, qTail = 0;
@@ -676,7 +943,6 @@
         }
       }
 
-      // Column-horizon extraction (top-down, stop at solid obstacle band >= 3 px)
       let openSkyCount = 0;
       for (let x = 0; x < MASK_W; x++) {
         let hitY = MASK_H;
@@ -702,14 +968,13 @@
       state.live_ar_svf_pct = Math.round((1000 * openSkyCount) / nPx) / 10;
     }
 
-    // Build translucent red RGBA overlay (rgba(220, 38, 38, 0.34))
     const out = maskImgData.data;
     for (let i = 0, p = 0; i < nPx; i++, p += 4) {
       if (obstacleMask[i]) {
         out[p] = 220;
         out[p + 1] = 38;
         out[p + 2] = 38;
-        out[p + 3] = 87; // ~0.34 alpha
+        out[p + 3] = 87; // rgba(220, 38, 38, 0.34)
       } else {
         out[p + 3] = 0;
       }
@@ -725,11 +990,15 @@
   }
 
   function renderFrameToContext(targetCtx, viewW, viewH, includeCamera, includeAR) {
+    const basis = getActiveCameraBasis();
+    const dispAz = normAz(Math.atan2(basis.f[0], basis.f[1]) * R2D);
+    const dispEl = Math.asin(Math.max(-1, Math.min(1, basis.f[2]))) * R2D;
+
     targetCtx.save();
     targetCtx.clearRect(0, 0, viewW, viewH);
 
     // 1. Background
-    drawBackgroundOnly(targetCtx, viewW, viewH, includeCamera);
+    drawBackgroundOnly(targetCtx, viewW, viewH, includeCamera, basis);
 
     if (!includeAR) {
       targetCtx.restore();
@@ -761,47 +1030,69 @@
       targetCtx.stroke();
     }
 
-    const effAz = normAz(state.azimuth_deg + state.manualAzOffset);
-
-    // 3. Elevation grid lines (0°, 15°, 30°, 45°, 60°, 75°)
+    // 3. True 3D Projected Elevation Circles (0°, 15°, 30°, 45°, 60°, 75°) — tilt/roll accurate!
     targetCtx.lineWidth = 1;
     targetCtx.font = "11px sans-serif";
     targetCtx.textAlign = "left";
     targetCtx.textBaseline = "middle";
     for (const el of [0, 15, 30, 45, 60, 75]) {
-      const pL = projectToScreen(effAz - 45, el, viewW, viewH);
-      const pR = projectToScreen(effAz + 45, el, viewW, viewH);
-      if (!pL || !pR) continue;
       targetCtx.strokeStyle = el === 0 ? "rgba(250, 204, 21, 0.72)" : "rgba(226, 232, 240, 0.24)";
       targetCtx.setLineDash(el === 0 ? [] : [5, 5]);
       targetCtx.beginPath();
-      targetCtx.moveTo(0, pL.y);
-      targetCtx.lineTo(viewW, pR.y);
+      let started = false;
+      let labelPt = null;
+      for (let a = 0; a <= 360; a += 6) {
+        const p = projectToScreen(a, el, viewW, viewH, basis);
+        if (!p) { started = false; continue; }
+        if (!started) { targetCtx.moveTo(p.x, p.y); started = true; }
+        else { targetCtx.lineTo(p.x, p.y); }
+        if (!labelPt && p.x >= 8 && p.x <= 70 && p.y >= 46 && p.y <= viewH - 66) {
+          labelPt = p;
+        }
+      }
       targetCtx.stroke();
       targetCtx.setLineDash([]);
-      targetCtx.fillStyle = el === 0 ? "#fde047" : "rgba(241, 245, 249, 0.85)";
-      targetCtx.fillText(el + "°", 8, pL.y - 8);
+      if (labelPt) {
+        targetCtx.fillStyle = el === 0 ? "#fde047" : "rgba(241, 245, 249, 0.85)";
+        targetCtx.fillText(el + "°", Math.max(8, labelPt.x), labelPt.y - 8);
+      }
     }
 
-    // 4. Cardinal azimuth markers
+    // 4. Cardinal Azimuth Meridians & Horizon Labels (3D projected)
     const cList = state.lang === "en"
-      ? [[0, "N (0°)"], [45, "NE"], [90, "E (90°)"], [135, "SE"], [180, "S (180°)"], [225, "SW"], [270, "W (270°)"], [315, "NW"]]
-      : [[0, "S (0°)"], [45, "SV"], [90, "V (90°)"], [135, "JV"], [180, "J (180°)"], [225, "JZ"], [270, "Z (270°)"], [315, "SZ"]];
+      ? [[0, "N"], [45, "NE"], [90, "E"], [135, "SE"], [180, "S"], [225, "SW"], [270, "W"], [315, "NW"]]
+      : [[0, "S (0°)"], [45, "SV"], [90, "V"], [135, "JV"], [180, "J"], [225, "JZ"], [270, "Z"], [315, "SZ"]];
     targetCtx.textAlign = "center";
     for (const [az, lbl] of cList) {
-      const p = projectToScreen(az, Math.max(0, state.pitch_deg), viewW, viewH);
-      const p0 = projectToScreen(az, 0, viewW, viewH);
-      if (!p) continue;
-      targetCtx.strokeStyle = "rgba(148, 163, 184, 0.20)";
+      targetCtx.strokeStyle = "rgba(148, 163, 184, 0.18)";
       targetCtx.beginPath();
-      targetCtx.moveTo(p.x, 0);
-      targetCtx.lineTo(p.x, viewH);
+      let started = false;
+      for (let el = 0; el <= 90; el += 10) {
+        const p = projectToScreen(az, el, viewW, viewH, basis);
+        if (!p) { started = false; continue; }
+        if (!started) { targetCtx.moveTo(p.x, p.y); started = true; }
+        else { targetCtx.lineTo(p.x, p.y); }
+      }
       targetCtx.stroke();
-      if (p0) {
+      const p0 = projectToScreen(az, 0, viewW, viewH, basis);
+      if (p0 && p0.x >= 16 && p0.x <= viewW - 16 && p0.y >= 42 && p0.y <= viewH - 64) {
         targetCtx.fillStyle = az === 0 ? "#f87171" : "#e2e8f0";
         targetCtx.font = "bold 11px sans-serif";
-        targetCtx.fillText(lbl, p0.x, Math.max(24, Math.min(viewH - 76, p0.y + 14)));
+        targetCtx.fillText(lbl, p0.x, p0.y + 13);
       }
+    }
+
+    // Zenith marker (+90°)
+    const pZen = projectToScreen(0, 90, viewW, viewH, basis);
+    if (pZen && pZen.x >= 12 && pZen.x <= viewW - 12 && pZen.y >= 42 && pZen.y <= viewH - 64) {
+      targetCtx.strokeStyle = "rgba(56, 189, 248, 0.7)";
+      targetCtx.lineWidth = 1.4;
+      targetCtx.beginPath();
+      targetCtx.arc(pZen.x, pZen.y, 6, 0, Math.PI * 2);
+      targetCtx.stroke();
+      targetCtx.fillStyle = "#bae6fd";
+      targetCtx.font = "bold 10px sans-serif";
+      targetCtx.fillText("Z 90°", pZen.x, pZen.y - 11);
     }
 
     // 5. GNSS Satellites + Orbit Arcs with live per-satellite obstacle-mask visibility!
@@ -809,13 +1100,14 @@
     let inFrameTotal = 0;
     for (const sat of state.satellites) {
       const col = CONST_COLORS[sat.constellation] || "#38bdf8";
-      const pt = projectToScreen(sat.az_deg, sat.el_deg, viewW, viewH);
+      const pos = getSatAzElAtOffset(sat, state.timeOffsetMin);
+      const pt = projectToScreen(pos.az, pos.el, viewW, viewH, basis);
       const inBounds = !!(pt && pt.x >= 0 && pt.x <= viewW && pt.y >= 0 && pt.y <= viewH);
 
       let blocked = false;
       if (inBounds) {
         inFrameTotal++;
-        blocked = isScreenPointBlocked(pt.x, pt.y, viewW, viewH) || Number(sat.el_deg) < Number(state.elev_mask_deg || 0);
+        blocked = isScreenPointBlocked(pt.x, pt.y, viewW, viewH) || pos.el < Number(state.elev_mask_deg || 0);
         if (!blocked) inFrameVisible++;
       } else {
         blocked = !sat.visible;
@@ -827,7 +1119,7 @@
         targetCtx.beginPath();
         let inArc = false;
         for (const [aAz, aEl] of sat.arc) {
-          const ap = projectToScreen(aAz, aEl, viewW, viewH);
+          const ap = projectToScreen(aAz, aEl, viewW, viewH, basis);
           if (!ap) { inArc = false; continue; }
           if (!inArc) { targetCtx.moveTo(ap.x, ap.y); inArc = true; }
           else { targetCtx.lineTo(ap.x, ap.y); }
@@ -838,7 +1130,6 @@
       if (!pt) continue;
 
       if (!blocked) {
-        // Open sky: glowing solid constellation dot + crisp PRN label
         targetCtx.save();
         targetCtx.shadowColor = col;
         targetCtx.shadowBlur = 10;
@@ -860,7 +1151,6 @@
         targetCtx.textBaseline = "middle";
         targetCtx.fillText(String(sat.prn || ""), pt.x, pt.y);
       } else {
-        // Behind obstacle: dimmed red with crisp X cross + PRN label below
         targetCtx.beginPath();
         targetCtx.arc(pt.x, pt.y, 9.5, 0, Math.PI * 2);
         targetCtx.fillStyle = "rgba(185, 28, 28, 0.72)";
@@ -889,31 +1179,31 @@
     state.in_frame_visible = inFrameVisible;
     state.in_frame_total = inFrameTotal;
 
-    // Center reticle
+    // Subtle Center Reticle
     const cx = viewW * 0.5;
     const cy = viewH * 0.5;
-    targetCtx.strokeStyle = "rgba(56, 189, 248, 0.78)";
-    targetCtx.lineWidth = 1.5;
+    targetCtx.strokeStyle = "rgba(56, 189, 248, 0.72)";
+    targetCtx.lineWidth = 1.4;
     targetCtx.beginPath();
-    targetCtx.arc(cx, cy, 14, 0, Math.PI * 2);
-    targetCtx.moveTo(cx - 22, cy); targetCtx.lineTo(cx - 8, cy);
-    targetCtx.moveTo(cx + 8, cy); targetCtx.lineTo(cx + 22, cy);
-    targetCtx.moveTo(cx, cy - 22); targetCtx.lineTo(cx, cy - 8);
-    targetCtx.moveTo(cx, cy + 8); targetCtx.lineTo(cx, cy + 22);
+    targetCtx.arc(cx, cy, 13, 0, Math.PI * 2);
+    targetCtx.moveTo(cx - 20, cy); targetCtx.lineTo(cx - 7, cy);
+    targetCtx.moveTo(cx + 7, cy); targetCtx.lineTo(cx + 20, cy);
+    targetCtx.moveTo(cx, cy - 20); targetCtx.lineTo(cx, cy - 7);
+    targetCtx.moveTo(cx, cy + 7); targetCtx.lineTo(cx, cy + 20);
     targetCtx.stroke();
 
-    // Truthful live top HUD update
+    // Update 1-line Slim Top HUD Pill
     const svfDisp = state.maskEnabled ? state.live_ar_svf_pct : state.ar_svf_pct;
-    hudCompass.textContent = `AZ ${Math.round(effAz)}° · EL +${Math.round(state.pitch_deg)}°`;
-    hudSats.textContent = state.lang === "en"
-      ? `Visible in view: ${inFrameVisible} / ${inFrameTotal} · AR SVF: ${Number(svfDisp).toFixed(1)}%`
-      : `Vidni v kadru: ${inFrameVisible} / ${inFrameTotal} · AR SVF: ${Number(svfDisp).toFixed(1)} %`;
+    const elSign = dispEl >= 0 ? "+" : "";
+    hudMain.textContent = `AZ ${Math.round(dispAz)}° · EL ${elSign}${Math.round(dispEl)}° · 🛰️ ${inFrameVisible}/${inFrameTotal} · SVF ${Math.round(Number(svfDisp))}%`;
 
     targetCtx.restore();
   }
 
   function burnTelemetryWatermark(targetCtx, w, h, tsIso) {
-    const effAz = normAz(state.azimuth_deg + state.manualAzOffset);
+    const basis = getActiveCameraBasis();
+    const effAz = normAz(Math.atan2(basis.f[0], basis.f[1]) * R2D);
+    const effEl = Math.asin(Math.max(-1, Math.min(1, basis.f[2]))) * R2D;
     const svfVal = state.maskEnabled ? state.live_ar_svf_pct : state.ar_svf_pct;
     targetCtx.save();
     targetCtx.fillStyle = "rgba(15, 23, 42, 0.74)";
@@ -922,13 +1212,23 @@
     targetCtx.font = "600 12px sans-serif";
     targetCtx.textAlign = "left";
     targetCtx.textBaseline = "middle";
-    const info = `GeoSat Plan AR · ${tsIso} · ${state.lat.toFixed(5)}°, ${state.lon.toFixed(5)}° · AZ ${effAz.toFixed(1)}° · EL ${state.pitch_deg.toFixed(1)}° · AR SVF ${Number(svfVal).toFixed(1)}% · SAT ${state.in_frame_visible}/${state.in_frame_total}`;
+    const info = `GeoSat Plan AR · ${tsIso} · ${state.lat.toFixed(5)}°, ${state.lon.toFixed(5)}° · AZ ${effAz.toFixed(1)}° · EL ${effEl.toFixed(1)}° · SVF ${Number(svfVal).toFixed(1)}% · SAT ${state.in_frame_visible}/${state.in_frame_total}`;
     targetCtx.fillText(info, 10, h - 15);
     targetCtx.restore();
   }
 
   function loop(nowMs) {
     resizeCanvas();
+    if (state.timeAnimRunning) {
+      if (!state.lastAnimMs) state.lastAnimMs = nowMs;
+      const dtSec = (nowMs - state.lastAnimMs) / 1000;
+      state.lastAnimMs = nowMs;
+      state.timeOffsetMin += dtSec * 8.0; // smooth 8 min/sec playback
+      if (state.timeOffsetMin > 60) state.timeOffsetMin = -60;
+      sliderTimeScrub.value = String(Math.round(state.timeOffsetMin));
+      const m = Math.round(state.timeOffsetMin);
+      valTimeScrub.textContent = (m >= 0 ? "+" : "") + m + " min";
+    }
     if (state.maskEnabled && nowMs - lastMaskRunMs >= 120) {
       lastMaskRunMs = nowMs;
       computeLiveObstacleMask();
@@ -939,65 +1239,134 @@
   }
 
   // ---------------------------------------------------------------------------
-  // 3D Portrait & Landscape Compass + Gyroscope Orientation Tracking
+  // Stargazing-App-Grade W3C Z-X'-Y'' 3D Rotation Matrix + iOS Gyro-North Fusion
   // ---------------------------------------------------------------------------
-  function computeCameraYawPitchFromEuler(alphaDeg, betaDeg, gammaDeg, webkitHeading) {
-    const d2r = Math.PI / 180;
-    const a = alphaDeg * d2r;
-    const b = betaDeg * d2r;
-    const g = gammaDeg * d2r;
-
+  function computeCameraBasisFromDeviceOrientation(alphaDeg, betaDeg, gammaDeg, webkitHeading, webkitAccuracy) {
+    const a = alphaDeg * D2R;
+    const b = betaDeg * D2R;
+    const g = gammaDeg * D2R;
     const cA = Math.cos(a), sA = Math.sin(a);
     const cB = Math.cos(b), sB = Math.sin(b);
     const cG = Math.cos(g), sG = Math.sin(g);
 
-    // Back camera optical axis (-Z_device) transformed into Earth ENU (East, North, Up)
-    // Valid for BOTH Portrait (0°) AND Landscape (90° / -90° / 270°) tablet/phone orientations!
-    const camE = -(cA * sG + sA * sB * cG);
-    const camN = -(sA * sG - cA * sB * cG);
-    const camU = -(cB * cG);
+    // W3C Z-X'-Y'' Rotation Matrix M = Rz(alpha) * Rx(beta) * Ry(gamma)
+    // Columns map device (x_dev, y_dev, z_dev) -> World ENU (East, North, Up)
+    const m00 = cA * cG - sA * sB * sG;
+    const m10 = sA * cG + cA * sB * sG;
+    const m20 = -cB * sG;
 
-    const pitch = Math.max(0, Math.min(89, Math.asin(Math.max(-1, Math.min(1, camU))) / d2r));
+    const m01 = -sA * cB;
+    const m11 = cA * cB;
+    const m21 = sB;
 
-    let heading;
+    const m02 = cA * sG + sA * sB * cG;
+    const m12 = sA * sG - cA * sB * cG;
+    const m22 = cB * cG;
+
+    // Compensate for screen.orientation.angle (Portrait 0°, Landscape 90° / -90° / 270°)
+    const scrDeg = getScreenOrientationAngle();
+    const sr = scrDeg * D2R;
+    const cS = Math.cos(sr);
+    const sS = Math.sin(sr);
+
+    // Rear camera basis in device frame:
+    // f_dev = (0, 0, -1), r_dev = (cos(sr), -sin(sr), 0), u_dev = (sin(sr), cos(sr), 0)
+    let f_world = [-m02, -m12, -m22];
+    let r_world = [
+      m00 * cS - m01 * sS,
+      m10 * cS - m11 * sS,
+      m20 * cS - m21 * sS,
+    ];
+    let u_world = [
+      m00 * sS + m01 * cS,
+      m10 * sS + m11 * cS,
+      m20 * sS + m21 * cS,
+    ];
+
+    // iOS Safari gyro-stabilized magnetic North fusion (iosNorthOffset):
+    // Only update magnetic offset when phone is NOT near zenith gimbal lock (pitch < 65°)
     if (typeof webkitHeading === "number" && !isNaN(webkitHeading)) {
-      const scrAngle = getScreenOrientationAngle();
-      heading = normAz(webkitHeading + scrAngle);
-    } else {
-      heading = normAz(Math.atan2(camE, camN) / d2r);
+      const pitchDeg = Math.asin(Math.max(-1, Math.min(1, f_world[2]))) * R2D;
+      const accOk = typeof webkitAccuracy !== "number" || isNaN(webkitAccuracy) || webkitAccuracy < 50;
+      if (pitchDeg < 65.0 && accOk) {
+        const gyroAz = normAz(Math.atan2(f_world[0], f_world[1]) * R2D);
+        const magHeading = normAz(webkitHeading + scrDeg);
+        const targetOffset = deltaAz(magHeading, gyroAz);
+        if (!state.iosNorthOffsetInit) {
+          state.iosNorthOffset = targetOffset;
+          state.iosNorthOffsetInit = true;
+        } else {
+          // Very gentle circular low-pass filter (0.04) -> butter-smooth gyro + true magnetic North
+          state.iosNorthOffset = deltaAz(
+            state.iosNorthOffset + deltaAz(targetOffset, state.iosNorthOffset) * 0.04,
+            0
+          );
+        }
+      }
+      f_world = rotateClockwiseZ(f_world, state.iosNorthOffset);
+      r_world = rotateClockwiseZ(r_world, state.iosNorthOffset);
+      u_world = rotateClockwiseZ(u_world, state.iosNorthOffset);
     }
-    return { heading, pitch };
+
+    return {
+      f: vecNorm(f_world),
+      r: vecNorm(r_world),
+      u: vecNorm(u_world),
+    };
   }
 
   function handleOrientation(ev) {
+    if (!state.sensorModeEnabled) return;
     if (ev.alpha === null || ev.beta === null || typeof ev.alpha !== "number" || typeof ev.beta !== "number") {
       return;
     }
     const gamma = typeof ev.gamma === "number" && !isNaN(ev.gamma) ? ev.gamma : 0;
-    const { heading, pitch } = computeCameraYawPitchFromEuler(ev.alpha, ev.beta, gamma, ev.webkitCompassHeading);
+    const next = computeCameraBasisFromDeviceOrientation(
+      ev.alpha,
+      ev.beta,
+      gamma,
+      ev.webkitCompassHeading,
+      ev.webkitCompassAccuracy
+    );
 
-    if (!state.sensorActive) {
-      state.sensorActive = true;
-      state.azimuth_deg = heading;
-      state.pitch_deg = pitch;
+    if (!state.sensorReceiving || !state.basisInitialized) {
+      state.sensorReceiving = true;
+      state.basisInitialized = true;
+      state.camF = next.f;
+      state.camR = next.r;
+      state.camU = next.u;
       if (state.sensorFallbackTimer) {
         clearTimeout(state.sensorFallbackTimer);
         state.sensorFallbackTimer = null;
       }
       updateLabels();
-      return;
+    } else {
+      // Smooth 3D unit vectors directly in Cartesian ENU space -> ZERO 0°/360° wraparound jumps!
+      const fBlend = vecNorm([
+        0.75 * state.camF[0] + 0.25 * next.f[0],
+        0.75 * state.camF[1] + 0.25 * next.f[1],
+        0.75 * state.camF[2] + 0.25 * next.f[2],
+      ]);
+      const uBlend = vecNorm([
+        0.75 * state.camU[0] + 0.25 * next.u[0],
+        0.75 * state.camU[1] + 0.25 * next.u[1],
+        0.75 * state.camU[2] + 0.25 * next.u[2],
+      ]);
+      const rOrtho = vecNorm(vecCross(fBlend, uBlend));
+      const uOrtho = vecNorm(vecCross(rOrtho, fBlend));
+      state.camF = fBlend;
+      state.camR = rOrtho;
+      state.camU = uOrtho;
     }
 
-    // Smooth circular EMA to eliminate compass jitter without lag
-    const smooth = 0.28;
-    const dH = deltaAz(heading, state.azimuth_deg);
-    state.azimuth_deg = normAz(state.azimuth_deg + dH * smooth);
-    state.pitch_deg = Math.max(0, Math.min(89, state.pitch_deg + (pitch - state.pitch_deg) * smooth));
+    // Keep scalar azimuth/pitch synced for telemetry & seamless switch to manual mode
+    state.azimuth_deg = normAz(Math.atan2(state.camF[0], state.camF[1]) * R2D);
+    state.pitch_deg = Math.max(-20, Math.min(90, Math.asin(Math.max(-1, Math.min(1, state.camF[2]))) * R2D));
   }
 
   async function enableOrientationSensors(userInitiated) {
     if (typeof DeviceOrientationEvent === "undefined") {
-      state.sensorActive = false;
+      state.sensorReceiving = false;
       updateLabels();
       if (userInitiated) {
         showToast(tr("Senzorji orientacije niso na voljo.", "Orientation sensors unavailable."), true);
@@ -1008,22 +1377,26 @@
       if (userInitiated && typeof DeviceOrientationEvent.requestPermission === "function") {
         const perm = await DeviceOrientationEvent.requestPermission();
         if (perm !== "granted") {
+          state.sensorModeEnabled = false;
+          state.sensorReceiving = false;
+          updateLabels();
           showToast(tr("Dostop do kompasa zavrnjen.", "Compass permission denied."), true);
           return;
         }
       }
+      state.sensorModeEnabled = true;
       if (!state.sensorListenersBound) {
-        // Prefer deviceorientationabsolute on Android Chrome for true magnetic North
         window.addEventListener("deviceorientationabsolute", handleOrientation, true);
         window.addEventListener("deviceorientation", handleOrientation, true);
         state.sensorListenersBound = true;
       }
       if (state.sensorFallbackTimer) clearTimeout(state.sensorFallbackTimer);
       state.sensorFallbackTimer = setTimeout(() => {
-        if (!state.sensorActive) {
-          updateSensorBadge();
+        if (!state.sensorReceiving) {
+          updateLabels();
         }
       }, 1500);
+      updateLabels();
     } catch (err) {
       if (userInitiated) {
         showToast(tr("Kompasa ni bilo mogoče zagnati.", "Could not start compass."), true);
@@ -1031,7 +1404,7 @@
     }
   }
 
-  // Drag-to-look: full pan/tilt in manual mode, or fine azimuth offset when sensors are active
+  // Touch-drag: full pan/tilt in Manual mode, or gentle azimuth fine-tuning when Sensors are ON
   canvas.addEventListener("pointerdown", (e) => {
     state.dragging = true;
     state.lastX = e.clientX;
@@ -1044,17 +1417,19 @@
     const dy = e.clientY - state.lastY;
     state.lastX = e.clientX;
     state.lastY = e.clientY;
-    if (state.sensorActive) {
-      state.manualAzOffset = deltaAz(state.manualAzOffset - dx * 0.2, 0);
+    if (state.sensorModeEnabled && state.sensorReceiving) {
+      state.manualAzOffset = deltaAz(state.manualAzOffset - dx * 0.18, 0);
+      sliderNorthOffset.value = String(Math.round(state.manualAzOffset));
+      valNorthOffset.textContent = `${Math.round(state.manualAzOffset)}°`;
     } else {
       state.azimuth_deg = normAz(state.azimuth_deg - dx * 0.25);
-      state.pitch_deg = Math.max(0, Math.min(85, state.pitch_deg + dy * 0.22));
+      state.pitch_deg = Math.max(-10, Math.min(89, state.pitch_deg + dy * 0.22));
     }
   });
   canvas.addEventListener("pointerup", () => { state.dragging = false; });
   canvas.addEventListener("pointercancel", () => { state.dragging = false; });
 
-  // Live Camera toggle (automatically enables compass + gyroscope tracking!)
+  // 1. Camera Button
   btnCamera.addEventListener("click", async () => {
     if (state.cameraActive) {
       if (videoEl.srcObject) {
@@ -1066,7 +1441,9 @@
       updateLabels();
       return;
     }
-    enableOrientationSensors(true);
+    if (state.sensorModeEnabled) {
+      enableOrientationSensors(true);
+    }
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       showToast(tr("Kamera ni podprta v tem brskalniku.", "Camera is not supported in this browser."), true);
       return;
@@ -1080,24 +1457,32 @@
       await videoEl.play();
       videoEl.style.display = "none";
       state.cameraActive = true;
-      lastMaskRunMs = 0; // immediate fresh mask pass on camera start
+      lastMaskRunMs = 0;
       updateLabels();
     } catch (err) {
       showToast(tr("Dostop do kamere zavrnjen.", "Camera permission denied."), true);
     }
   });
 
-  // Compass / Gyroscope button
+  // 2. Real Sensors Toggle Button (Senzorji: VKLOP <-> Ročno)
   btnSensors.addEventListener("click", async () => {
-    if (state.sensorActive) {
-      state.manualAzOffset = 0.0;
-      showToast(tr("🧭 Kompas centriran (odmik 0°).", "🧭 Compass recentered (offset 0°)."), false);
+    if (state.sensorModeEnabled && state.sensorReceiving) {
+      state.sensorModeEnabled = false;
+      updateLabels();
+      showToast(tr("✋ Preklopljeno na ročno vlečenje.", "✋ Switched to manual drag."), false);
       return;
     }
+    state.sensorModeEnabled = true;
+    state.basisInitialized = false;
     await enableOrientationSensors(true);
+    if (!state.sensorReceiving) {
+      showToast(tr("🧭 Čakam na senzorje (ali uporabite ročno vlečenje).", "🧭 Waiting for sensors (or drag manually)."), false);
+    } else {
+      showToast(tr("🧭 Senzorji VKLOPLJENI.", "🧭 Sensors ON."), false);
+    }
   });
 
-  // Obstacle Mask toggle + sensitivity slider
+  // 3. Obstacle Mask Toggle
   btnMask.addEventListener("click", () => {
     state.maskEnabled = !state.maskEnabled;
     if (state.maskEnabled) {
@@ -1107,14 +1492,94 @@
     updateLabels();
   });
 
+  // 5. Settings Drawer Toggle
+  function setDrawerOpen(open) {
+    state.drawerOpen = !!open;
+    settingsDrawer.classList.toggle("open", state.drawerOpen);
+    updateLabels();
+  }
+  btnSettings.addEventListener("click", () => setDrawerOpen(!state.drawerOpen));
+  btnDrawerClose.addEventListener("click", () => setDrawerOpen(false));
+
+  // Drawer controls
   sliderMaskSens.addEventListener("input", () => {
     state.maskSensitivity = parseFloat(sliderMaskSens.value) || 0.0;
-    if (state.maskEnabled) {
-      computeLiveObstacleMask();
-    }
+    valMaskSens.textContent = state.maskSensitivity.toFixed(1);
+    if (state.maskEnabled) computeLiveObstacleMask();
   });
 
-  // 1. Capture TWO compressed JPEGs (clean + annotated AR, max 1280 px, quality 0.82)
+  sliderNorthOffset.addEventListener("input", () => {
+    state.manualAzOffset = parseFloat(sliderNorthOffset.value) || 0.0;
+    valNorthOffset.textContent = `${Math.round(state.manualAzOffset)}°`;
+  });
+
+  btnCenterNorth.addEventListener("click", () => {
+    state.manualAzOffset = 0.0;
+    state.iosNorthOffsetInit = false;
+    sliderNorthOffset.value = "0";
+    valNorthOffset.textContent = "0°";
+    showToast(tr("🧭 Sever centriran (odmik 0°).", "🧭 North centered (0° offset)."), false);
+  });
+
+  btnLens1x.addEventListener("click", () => {
+    state.hfov_deg = 68.0;
+    state._lensUserChanged = true;
+    updateLabels();
+    showToast(tr("Objektiv: 1× (68° HFOV)", "Lens: 1× (68° HFOV)"), false);
+  });
+  btnLens05x.addEventListener("click", () => {
+    state.hfov_deg = 104.0;
+    state._lensUserChanged = true;
+    updateLabels();
+    showToast(tr("Objektiv: 0.5× ultra-širokokotni (104° HFOV)", "Lens: 0.5× ultra-wide (104° HFOV)"), false);
+  });
+
+  btnTimeLive.addEventListener("click", () => {
+    state.timeAnimRunning = false;
+    state.timeOffsetMin = 0;
+    sliderTimeScrub.value = "0";
+    valTimeScrub.textContent = "+0 min";
+    updateLabels();
+  });
+  btnTimeAnim.addEventListener("click", () => {
+    state.timeAnimRunning = !state.timeAnimRunning;
+    state.lastAnimMs = 0;
+    updateLabels();
+  });
+  sliderTimeScrub.addEventListener("input", () => {
+    state.timeAnimRunning = false;
+    state.timeOffsetMin = parseFloat(sliderTimeScrub.value) || 0;
+    const m = Math.round(state.timeOffsetMin);
+    valTimeScrub.textContent = (m >= 0 ? "+" : "") + m + " min";
+    updateLabels();
+  });
+
+  btnGps.addEventListener("click", () => {
+    if (!navigator.geolocation) {
+      showToast(tr("GPS lokacija ni podprta.", "GPS geolocation unavailable."), true);
+      return;
+    }
+    showToast(tr("📍 Pridobivam GPS lokacijo ...", "📍 Getting GPS location..."), false);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        state.lat = pos.coords.latitude;
+        state.lon = pos.coords.longitude;
+        showToast(`📍 ${state.lat.toFixed(5)}°, ${state.lon.toFixed(5)}°`, false);
+        setComponentValue({
+          event: "gps_update",
+          lat: Math.round(state.lat * 1e6) / 1e6,
+          lon: Math.round(state.lon * 1e6) / 1e6,
+          ts: Date.now(),
+        });
+      },
+      () => {
+        showToast(tr("Dostop do GPS lokacije zavrnjen.", "GPS permission denied."), true);
+      },
+      { enableHighAccuracy: true, timeout: 10000 }
+    );
+  });
+
+  // 4. Shutter Capture (clean + annotated AR, max 1280 px, JPEG q=0.82)
   function captureSnapshots() {
     const rect = rootEl.getBoundingClientRect();
     const srcW = Math.max(320, Math.round(rect.width));
@@ -1140,7 +1605,9 @@
     burnTelemetryWatermark(arCtx, outW, outH, tsIso);
     const arB64 = offAr.toDataURL("image/jpeg", 0.82).split(",")[1];
 
-    const effAz = normAz(state.azimuth_deg + state.manualAzOffset);
+    const basis = getActiveCameraBasis();
+    const effAz = normAz(Math.atan2(basis.f[0], basis.f[1]) * R2D);
+    const effEl = Math.asin(Math.max(-1, Math.min(1, basis.f[2]))) * R2D;
     const svfOut = state.maskEnabled ? state.live_ar_svf_pct : state.ar_svf_pct;
 
     triggerFlash();
@@ -1155,7 +1622,7 @@
       lat: Number(state.lat),
       lon: Number(state.lon),
       azimuth_deg: Math.round(effAz * 10) / 10,
-      pitch_deg: Math.round(state.pitch_deg * 10) / 10,
+      pitch_deg: Math.round(effEl * 10) / 10,
       hfov_deg: Math.round(Number(state.hfov_deg) * 10) / 10,
       ar_svf_pct: Math.round(Number(svfOut) * 10) / 10,
       visible_sat_count: state.in_frame_visible,
@@ -1164,10 +1631,9 @@
       ar_jpg_b64: arB64,
     });
   }
-
   btnCapture.addEventListener("click", captureSnapshots);
 
-  // 2. Client-side AR Video Recording (canvas.captureStream(24) + MediaRecorder)
+  // Client-side AR Video Recording (canvas.captureStream(24) + MediaRecorder)
   function pickRecorderMime() {
     if (typeof MediaRecorder === "undefined" || typeof canvas.captureStream !== "function") {
       return { mime: "", ext: "webm" };
@@ -1178,25 +1644,19 @@
       { mime: "video/webm", ext: "webm" },
     ];
     for (const c of candidates) {
-      if (MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(c.mime)) {
-        return c;
-      }
+      if (MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(c.mime)) return c;
     }
     return { mime: "", ext: "webm" };
   }
-
   const supportedRec = pickRecorderMime();
   if (typeof MediaRecorder === "undefined" || typeof canvas.captureStream !== "function") {
     btnRecord.disabled = true;
-    btnRecord.title = tr("Snemanje videa ni podprto v tem brskalniku.", "Video recording is not supported in this browser.");
   }
-
   function formatTimer(sec) {
     const m = Math.floor(sec / 60);
     const s = sec % 60;
     return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
   }
-
   function stopRecording() {
     if (state.mediaRecorder && state.mediaRecorder.state !== "inactive") {
       state.mediaRecorder.stop();
@@ -1207,9 +1667,8 @@
     }
     hudRec.style.display = "none";
     btnRecord.classList.remove("recording");
-    btnRecord.textContent = tr("🎥 Snemaj AR video (v telefon)", "🎥 Record AR video (to phone)");
+    btnRecord.textContent = tr("🎥 Snemaj AR video", "🎥 Record AR video");
   }
-
   btnRecord.addEventListener("click", () => {
     if (state.mediaRecorder && state.mediaRecorder.state !== "inactive") {
       stopRecording();
@@ -1252,6 +1711,7 @@
       hudRecTime.textContent = "REC 00:00";
       btnRecord.classList.add("recording");
       btnRecord.textContent = tr("⏹️ Ustavi snemanje", "⏹️ Stop recording");
+      setDrawerOpen(false);
       state.recTimer = setInterval(() => {
         const sec = Math.floor((Date.now() - state.recStartMs) / 1000);
         hudRecTime.textContent = "REC " + formatTimer(sec);
@@ -1272,12 +1732,12 @@
     if (typeof args.lon === "number") state.lon = args.lon;
     if (typeof args.planned_date === "string") state.planned_date = args.planned_date;
     if (typeof args.sim_time_min === "number") state.sim_time_min = args.sim_time_min;
-    if (typeof args.hfov_deg === "number") state.hfov_deg = args.hfov_deg;
+    if (typeof args.hfov_deg === "number" && !state._lensUserChanged) state.hfov_deg = args.hfov_deg;
     if (typeof args.elev_mask_deg === "number") state.elev_mask_deg = args.elev_mask_deg;
     if (typeof args.ar_svf_pct === "number") state.ar_svf_pct = args.ar_svf_pct;
     if (Array.isArray(args.satellites)) state.satellites = args.satellites;
     if (Array.isArray(args.horizon_deg)) state.horizon_deg = args.horizon_deg;
-    if (!state.sensorActive && !state.dragging) {
+    if (!state.sensorReceiving && !state.dragging) {
       if (typeof args.init_azimuth_deg === "number" && !state._initAzApplied) {
         state.azimuth_deg = normAz(args.init_azimuth_deg);
         state._initAzApplied = true;
@@ -1288,14 +1748,14 @@
       }
     }
     updateLabels();
-    setFrameHeight(550);
+    setFrameHeight(606);
   });
 
-  // Auto-bind sensors on mount for Android Chrome (zero gesture needed)
+  // Auto-bind sensors on mount for Android Chrome
   enableOrientationSensors(false);
   updateLabels();
   sendMsg("streamlit:componentReady", { apiVersion: 1 });
-  setFrameHeight(550);
+  setFrameHeight(606);
   requestAnimationFrame(loop);
 })();
 </script>

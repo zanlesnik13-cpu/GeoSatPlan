@@ -11838,51 +11838,58 @@ def _render_ws_gnss_ar_skyview_mode(
         if lang == "sl"
         else "#### 📱 Field AR SkyView (live camera)"
     )
-    st.caption(
-        "Usmerite telefon proti nebu za prikaz satelitov GNSS in maske ovir v živo. "
-        "Na namiznem računalniku lahko pogled obračate z vlečenjem miške."
-        if lang == "sl"
-        else "Point your phone toward the sky for live GNSS satellite & horizon overlays. "
-        "On desktop browsers, drag to pan around the sky dome."
-    )
 
-    c_ar1, c_ar2, c_ar3 = st.columns([1.0, 1.0, 1.2], vertical_alignment="center")
-    with c_ar1:
-        ar_hfov = float(
-            st.slider(
-                "Vidni kot kamere (HFOV) [°]" if lang == "sl" else "Camera HFOV [°]",
-                min_value=45,
-                max_value=120,
-                value=68,
-                step=2,
-                key="ws4_ar_hfov_slider",
-            )
+    _now_dt = datetime.now()
+    _default_ar_time_min = int((_now_dt.hour * 60 + _now_dt.minute) // 15 * 15)
+    with st.expander(
+        "⚙️ Nastavitve datuma, kota odseka in lokacije"
+        if lang == "sl"
+        else "⚙️ Date, cutoff angle & location settings",
+        expanded=False,
+    ):
+        st.caption(
+            f"📍 Lokacija: `{float(g_lat_cur):.5f}°, {float(g_lon_cur):.5f}°` · "
+            f"📅 Datum: `{str(st.session_state.get('gnss_obs_date') or date.today().isoformat())}`"
+            if lang == "sl"
+            else f"📍 Location: `{float(g_lat_cur):.5f}°, {float(g_lon_cur):.5f}°` · "
+            f"📅 Date: `{str(st.session_state.get('gnss_obs_date') or date.today().isoformat())}`"
         )
-    with c_ar2:
-        ar_cutoff = float(
-            st.slider(
-                "Kot odseka (Cutoff) [°]" if lang == "sl" else "Elevation cutoff [°]",
-                min_value=0,
-                max_value=40,
-                value=10,
-                step=1,
-                key="ws4_ar_cutoff_slider",
+        c_ar1, c_ar2, c_ar3 = st.columns([1.0, 1.0, 1.2], vertical_alignment="center")
+        with c_ar1:
+            ar_hfov = float(
+                st.slider(
+                    "Vidni kot kamere (HFOV) [°]" if lang == "sl" else "Camera HFOV [°]",
+                    min_value=45,
+                    max_value=120,
+                    value=68,
+                    step=2,
+                    key="ws4_ar_hfov_slider",
+                )
             )
-        )
-    with c_ar3:
-        _now_dt = datetime.now()
-        ar_time_min = int(
-            st.slider(
-                "Simuliran čas [ura]" if lang == "sl" else "Simulated time [hour]",
-                min_value=0,
-                max_value=1425,
-                value=int((_now_dt.hour * 60 + _now_dt.minute) // 15 * 15),
-                step=15,
-                format="%d min",
-                key="ws4_ar_time_min_slider",
+        with c_ar2:
+            ar_cutoff = float(
+                st.slider(
+                    "Kot odseka (Cutoff) [°]" if lang == "sl" else "Elevation cutoff [°]",
+                    min_value=0,
+                    max_value=40,
+                    value=10,
+                    step=1,
+                    key="ws4_ar_cutoff_slider",
+                )
             )
-        )
-        st.caption(f"🕒 {ar_time_min // 60:02d}:{ar_time_min % 60:02d}")
+        with c_ar3:
+            ar_time_min = int(
+                st.slider(
+                    "Simuliran čas [ura]" if lang == "sl" else "Simulated time [hour]",
+                    min_value=0,
+                    max_value=1425,
+                    value=_default_ar_time_min,
+                    step=15,
+                    format="%d min",
+                    key="ws4_ar_time_min_slider",
+                )
+            )
+            st.caption(f"🕒 {ar_time_min // 60:02d}:{ar_time_min % 60:02d}")
 
     # Build live satellite list (reuse computed ws5_gnss_result if available, else fast Walker/TLE propagation)
     gnss_cached = st.session_state.get("ws5_gnss_result")
@@ -11953,6 +11960,23 @@ def _render_ws_gnss_ar_skyview_mode(
     auth_user = st.session_state.get("auth_user")
     logged_username = str(auth_user.get("username") or "").strip() if isinstance(auth_user, dict) else None
     guest_store = st.session_state.setdefault("guest_field_captures", [])
+
+    # Handle GPS location update from AR Settings Drawer
+    if isinstance(ar_event, dict) and ar_event.get("event") == "gps_update":
+        gps_ts = ar_event.get("ts")
+        if gps_ts and st.session_state.get("_ar_last_gps_ts") != gps_ts:
+            st.session_state["_ar_last_gps_ts"] = gps_ts
+            try:
+                st.session_state["gnss_sta_lat"] = round(float(ar_event["lat"]), 6)
+                st.session_state["gnss_sta_lon"] = round(float(ar_event["lon"]), 6)
+                st.session_state["gnss_map_ver"] = int(st.session_state.get("gnss_map_ver", 0)) + 1
+                st.toast(
+                    f"📍 GPS lokacija posodobljena: {float(ar_event['lat']):.5f}°, {float(ar_event['lon']):.5f}°"
+                    if lang == "sl"
+                    else f"📍 GPS location updated: {float(ar_event['lat']):.5f}°, {float(ar_event['lon']):.5f}°"
+                )
+            except Exception:
+                pass
 
     # Handle photo capture event (guarded against duplicate saves on Streamlit reruns)
     if isinstance(ar_event, dict) and ar_event.get("event") == "capture_photo":
