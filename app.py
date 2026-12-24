@@ -19098,7 +19098,7 @@ def _apply_user_profile_prefs_to_session(profile: dict[str, Any]) -> None:
             pass
 
     pref_model = str(profile.get("preferred_gemini_model") or "").strip()
-    if pref_model in ("", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-2.5-flash", "gemini-2.0-flash"):
+    if pref_model in ("", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash"):
         pref_model = DEFAULT_GEMINI_MODEL
     if pref_model:
         st.session_state["gemini_model"] = pref_model
@@ -20321,9 +20321,11 @@ def main() -> None:
         )
         _sb_active_model = str(st.session_state.get("active_gemini_model") or _sb_eff_model).strip() or _sb_eff_model
         _sb_model_names = {
-            "gemini-4-hydrogen": "Gemini 4 Hydrogen",
-            "gemini-3.8-flash": "Gemini 3.8 Flash",
-            "gemini-3.6-flash": "Gemini 3.6 Flash",
+            "gemini-helium": "Gemini Helium",
+            "gemini-2.5-flash": "Gemini 2.5 Flash",
+            "gemini-2.5-flash-lite": "Gemini 2.5 Flash-Lite",
+            "gemini-2.5-pro": "Gemini 2.5 Pro",
+            "gemini-2.0-flash": "Gemini 2.0 Flash",
         }
         _sb_model_lbl = _sb_model_names.get(_sb_active_model, _sb_active_model)
         if lang == "sl":

@@ -140,29 +140,32 @@ from gee_engine import (
 # ---------------------------------------------------------------------------
 # Constants, Schema Allowed Values & Quick Example Prompts
 # ---------------------------------------------------------------------------
-DEFAULT_GEMINI_MODEL: str = "gemini-4-hydrogen"
+DEFAULT_GEMINI_MODEL: str = "gemini-helium"
+FAST_GEMINI_FALLBACK_MODEL: str = "gemini-2.5-flash"
 FALLBACK_GEMINI_MODELS: tuple[str, ...] = (
-    "gemini-4-hydrogen",
-    "gemini-3.8-flash",
-    "gemini-3.6-flash",
+    "gemini-helium",
+    "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
+    "gemini-2.5-pro",
+    "gemini-2.0-flash",
 )
 GEMINI_MODELS_LIST_URL: str = "https://generativelanguage.googleapis.com/v1beta/models"
 
 GEMINI_MODEL_OPTIONS: tuple[dict[str, str], ...] = (
     {
-        "id": "gemini-4-hydrogen",
-        "label_sl": "4 Hydrogen (Privzeto)",
-        "label_en": "4 Hydrogen (Default)",
+        "id": "gemini-helium",
+        "label_sl": "Gemini Helium (Privzeto · najhitrejši)",
+        "label_en": "Gemini Helium (Default · fastest)",
     },
     {
-        "id": "gemini-3.8-flash",
-        "label_sl": "3.8 Flash",
-        "label_en": "3.8 Flash",
+        "id": "gemini-2.5-flash",
+        "label_sl": "2.5 Flash",
+        "label_en": "2.5 Flash",
     },
     {
-        "id": "gemini-3.6-flash",
-        "label_sl": "3.6 Flash",
-        "label_en": "3.6 Flash",
+        "id": "gemini-2.5-pro",
+        "label_sl": "2.5 Pro",
+        "label_en": "2.5 Pro",
     },
     {
         "id": "custom",
@@ -173,17 +176,77 @@ GEMINI_MODEL_OPTIONS: tuple[dict[str, str], ...] = (
 
 # Per-API-key cached live model lists (keyed by sha256 prefix, ttl=3600s; never stores raw keys)
 _LIVE_MODELS_CACHE: dict[str, tuple[float, list[str]]] = {}
+_NON_CHAT_MODEL_TOKENS: tuple[str, ...] = (
+    "embedding",
+    "imagen",
+    "veo",
+    "tts",
+    "audio",
+    "aqa",
+    "bisection",
+    "robotics",
+    "computer-use",
+)
+
+
+def _is_chat_gemini_model(model_id: str) -> bool:
+    low = str(model_id or "").lower()
+    if not low.startswith("gemini"):
+        return False
+    return not any(tok in low for tok in _NON_CHAT_MODEL_TOKENS)
+
+
+def _pick_best_live_gemini_model(live_models: list[str], preferred_id: str) -> str | None:
+    """Pick the exact or newest fast Gemini chat model from a live ``models.list()`` response."""
+    if not live_models:
+        return None
+    clean_pref = resolve_gemini_model_id(preferred_id)
+    if clean_pref in live_models:
+        return clean_pref
+
+    chat_models = [m for m in live_models if _is_chat_gemini_model(m)]
+    pool = chat_models if chat_models else live_models
+
+    # 1. Exact prefix match (e.g., gemini-helium-preview, gemini-2.5-flash-preview-*)
+    prefix_matches = [m for m in pool if m.startswith(clean_pref + "-") or m.startswith(clean_pref)]
+    if prefix_matches:
+        prefix_matches.sort(key=len)
+        return prefix_matches[0]
+
+    # 2. If requesting Gemini Helium, match any live model containing "helium"
+    if "helium" in clean_pref.lower():
+        helium_matches = [m for m in pool if "helium" in m.lower()]
+        if helium_matches:
+            helium_matches.sort(key=len)
+            return helium_matches[0]
+
+    # 3. Otherwise, prefer newest fast Gemini Flash model in live list (e.g., 3.x-flash -> 2.5-flash -> 2.0-flash)
+    flash_live = [m for m in pool if "flash" in m.lower()]
+    if flash_live:
+        # Sort descending by version digits so newest fast flash wins (non-lite preferred within same version)
+        def _ver_key(mid: str) -> tuple[int, int, int, int]:
+            import re as _re
+
+            nums = [int(x) for x in _re.findall(r"\d+", mid)]
+            major = nums[0] if len(nums) >= 1 else 0
+            minor = nums[1] if len(nums) >= 2 else 0
+            is_non_lite = 0 if "lite" in mid.lower() else 1
+            is_stable = 0 if ("exp" in mid.lower() or "preview" in mid.lower()) else 1
+            return (major, minor, is_non_lite, is_stable)
+
+        flash_live.sort(key=_ver_key, reverse=True)
+        return flash_live[0]
+
+    for fb in FALLBACK_GEMINI_MODELS:
+        if fb in pool:
+            return fb
+
+    return pool[0]
 
 
 def build_model_priority_chain(selected_model: str | None = None) -> list[str]:
-    """Build ordered modern Gemini model fallback chain (never silently downgrades to 2.x)."""
+    """Build ordered Gemini model fallback chain prioritizing Gemini Helium with zero-404 safety."""
     sel = resolve_gemini_model_id(selected_model)
-    if sel == "gemini-4-hydrogen":
-        return ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash"]
-    if sel == "gemini-3.8-flash":
-        return ["gemini-3.8-flash", "gemini-4-hydrogen", "gemini-3.6-flash"]
-    if sel == "gemini-3.6-flash":
-        return ["gemini-3.6-flash", "gemini-3.8-flash", "gemini-4-hydrogen"]
     chain = [sel]
     for fb in FALLBACK_GEMINI_MODELS:
         if fb not in chain:
@@ -240,7 +303,7 @@ def list_available_gemini_models(api_key: str, timeout: int = 10) -> list[str]:
 
 
 def resolve_available_model_id(api_key: str, preferred_id: str) -> str:
-    """Match ``preferred_id`` against cached live Gemini model IDs (exact or prefix match, ttl=3600s).
+    """Match ``preferred_id`` against cached live Gemini model IDs (exact, helium, or newest fast Flash, ttl=3600s).
 
     Wrapped safely in ``try/except`` so a failed ``list_models`` request never blocks execution.
     """
@@ -260,13 +323,9 @@ def resolve_available_model_id(api_key: str, preferred_id: str) -> str:
         else:
             live_models = list_available_gemini_models(clean_key, timeout=6)
             _LIVE_MODELS_CACHE[key_hash] = (now_ts, live_models)
-        if clean_pref in live_models:
-            return clean_pref
-        prefix_matches = [m for m in live_models if m.startswith(clean_pref + "-") or m.startswith(clean_pref)]
-        if prefix_matches:
-            # Prefer shortest exact-prefix match (e.g., gemini-4-hydrogen-preview)
-            prefix_matches.sort(key=len)
-            return prefix_matches[0]
+        best = _pick_best_live_gemini_model(live_models, clean_pref)
+        if best:
+            return best
     except Exception:
         pass
     return clean_pref
@@ -277,12 +336,14 @@ def verify_gemini_api_connection(
     model: str = DEFAULT_GEMINI_MODEL,
     timeout: int = 10,
 ) -> dict[str, Any]:
-    """Verify whether ``api_key`` is valid and whether ``model`` is reachable on that key."""
+    """Verify whether ``api_key`` is valid and whether ``model`` (or best live fallback) is reachable."""
     clean_model = resolve_gemini_model_id(model)
     live_models = list_available_gemini_models(api_key, timeout=timeout)
-    resolved_live = resolve_available_model_id(api_key, clean_model)
-    model_found = (clean_model in live_models) or (resolved_live in live_models)
-    fallback = next((m for m in FALLBACK_GEMINI_MODELS if m in live_models), live_models[0] if live_models else DEFAULT_GEMINI_MODEL)
+    resolved_live = _pick_best_live_gemini_model(live_models, clean_model) or clean_model
+    model_found = resolved_live in live_models
+    fallback = _pick_best_live_gemini_model(live_models, FAST_GEMINI_FALLBACK_MODEL) or (
+        live_models[0] if live_models else FAST_GEMINI_FALLBACK_MODEL
+    )
     return {
         "ok": True,
         "model": resolved_live if model_found else clean_model,
@@ -2682,9 +2743,9 @@ def _extract_explicit_coords_from_text(message: str) -> tuple[float, float] | No
         try:
             e_val, n_val = float(m_d96.group(1)), float(m_d96.group(2))
             if 350000.0 <= e_val <= 650000.0 and 20000.0 <= n_val <= 220000.0:
-                from gnss_plan import convert_to_wgs84 as _conv_wgs84
+                from geodezija_crs import EPSG_D96TM, EPSG_WGS84, transform_coords as _tr_d96
 
-                la, lo = _conv_wgs84("d96tm", e_val, n_val)
+                lo, la = _tr_d96(e_val, n_val, EPSG_D96TM, EPSG_WGS84)
                 return round(float(la), 6), round(float(lo), 6)
         except Exception:
             pass
@@ -8066,7 +8127,7 @@ def run_photo_ground_truthing(
                     res_retry = _call_gemini_with_failover(
                         retry_payload,
                         free_api_key=resolved_key,
-                        model="gemini-3.8-flash",
+                        model=FAST_GEMINI_FALLBACK_MODEL,
                         timeout=45,
                     )
                     retry_txt = _sanitize_ground_truthing_markdown(str(res_retry["text"]).strip(), lang=lang)
@@ -9169,14 +9230,14 @@ def generate_conversational_reply(
                     cont_res = _call_gemini_with_failover(
                         cont_payload,
                         free_api_key=resolved_key,
-                        model="gemini-3.8-flash",
+                        model=FAST_GEMINI_FALLBACK_MODEL,
                         timeout=35,
                     )
                     cont_txt = str(cont_res.get("text") or "").strip()
                     if cont_txt:
                         sep = "" if (reply_text.endswith(("\n", " ")) or cont_txt.startswith((",", ".", ":", ";", ")", "]"))) else " "
                         reply_text = f"{reply_text}{sep}{cont_txt}"
-                        eff_used_model = str(cont_res.get("used_model") or "gemini-3.8-flash")
+                        eff_used_model = str(cont_res.get("used_model") or FAST_GEMINI_FALLBACK_MODEL)
                         eff_api_tier = str(cont_res.get("api_tier") or eff_api_tier)
                 except Exception as cont_exc:
                     logger.warning("Gemini truncation continuation skipped: %s", cont_exc)

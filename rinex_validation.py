@@ -817,6 +817,24 @@ def _extract_prn_from_tle_name(sat_name: str, const_name: str) -> str | None:
     return None
 
 
+def _teme_to_ecef_matrix(jd_ut1: float) -> np.ndarray:
+    """Compute 3x3 TEME-to-ECEF rotation matrix using IAU-82 Greenwich Mean Sidereal Time."""
+    t_ut1 = (float(jd_ut1) - 2451545.0) / 36525.0
+    gmst_sec = (
+        67310.54841
+        + (876600.0 * 3600.0 + 8640184.812866) * t_ut1
+        + 0.093104 * (t_ut1 ** 2)
+        - 6.2e-6 * (t_ut1 ** 3)
+    )
+    gmst_rad = ((gmst_sec % 86400.0) / 86400.0) * (2.0 * math.pi)
+    c_g = math.cos(gmst_rad)
+    s_g = math.sin(gmst_rad)
+    return np.array(
+        [[c_g, s_g, 0.0], [-s_g, c_g, 0.0], [0.0, 0.0, 1.0]],
+        dtype=np.float64,
+    )
+
+
 def _compute_orbits_via_sgp4_fallback(
     lat_deg: float,
     lon_deg: float,
@@ -826,7 +844,7 @@ def _compute_orbits_via_sgp4_fallback(
 ) -> dict[int, dict[str, tuple[float, float]]]:
     """Fallback SGP4 TLE orbit propagation to (Az, El) for RINEX epochs."""
     from sgp4.api import Satrec, jday
-    from gnss_plan import fetch_celestrak_tles, _teme_to_ecef_matrix
+    from gnss_plan import fetch_celestrak_tles
 
     tle_map = fetch_celestrak_tles(tuple(constellations))
     rec_ecef = geodetic_to_ecef_wgs84(lat_deg, lon_deg, h_ell_m)

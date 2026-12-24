@@ -26,6 +26,24 @@ Kronološki pregled razvoja geodetske spletne platforme **GeoSat Plan**, urejen 
 
 ---
 
+## [2026-12-24] — AI Pomočnik: prehod na `Gemini Helium` z dinamičnim API razreševanjem in celovit revizijski pregled kode
+
+### Dodano / Izboljšano (`Added / Improved`)
+- **AI Pomočnik posodobljen na `Gemini Helium` (`ai_pomocnik.py`, `app.py`, `i18n.py`):**
+  - `DEFAULT_GEMINI_MODEL` nastavljen na `"gemini-helium"` z dinamičnim razreševanjem prek Google AI Studio `models.list()` (`_pick_best_live_gemini_model`, `resolve_available_model_id`).
+  - **Varnostna veriga brez napak 404:** če uporabnikov API ključ še ne izpostavlja `gemini-helium`, pomočnik samodejno izbere najnovejši razpoložljivi hitri model Gemini Flash iz `models.list()` ali varno preklopi po verigi `gemini-helium → gemini-2.5-flash → gemini-2.5-flash-lite → gemini-2.5-pro → gemini-2.0-flash`, pri čemer se dejanski aktivni model čisto prikaže v statusni znački stranske vrstice.
+  - Nadomestitev trdo zakodiranih klicev `gemini-3.8-flash` pri nadaljevanju skrajšanih odgovorov z `FAST_GEMINI_FALLBACK_MODEL` (`gemini-2.5-flash`).
+
+### Popravljeno (`Fixed`)
+- **Popravek uvoza za pretvorbo D96/TM koordinat v AI Pomočniku (`ai_pomocnik.py`):** odpravljen neobstoječi `from gnss_plan import convert_to_wgs84`, ki je tiho onemogočil branje koordinat oblike `E=504250, N=113200`; nadomeščeno z `geodezija_crs.transform_coords(..., EPSG_D96TM, EPSG_WGS84)`.
+- **Popravek SGP4 rezervnega preračuna orbit v RINEX validaciji (`rinex_validation.py`):** odpravljen neobstoječi `from gnss_plan import _teme_to_ecef_matrix`, ki bi ob nedosegljivosti SP3 datotek povzročil `ImportError`; dodan neposredni IAU-82 GMST izračun 3×3 TEME→ECEF rotacijske matrike `_teme_to_ecef_matrix`.
+- **Celovit statični in izvedbeni pregled vseh 26 modulov:** potrjeno `py_compile` brez napak, 0 neskladij podpisov klicev med moduli, 100 % skladnost `sl`/`en` ključev v `i18n.py` (brez manjkajočih `t(...)` ključev) ter brezhibna JS sintaksa v `components/ar_skyview/index.html` in 360° pregledovalniku kupole.
+
+### Prizadeti moduli (`Modules`)
+- `ai_pomocnik.py`, `rinex_validation.py`, `app.py`, `i18n.py`, `CHANGELOG.md`
+
+---
+
 ## [2026-12-24] — Terensko-pisarniški 360° paket (`.zip` izvoz/uvoz) in Interaktivni 360° pregledovalnik kupole s sateliti
 
 ### Dodano (`Added`)
