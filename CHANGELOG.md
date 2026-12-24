@@ -26,6 +26,28 @@ Kronološki pregled razvoja geodetske spletne platforme **GeoSat Plan**, urejen 
 
 ---
 
+## [2026-12-24] — Terenski AR SkyView: popravki za Android & iOS (pravi sever, zaklep vlečenja, obvezna kamera za 360°, neposreden gumb Animacija in odprava `AttributeError`)
+
+### Popravljeno (`Fixed`)
+- **Odprava `AttributeError` / `TypeError` pri `✅ Sestavi 360° masko` (`ar_skyview.py`, `app.py`):**
+  - Dodan manjkajoči parameter `note: str = ""` v `save_field_capture(...)` za goste (`user_dir=None`) ter samodejni `importlib.reload(_ar_mod)` zaščitni mehanizem ob vročem ponovnem nalaganju na Streamlit Cloud.
+- **Obvezna in samodejno vklopljena kamera za `🎯 360°` (`components/ar_skyview/index.html`):**
+  - Klik na `🎯 360°` samodejno zažene zadnjo kamero in senzorje orientacije; če je kamera zavrnjena ali nedostopna, prikaže opozorilo `📷 Za 360° zajem je potrebna vklopljena kamera.` in prepreči zajem praznega virtualnega neba.
+- **Zaklep nenamernega vlečenja prsta pri aktivnih senzorjih (`components/ar_skyview/index.html`):**
+  - Kadar so senzorji orientacije aktivni (`🧭 Senzorji`), je dotik/vlečenje platna zaklenjeno (da se `Poravnava severa` nikoli ne zamakne po nesreči); ročno vlečenje deluje izključno v načinu `✋ Ročno`. V nastavitvah (`⚙️`) ostaja drsnik `Poravnava severa [°]` + 1-klik gumb **`↺ Ponastavi (0°)`**.
+- **Android Chrome `deviceorientationabsolute` + iOS Safari (`components/ar_skyview/index.html`):**
+  - Ko Android Chrome pošlje `deviceorientationabsolute` (`hasAbsoluteOrientation = true`), se relativni dogodki `deviceorientation` prezrejo, tako da Android nikoli ne meša relativnega žiroskopa s pravim magnetnim severom. Na iOS Safari ostaja ohranjena gladka žiroskopska fuzija `iosNorthOffset`.
+
+### Izboljšano (`Changed / Improved`)
+- **Čistejši mobilni vmesnik brez skrajšanih napisov in prekrivanja (`components/ar_skyview/index.html`):**
+  - Spodnja vrstica poenostavljena na 5 dobro razmaknjenih gumbov (`📷 Kamera`, `🎯 360°`, `📸`, **`▶ Animacija`**, `⚙️ Več`) z neposrednim plavajočim časovnim drsnikom (`⏸ Pavza` · `HH:MM` · `00:00–23:55` · `🔴 V živo`).
+  - `🚧 Maska` in `🧭 Senzorji / ✋ Ročno` prestavljena v kompaktno zgornjo vrstico, nad usmerjevalno pasico `360° zajem` (brez prekrivanja), vrstica za zaključek `360°` pa je zdaj enovrstična (`[8/8]` · `↩ Nazaj` · **`✅ Sestavi 360° masko`**).
+
+### Prizadeti moduli (`Modules`)
+- `ar_skyview.py`, `components/ar_skyview/index.html`, `app.py`, `CHANGELOG.md`
+
+---
+
 ## [2026-12-24] — Terenski AR SkyView: Vodeni 360° zajem obzorja (`🎯 360° zajem`) s ciljnimi krogi, samodejnim zaklepom in takojšnjo 360° masko ovir
 
 ### Dodano (`Added`)

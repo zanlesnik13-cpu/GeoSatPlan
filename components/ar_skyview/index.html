@@ -56,7 +56,7 @@
   }
   #ar-canvas:active { cursor: grabbing; }
 
-  /* Slim Top HUD (<= 36 px tall) */
+  /* Clean Non-Overlapping Top Stack */
   .hud-top {
     position: absolute;
     top: 8px;
@@ -65,9 +65,9 @@
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 4px;
+    gap: 5px;
     pointer-events: none;
-    z-index: 12;
+    z-index: 14;
   }
   .hud-top-row {
     display: flex;
@@ -82,9 +82,9 @@
     -webkit-backdrop-filter: blur(8px);
     border: 1px solid var(--border);
     border-radius: 999px;
-    padding: 5px 12px;
-    height: 30px;
-    font-size: 12px;
+    padding: 4px 11px;
+    height: 28px;
+    font-size: 11.5px;
     font-weight: 600;
     line-height: 1;
     color: var(--text);
@@ -112,35 +112,196 @@
     0%, 100% { opacity: 1; }
     50% { opacity: 0.25; }
   }
-  .hud-subbar {
+
+  /* Compact 2-Pill Toggle Strip (Mask + Sensors) + tiny constellation dots */
+  .hud-quick-row {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    pointer-events: none;
+  }
+  .hud-legend-mini {
     display: inline-flex;
     align-items: center;
-    gap: 8px;
-    font-size: 10.5px;
+    gap: 6px;
+    font-size: 10px;
     color: var(--muted);
     background: rgba(15, 23, 42, 0.62);
-    border: 1px solid rgba(148, 163, 184, 0.20);
+    border: 1px solid rgba(148, 163, 184, 0.22);
     border-radius: 999px;
-    padding: 2px 9px;
-    line-height: 1.2;
+    padding: 3px 8px;
+    line-height: 1;
   }
   .dot {
-    width: 7px;
-    height: 7px;
+    width: 6.5px;
+    height: 6.5px;
     border-radius: 50%;
     display: inline-block;
-    margin-right: 3px;
+    margin-right: 2px;
   }
-  .sensor-dot {
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    display: inline-block;
-    background: var(--warn);
+  .top-toggles {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    pointer-events: auto;
   }
-  .sensor-dot.ok { background: var(--ok); }
+  .top-pill-btn {
+    appearance: none;
+    border: 1px solid var(--border);
+    background: rgba(15, 23, 42, 0.78);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    color: var(--text);
+    border-radius: 999px;
+    padding: 4px 10px;
+    height: 26px;
+    font-size: 11px;
+    font-weight: 700;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    white-space: nowrap;
+  }
+  .top-pill-btn.mask-on {
+    background: rgba(153, 27, 27, 0.86);
+    border-color: rgba(248, 113, 113, 0.80);
+    color: #fee2e2;
+  }
+  .top-pill-btn.sensor-on {
+    background: rgba(20, 83, 45, 0.88);
+    border-color: rgba(74, 222, 128, 0.78);
+    color: #dcfce7;
+  }
+  .top-pill-btn.sensor-manual {
+    background: rgba(120, 53, 15, 0.86);
+    border-color: rgba(251, 191, 36, 0.75);
+    color: #fef3c7;
+  }
 
-  /* Compact 1-Row Bottom Action Bar (~52 px tall, leaving >82% camera unobstructed) */
+  /* Guided 360° Direction Pill (sits in normal top flex stack — ZERO overlap!) */
+  .guided-pill {
+    display: none;
+    align-items: center;
+    gap: 6px;
+    background: rgba(15, 23, 42, 0.90);
+    border: 1.5px solid rgba(34, 211, 238, 0.88);
+    color: #ecfeff;
+    border-radius: 999px;
+    padding: 4px 13px;
+    font-size: 12px;
+    font-weight: 700;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.42);
+    white-space: nowrap;
+  }
+  .guided-pill.show { display: inline-flex; }
+  .guided-pill.locked {
+    background: rgba(20, 83, 45, 0.92);
+    border-color: #4ade80;
+    color: #dcfce7;
+  }
+
+  /* Clean 1-Row Floating Animation Time Scrubber */
+  .anim-bar {
+    position: absolute;
+    left: 8px;
+    right: 8px;
+    bottom: 66px;
+    height: 40px;
+    display: none;
+    align-items: center;
+    gap: 7px;
+    background: rgba(15, 23, 42, 0.88);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    border: 1px solid rgba(56, 189, 248, 0.55);
+    border-radius: 12px;
+    padding: 4px 8px;
+    z-index: 17;
+    font-size: 11.5px;
+    font-weight: 700;
+    color: #e0f2fe;
+  }
+  .anim-bar.show { display: flex; }
+  .anim-bar input[type="range"] {
+    flex: 1;
+    min-width: 70px;
+    accent-color: #38bdf8;
+    cursor: pointer;
+  }
+  .anim-clock {
+    min-width: 38px;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+    color: #bae6fd;
+  }
+
+  /* Single-Line Full-Width Guided 360° Action Strip (ZERO wrapping!) */
+  .guided-bar {
+    position: absolute;
+    left: 8px;
+    right: 8px;
+    bottom: 66px;
+    height: 40px;
+    display: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    background: rgba(15, 23, 42, 0.88);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    border: 1px solid rgba(34, 211, 238, 0.60);
+    border-radius: 12px;
+    padding: 4px 8px;
+    z-index: 17;
+    font-size: 11.5px;
+    font-weight: 700;
+    color: #e0f2fe;
+    white-space: nowrap;
+  }
+  .guided-bar.show { display: flex; }
+  .guided-count-badge {
+    background: rgba(8, 145, 178, 0.35);
+    border: 1px solid rgba(34, 211, 238, 0.65);
+    border-radius: 8px;
+    padding: 4px 8px;
+    font-variant-numeric: tabular-nums;
+    flex-shrink: 0;
+  }
+  .g-btn {
+    appearance: none;
+    border: 1px solid var(--border);
+    background: rgba(30, 41, 59, 0.90);
+    color: var(--text);
+    border-radius: 8px;
+    padding: 5px 10px;
+    height: 30px;
+    font-size: 11.5px;
+    font-weight: 700;
+    cursor: pointer;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .g-btn:disabled { opacity: 0.42; cursor: not-allowed; }
+  .g-btn.finish-btn {
+    flex: 1;
+    text-align: center;
+  }
+  .g-btn.ready {
+    background: rgba(21, 128, 61, 0.92);
+    border-color: #4ade80;
+    color: #f0fdf4;
+  }
+  .g-btn.complete {
+    background: linear-gradient(135deg, #16a34a, #059669);
+    border-color: #86efac;
+    color: #ffffff;
+    box-shadow: 0 0 10px rgba(34, 197, 94, 0.55);
+  }
+
+  /* Clean Well-Spaced 5-Button Bottom Action Bar (~52 px tall, zero truncation!) */
   .hud-bottom-bar {
     position: absolute;
     left: 8px;
@@ -148,10 +309,10 @@
     bottom: 8px;
     height: 52px;
     display: grid;
-    grid-template-columns: 1fr 1fr 1fr auto 1fr 1fr;
+    grid-template-columns: 1fr 1fr auto 1fr 1fr;
     align-items: center;
-    gap: 5px;
-    background: rgba(15, 23, 42, 0.72);
+    gap: 6px;
+    background: rgba(15, 23, 42, 0.76);
     backdrop-filter: blur(10px);
     -webkit-backdrop-filter: blur(10px);
     border: 1px solid var(--border);
@@ -162,12 +323,12 @@
   .bar-btn {
     appearance: none;
     border: 1px solid transparent;
-    background: rgba(30, 41, 59, 0.65);
+    background: rgba(30, 41, 59, 0.68);
     color: var(--text);
     border-radius: 11px;
     height: 42px;
-    padding: 3px 2px;
-    font-size: 10px;
+    padding: 3px 4px;
+    font-size: 10.5px;
     font-weight: 600;
     cursor: pointer;
     display: flex;
@@ -178,27 +339,13 @@
     line-height: 1.1;
     transition: transform 0.08s ease, background 0.15s ease, border-color 0.15s ease;
     min-width: 0;
-    overflow: hidden;
   }
   .bar-btn .ic { font-size: 15px; line-height: 1; }
   .bar-btn .lb {
-    font-size: 9.5px;
+    font-size: 10px;
     white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    max-width: 100%;
   }
   .bar-btn:active:not(:disabled) { transform: scale(0.95); }
-  .bar-btn.active-ok {
-    background: rgba(20, 83, 45, 0.85);
-    border-color: rgba(74, 222, 128, 0.72);
-    color: #dcfce7;
-  }
-  .bar-btn.active-mask {
-    background: rgba(153, 27, 27, 0.85);
-    border-color: rgba(248, 113, 113, 0.78);
-    color: #fee2e2;
-  }
   .bar-btn.active-accent {
     background: rgba(14, 116, 144, 0.88);
     border-color: rgba(56, 189, 248, 0.82);
@@ -219,78 +366,6 @@
   }
   .bar-btn.shutter .ic { font-size: 19px; }
 
-  /* Guided 360° Direction Pill & Progress Strip */
-  .guided-pill {
-    display: none;
-    align-items: center;
-    gap: 6px;
-    background: rgba(15, 23, 42, 0.88);
-    border: 1.5px solid rgba(34, 211, 238, 0.85);
-    color: #ecfeff;
-    border-radius: 999px;
-    padding: 5px 14px;
-    font-size: 12.5px;
-    font-weight: 700;
-    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4);
-  }
-  .guided-pill.show { display: inline-flex; }
-  .guided-pill.locked {
-    background: rgba(20, 83, 45, 0.92);
-    border-color: #4ade80;
-    color: #dcfce7;
-  }
-  .guided-bar {
-    position: absolute;
-    left: 8px;
-    right: 8px;
-    bottom: 66px;
-    height: 38px;
-    display: none;
-    align-items: center;
-    justify-content: space-between;
-    gap: 6px;
-    background: rgba(15, 23, 42, 0.86);
-    backdrop-filter: blur(10px);
-    -webkit-backdrop-filter: blur(10px);
-    border: 1px solid rgba(34, 211, 238, 0.55);
-    border-radius: 12px;
-    padding: 4px 8px;
-    z-index: 17;
-    font-size: 11.5px;
-    font-weight: 700;
-    color: #e0f2fe;
-  }
-  .guided-bar.show { display: flex; }
-  .guided-bar-btns {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-  }
-  .g-btn {
-    appearance: none;
-    border: 1px solid var(--border);
-    background: rgba(30, 41, 59, 0.88);
-    color: var(--text);
-    border-radius: 8px;
-    padding: 5px 9px;
-    font-size: 11px;
-    font-weight: 700;
-    cursor: pointer;
-    white-space: nowrap;
-  }
-  .g-btn:disabled { opacity: 0.4; cursor: not-allowed; }
-  .g-btn.ready {
-    background: rgba(21, 128, 61, 0.92);
-    border-color: #4ade80;
-    color: #f0fdf4;
-  }
-  .g-btn.complete {
-    background: linear-gradient(135deg, #16a34a, #059669);
-    border-color: #86efac;
-    color: #ffffff;
-    box-shadow: 0 0 10px rgba(34, 197, 94, 0.55);
-  }
-
   /* Sleek Slide-Up Settings Drawer */
   .settings-drawer {
     position: absolute;
@@ -303,11 +378,11 @@
     border: 1px solid rgba(148, 163, 184, 0.35);
     border-radius: 14px;
     padding: 12px 14px;
-    z-index: 18;
+    z-index: 19;
     display: none;
     flex-direction: column;
     gap: 10px;
-    max-height: 72%;
+    max-height: 70%;
     overflow-y: auto;
     box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55);
   }
@@ -344,7 +419,7 @@
   }
   .drawer-row input[type="range"] {
     flex: 1;
-    min-width: 110px;
+    min-width: 100px;
     accent-color: #38bdf8;
     cursor: pointer;
   }
@@ -390,13 +465,13 @@
 
   .hud-toast {
     position: absolute;
-    top: 48px;
+    top: 96px;
     left: 50%;
     transform: translateX(-50%);
-    background: rgba(20, 83, 45, 0.92);
-    border: 1px solid rgba(74, 222, 128, 0.75);
+    background: rgba(20, 83, 45, 0.94);
+    border: 1px solid rgba(74, 222, 128, 0.78);
     color: #dcfce7;
-    padding: 6px 13px;
+    padding: 7px 14px;
     border-radius: 999px;
     font-size: 12px;
     font-weight: 600;
@@ -405,13 +480,13 @@
     pointer-events: none;
     transition: opacity 0.22s ease;
     white-space: nowrap;
-    max-width: 92%;
+    max-width: 94%;
     overflow: hidden;
     text-overflow: ellipsis;
   }
   .hud-toast.warn {
-    background: rgba(120, 53, 15, 0.92);
-    border-color: rgba(251, 191, 36, 0.75);
+    background: rgba(120, 53, 15, 0.95);
+    border-color: rgba(251, 191, 36, 0.82);
     color: #fef3c7;
   }
   .hud-toast.show { opacity: 1; }
@@ -422,7 +497,7 @@
   <video id="ar-video" playsinline autoplay muted></video>
   <canvas id="ar-canvas"></canvas>
 
-  <!-- 1 Slim Top HUD Pill -->
+  <!-- Clean Non-Overlapping Top Stack -->
   <div class="hud-top">
     <div class="hud-top-row">
       <div class="hud-pill" id="hud-main">AZ 180° · EL +35° · 🛰️ 0/0 · SVF --%</div>
@@ -431,14 +506,21 @@
         <span id="hud-rec-time">REC 00:00</span>
       </div>
     </div>
-    <div class="hud-subbar" id="hud-subbar">
-      <span id="hud-sensor-mini"><i class="sensor-dot" id="hud-sensor-dot"></i><span id="hud-sensor-txt">Ročno</span></span>
-      <span><i class="dot" style="background:#3b82f6"></i>GPS</span>
-      <span><i class="dot" style="background:#ef4444"></i>GLO</span>
-      <span><i class="dot" style="background:#f59e0b"></i>GAL</span>
-      <span><i class="dot" style="background:#10b981"></i>BDS</span>
-      <span style="color:#fca5a5;">✕</span>
+
+    <div class="hud-quick-row">
+      <div class="hud-legend-mini">
+        <span><i class="dot" style="background:#3b82f6"></i>G</span>
+        <span><i class="dot" style="background:#ef4444"></i>R</span>
+        <span><i class="dot" style="background:#f59e0b"></i>E</span>
+        <span><i class="dot" style="background:#10b981"></i>C</span>
+        <span style="color:#fca5a5;">✕</span>
+      </div>
+      <div class="top-toggles">
+        <button type="button" class="top-pill-btn mask-on" id="btn-mask">🚧 Maska</button>
+        <button type="button" class="top-pill-btn sensor-manual" id="btn-sensors">✋ Ročno</button>
+      </div>
     </div>
+
     <div class="guided-pill" id="guided-pill">🎯 Poravnajte križec z modrim krogom</div>
   </div>
 
@@ -459,7 +541,7 @@
       <span id="lbl-north-offset">Poravnava severa [°]</span>
       <input type="range" id="slider-north-offset" min="-180" max="180" step="1" value="0" />
       <span id="val-north-offset" style="min-width:34px;text-align:right;">0°</span>
-      <button type="button" class="drawer-btn" id="btn-center-north">🧭 Centriraj sever</button>
+      <button type="button" class="drawer-btn" id="btn-center-north">↺ Ponastavi (0°)</button>
     </div>
 
     <div class="drawer-row">
@@ -471,48 +553,42 @@
     </div>
 
     <div class="drawer-row">
-      <div class="drawer-pill-group">
-        <button type="button" class="drawer-btn active" id="btn-time-live">🔴 V živo</button>
-        <button type="button" class="drawer-btn" id="btn-time-anim">🕒 Animacija</button>
-      </div>
-      <input type="range" id="slider-time-scrub" min="-60" max="60" step="5" value="0" />
-      <span id="val-time-scrub" style="min-width:44px;text-align:right;">+0 min</span>
-    </div>
-
-    <div class="drawer-row">
       <button type="button" class="drawer-btn" id="btn-gps">📍 Moja GPS lokacija</button>
       <button type="button" class="drawer-btn" id="btn-record">🎥 Snemaj AR video</button>
     </div>
   </div>
 
-  <!-- Guided 360° Progress Strip (shown when Guided 360° mode is active) -->
-  <div class="guided-bar" id="guided-bar">
-    <span id="guided-progress">360° zajem: 0 / 8</span>
-    <div class="guided-bar-btns">
-      <button type="button" class="g-btn" id="btn-guided-undo" disabled>↩ Razveljavi</button>
-      <button type="button" class="g-btn" id="btn-guided-finish" disabled>✅ Sestavi 360°</button>
-    </div>
+  <!-- Slim 1-Row Floating Animation Time Scrubber -->
+  <div class="anim-bar" id="anim-bar">
+    <button type="button" class="g-btn" id="btn-anim-play">⏸ Pavza</button>
+    <span class="anim-clock" id="anim-clock">12:00</span>
+    <input type="range" id="slider-anim-time" min="0" max="1435" step="5" value="720" />
+    <button type="button" class="g-btn" id="btn-anim-live">🔴 V živo</button>
   </div>
 
-  <!-- Compact 1-Row Bottom Action Bar (6 touch-friendly buttons) -->
+  <!-- Single-Line Full-Width Guided 360° Action Strip -->
+  <div class="guided-bar" id="guided-bar">
+    <span class="guided-count-badge" id="guided-progress">0/8</span>
+    <button type="button" class="g-btn" id="btn-guided-undo" disabled>↩ Nazaj</button>
+    <button type="button" class="g-btn finish-btn" id="btn-guided-finish" disabled>✅ Sestavi 360° masko</button>
+  </div>
+
+  <!-- Clean Well-Spaced 5-Button Bottom Action Bar -->
   <div class="hud-bottom-bar">
     <button type="button" class="bar-btn" id="btn-camera">
       <span class="ic">📷</span><span class="lb" id="lb-camera">Kamera</span>
     </button>
-    <button type="button" class="bar-btn" id="btn-sensors">
-      <span class="ic">✋</span><span class="lb" id="lb-sensors">Ročno</span>
-    </button>
     <button type="button" class="bar-btn" id="btn-guided360">
-      <span class="ic">🎯</span><span class="lb" id="lb-guided360">360° zajem</span>
+      <span class="ic">🎯</span><span class="lb" id="lb-guided360">360°</span>
     </button>
     <button type="button" class="bar-btn shutter" id="btn-capture" title="Zajemi in shrani v projekt">
       <span class="ic">📸</span>
     </button>
-    <button type="button" class="bar-btn active-mask" id="btn-mask">
-      <span class="ic">🚧</span><span class="lb" id="lb-mask">Maska</span>
+    <button type="button" class="bar-btn" id="btn-anim">
+      <span class="ic" id="ic-anim">▶</span><span class="lb" id="lb-anim">Animacija</span>
     </button>
     <button type="button" class="bar-btn" id="btn-settings">
-      <span class="ic">⚙️</span><span class="lb" id="lb-settings">Nastavitve</span>
+      <span class="ic">⚙️</span><span class="lb" id="lb-settings">Več</span>
     </button>
   </div>
 
@@ -548,7 +624,7 @@
   const maskOverlayCtx = maskOverlayCanvas.getContext("2d");
   const maskImgData = maskOverlayCtx.createImageData(MASK_W, MASK_H);
 
-  let obstacleMask = new Uint8Array(MASK_W * MASK_H); // 1 = obstacle, 0 = open sky
+  let obstacleMask = new Uint8Array(MASK_W * MASK_H);
   let horizonRow = new Int16Array(MASK_W);
   let lastMaskRunMs = 0;
 
@@ -570,7 +646,6 @@
       a[0] * b[1] - a[1] * b[0],
     ];
   }
-  // Rotate an ENU vector clockwise around World-Up (Z) by azimuth delta (degrees)
   function rotateClockwiseZ(v, deg) {
     const r = deg * D2R;
     const c = Math.cos(r);
@@ -613,20 +688,23 @@
     camR: [-1, 0, 0],
     camU: [0, 0.574, 0.819],
     basisInitialized: false,
-    // iOS Safari gyro-stabilized North fusion offset
+    // Cross-platform Android absolute vs iOS gyro-stabilized North
+    hasAbsoluteOrientation: false,
     iosNorthOffset: 0.0,
     iosNorthOffsetInit: false,
     // Modes & controls
     cameraActive: false,
-    sensorModeEnabled: true,   // user toggle: true = live sensors, false = manual touch-drag
-    sensorReceiving: false,    // true once valid DeviceOrientation events arrive
+    sensorModeEnabled: true,
+    sensorReceiving: false,
     sensorListenersBound: false,
     sensorFallbackTimer: null,
     maskEnabled: true,
     maskSensitivity: 0.0,
     drawerOpen: false,
-    timeOffsetMin: 0,          // -60..+60 min scrubber along satellite arcs
+    // Direct Animation Bar
+    animBarOpen: false,
     timeAnimRunning: false,
+    animClockMin: 720,
     lastAnimMs: 0,
     // Guided 360° Capture state
     guided360Active: false,
@@ -647,7 +725,6 @@
     recExt: "webm",
   };
 
-  // Initialize manual basis from initial azimuth/pitch
   {
     const b0 = buildManualBasis(state.azimuth_deg, state.pitch_deg);
     state.camF = b0.f;
@@ -661,8 +738,6 @@
   const ctx = canvas.getContext("2d");
 
   const hudMain = document.getElementById("hud-main");
-  const hudSensorDot = document.getElementById("hud-sensor-dot");
-  const hudSensorTxt = document.getElementById("hud-sensor-txt");
   const hudRec = document.getElementById("hud-rec");
   const hudRecTime = document.getElementById("hud-rec-time");
   const hudFlash = document.getElementById("hud-flash");
@@ -674,15 +749,23 @@
   const btnGuidedUndo = document.getElementById("btn-guided-undo");
   const btnGuidedFinish = document.getElementById("btn-guided-finish");
 
+  const animBar = document.getElementById("anim-bar");
+  const btnAnimPlay = document.getElementById("btn-anim-play");
+  const animClockEl = document.getElementById("anim-clock");
+  const sliderAnimTime = document.getElementById("slider-anim-time");
+  const btnAnimLive = document.getElementById("btn-anim-live");
+
+  const btnMask = document.getElementById("btn-mask");
+  const btnSensors = document.getElementById("btn-sensors");
+
   const btnCamera = document.getElementById("btn-camera");
   const lbCamera = document.getElementById("lb-camera");
-  const btnSensors = document.getElementById("btn-sensors");
-  const lbSensors = document.getElementById("lb-sensors");
   const btnGuided360 = document.getElementById("btn-guided360");
   const lbGuided360 = document.getElementById("lb-guided360");
-  const btnMask = document.getElementById("btn-mask");
-  const lbMask = document.getElementById("lb-mask");
   const btnCapture = document.getElementById("btn-capture");
+  const btnAnim = document.getElementById("btn-anim");
+  const icAnim = document.getElementById("ic-anim");
+  const lbAnim = document.getElementById("lb-anim");
   const btnSettings = document.getElementById("btn-settings");
   const lbSettings = document.getElementById("lb-settings");
 
@@ -699,10 +782,6 @@
   const lblLens = document.getElementById("lbl-lens");
   const btnLens1x = document.getElementById("btn-lens-1x");
   const btnLens05x = document.getElementById("btn-lens-05x");
-  const btnTimeLive = document.getElementById("btn-time-live");
-  const btnTimeAnim = document.getElementById("btn-time-anim");
-  const sliderTimeScrub = document.getElementById("slider-time-scrub");
-  const valTimeScrub = document.getElementById("val-time-scrub");
   const btnGps = document.getElementById("btn-gps");
   const btnRecord = document.getElementById("btn-record");
 
@@ -735,62 +814,66 @@
     }
     return 0;
   }
+  function formatClock(totalMin) {
+    const mWrap = ((Math.round(totalMin) % 1440) + 1440) % 1440;
+    const hh = Math.floor(mWrap / 60);
+    const mm = mWrap % 60;
+    return `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
+  }
 
   function updateLabels() {
-    // Camera button
+    // Top 2-pill toggles (Mask & Sensors)
+    btnMask.classList.toggle("mask-on", !!state.maskEnabled);
+    btnMask.textContent = state.maskEnabled ? tr("🚧 Maska", "🚧 Mask") : tr("🚧 Maska OFF", "🚧 Mask OFF");
+
+    const sensorsLive = state.sensorModeEnabled && state.sensorReceiving;
+    btnSensors.classList.toggle("sensor-on", sensorsLive);
+    btnSensors.classList.toggle("sensor-manual", !sensorsLive);
+    btnSensors.textContent = sensorsLive ? tr("🧭 Senzorji", "🧭 Sensors") : tr("✋ Ročno", "✋ Manual");
+
+    // Bottom 5-button bar (zero truncation!)
     btnCamera.classList.toggle("active-accent", !!state.cameraActive);
     lbCamera.textContent = state.cameraActive ? tr("Ustavi", "Stop") : tr("Kamera", "Camera");
 
-    // Sensors toggle button (crystal-clear: Senzorji: VKLOP vs Ročno)
-    const sensorsLive = state.sensorModeEnabled && state.sensorReceiving;
-    btnSensors.classList.toggle("active-ok", sensorsLive);
-    btnSensors.querySelector(".ic").textContent = sensorsLive ? "🧭" : "✋";
-    lbSensors.textContent = sensorsLive
-      ? tr("Senzorji: VKLOP", "Sensors: ON")
-      : tr("Ročno", "Manual");
-
-    hudSensorDot.classList.toggle("ok", sensorsLive);
-    hudSensorTxt.textContent = sensorsLive
-      ? tr("Senzorji aktivni", "Sensors active")
-      : tr("Ročni način", "Manual mode");
-
-    // Guided 360° button & strip
     btnGuided360.classList.toggle("active-360", !!state.guided360Active);
-    lbGuided360.textContent = state.guided360Active ? tr("360° VKLOP", "360° ON") : tr("360° zajem", "360° ring");
+    lbGuided360.textContent = "360°";
+
+    btnAnim.classList.toggle("active-accent", !!state.animBarOpen);
+    icAnim.textContent = state.timeAnimRunning ? "⏸" : "▶";
+    lbAnim.textContent = tr("Animacija", "Animate");
+
+    btnSettings.classList.toggle("active-accent", !!state.drawerOpen);
+    lbSettings.textContent = tr("Več", "More");
+
+    // Floating Animation Bar (hidden if Settings Drawer or Guided 360° bar is open)
+    animBar.classList.toggle("show", !!state.animBarOpen && !state.drawerOpen && !state.guided360Active);
+    btnAnimPlay.textContent = state.timeAnimRunning ? tr("⏸ Pavza", "⏸ Pause") : tr("▶ Igraj", "▶ Play");
+    btnAnimLive.textContent = tr("🔴 V živo", "🔴 Live");
+    animClockEl.textContent = formatClock(state.animClockMin);
+
+    // Guided 360° Pill & Single-Line Action Strip
     guidedPill.classList.toggle("show", !!state.guided360Active);
     guidedBar.classList.toggle("show", !!state.guided360Active && !state.drawerOpen);
     if (state.guided360Active) {
       const nTot = state.guidedTargets.length || 6;
       const nCap = state.guidedTargets.filter((t) => t.captured).length;
-      guidedProgress.textContent = tr(`360° zajem: ${nCap} / ${nTot} sektorjev`, `360° capture: ${nCap} / ${nTot}`);
-      btnGuidedUndo.textContent = tr("↩ Razveljavi", "↩ Undo");
+      guidedProgress.textContent = `${nCap}/${nTot}`;
+      btnGuidedUndo.textContent = tr("↩ Nazaj", "↩ Undo");
       btnGuidedUndo.disabled = state.guidedHistory.length === 0;
-      btnGuidedFinish.textContent = tr("✅ Sestavi 360° masko ovir", "✅ Build 360° mask");
+      btnGuidedFinish.textContent = tr("✅ Sestavi 360° masko", "✅ Build 360° mask");
       btnGuidedFinish.disabled = nCap < 3;
       btnGuidedFinish.classList.toggle("ready", nCap >= 3 && nCap < nTot);
       btnGuidedFinish.classList.toggle("complete", nCap >= nTot && nTot > 0);
     }
 
-    // Mask button
-    btnMask.classList.toggle("active-mask", !!state.maskEnabled);
-    lbMask.textContent = state.maskEnabled ? tr("Maska", "Mask ON") : tr("Maska OFF", "Mask OFF");
-
-    // Settings button
-    btnSettings.classList.toggle("active-accent", !!state.drawerOpen);
-    lbSettings.textContent = tr("Nastavitve", "Settings");
-
-    // Drawer texts
+    // Settings Drawer
     lblDrawerTitle.textContent = tr("⚙️ Nastavitve AR SkyView", "⚙️ AR SkyView Settings");
     lblMaskSens.textContent = tr("Občutljivost maske", "Mask sensitivity");
     lblNorthOffset.textContent = tr("Poravnava severa [°]", "North alignment [°]");
-    btnCenterNorth.textContent = tr("🧭 Centriraj sever", "🧭 Center North");
+    btnCenterNorth.textContent = tr("↺ Ponastavi (0°)", "↺ Reset (0°)");
     lblLens.textContent = tr("Objektiv", "Lens");
     btnLens1x.classList.toggle("active", state.hfov_deg < 85);
     btnLens05x.classList.toggle("active", state.hfov_deg >= 85);
-    btnTimeLive.textContent = tr("🔴 V živo", "🔴 Live");
-    btnTimeAnim.textContent = state.timeAnimRunning ? tr("⏸️ Pavza", "⏸️ Pause") : tr("🕒 Animacija", "🕒 Animate");
-    btnTimeLive.classList.toggle("active", !state.timeAnimRunning && state.timeOffsetMin === 0);
-    btnTimeAnim.classList.toggle("active", state.timeAnimRunning || state.timeOffsetMin !== 0);
     btnGps.textContent = tr("📍 Moja GPS lokacija", "📍 My GPS location");
     if (!state.mediaRecorder) {
       btnRecord.textContent = tr("🎥 Snemaj AR video", "🎥 Record AR video");
@@ -803,7 +886,7 @@
     hudToast.classList.toggle("warn", !!isWarn);
     hudToast.classList.add("show");
     if (state.toastTimer) clearTimeout(state.toastTimer);
-    state.toastTimer = setTimeout(() => hudToast.classList.remove("show"), 2600);
+    state.toastTimer = setTimeout(() => hudToast.classList.remove("show"), 2800);
   }
 
   function triggerFlash() {
@@ -827,7 +910,6 @@
 
   // ---------------------------------------------------------------------------
   // Gimbal-Lock-Free 3D ENU Camera-Plane Dot-Product Projection
-  // Automatically supports full camera roll (sideways tilt) and zenith (+90°)!
   // ---------------------------------------------------------------------------
   function getActiveCameraBasis() {
     if (state.sensorModeEnabled && state.sensorReceiving && state.basisInitialized) {
@@ -867,13 +949,16 @@
     return Number(arr[idx]) || 0;
   }
 
-  // Interpolate satellite position along its +-60 min arc when time scrubber is active
-  function getSatAzElAtOffset(sat, offsetMin) {
-    if (!offsetMin || !Array.isArray(sat.arc) || sat.arc.length < 2) {
+  // Interpolate satellite position along its +-60 min arc from animClockMin relative to sim_time_min
+  function getSatAzElAtClock(sat) {
+    const deltaMin = state.animClockMin - state.sim_time_min;
+    if (Math.abs(deltaMin) < 0.5 || !Array.isArray(sat.arc) || sat.arc.length < 2) {
       return { az: Number(sat.az_deg), el: Number(sat.el_deg) };
     }
     const n = sat.arc.length;
-    const tNorm = Math.max(0, Math.min(1, (offsetMin + 60) / 120));
+    // Map deltaMin smoothly across the available +-60 min orbit arc (wrapping smoothly for 24h playback)
+    const wrapped = ((((deltaMin + 60) % 120) + 120) % 120);
+    const tNorm = Math.max(0, Math.min(1, wrapped / 120));
     const pos = tNorm * (n - 1);
     const i0 = Math.floor(pos);
     const i1 = Math.min(n - 1, i0 + 1);
@@ -882,9 +967,10 @@
     const el0 = Number(sat.arc[i0][1]);
     const az1 = Number(sat.arc[i1][0]);
     const el1 = Number(sat.arc[i1][1]);
-    const az = normAz(az0 + deltaAz(az1, az0) * frac);
-    const el = el0 + (el1 - el0) * frac;
-    return { az, el };
+    return {
+      az: normAz(az0 + deltaAz(az1, az0) * frac),
+      el: el0 + (el1 - el0) * frac,
+    };
   }
 
   function drawBackgroundOnly(targetCtx, viewW, viewH, includeCamera, basisOpt) {
@@ -1096,7 +1182,7 @@
         out[p] = 220;
         out[p + 1] = 38;
         out[p + 2] = 38;
-        out[p + 3] = 87; // rgba(220, 38, 38, 0.34)
+        out[p + 3] = 87;
       } else {
         out[p + 3] = 0;
       }
@@ -1152,7 +1238,7 @@
       targetCtx.stroke();
     }
 
-    // 3. True 3D Projected Elevation Circles (0°, 15°, 30°, 45°, 60°, 75°) — tilt/roll accurate!
+    // 3. 3D Projected Elevation Circles (0°, 15°, 30°, 45°, 60°, 75°)
     targetCtx.lineWidth = 1;
     targetCtx.font = "11px sans-serif";
     targetCtx.textAlign = "left";
@@ -1168,7 +1254,7 @@
         if (!p) { started = false; continue; }
         if (!started) { targetCtx.moveTo(p.x, p.y); started = true; }
         else { targetCtx.lineTo(p.x, p.y); }
-        if (!labelPt && p.x >= 8 && p.x <= 70 && p.y >= 46 && p.y <= viewH - 66) {
+        if (!labelPt && p.x >= 8 && p.x <= 70 && p.y >= 64 && p.y <= viewH - 68) {
           labelPt = p;
         }
       }
@@ -1180,7 +1266,7 @@
       }
     }
 
-    // 4. Cardinal Azimuth Meridians & Horizon Labels (3D projected)
+    // 4. Cardinal Azimuth Meridians & Horizon Labels
     const cList = state.lang === "en"
       ? [[0, "N"], [45, "NE"], [90, "E"], [135, "SE"], [180, "S"], [225, "SW"], [270, "W"], [315, "NW"]]
       : [[0, "S (0°)"], [45, "SV"], [90, "V"], [135, "JV"], [180, "J"], [225, "JZ"], [270, "Z"], [315, "SZ"]];
@@ -1197,7 +1283,7 @@
       }
       targetCtx.stroke();
       const p0 = projectToScreen(az, 0, viewW, viewH, basis);
-      if (p0 && p0.x >= 16 && p0.x <= viewW - 16 && p0.y >= 42 && p0.y <= viewH - 64) {
+      if (p0 && p0.x >= 16 && p0.x <= viewW - 16 && p0.y >= 64 && p0.y <= viewH - 68) {
         targetCtx.fillStyle = az === 0 ? "#f87171" : "#e2e8f0";
         targetCtx.font = "bold 11px sans-serif";
         targetCtx.fillText(lbl, p0.x, p0.y + 13);
@@ -1206,7 +1292,7 @@
 
     // Zenith marker (+90°)
     const pZen = projectToScreen(0, 90, viewW, viewH, basis);
-    if (pZen && pZen.x >= 12 && pZen.x <= viewW - 12 && pZen.y >= 42 && pZen.y <= viewH - 64) {
+    if (pZen && pZen.x >= 12 && pZen.x <= viewW - 12 && pZen.y >= 64 && pZen.y <= viewH - 68) {
       targetCtx.strokeStyle = "rgba(56, 189, 248, 0.7)";
       targetCtx.lineWidth = 1.4;
       targetCtx.beginPath();
@@ -1217,12 +1303,12 @@
       targetCtx.fillText("Z 90°", pZen.x, pZen.y - 11);
     }
 
-    // 5. GNSS Satellites + Orbit Arcs with live per-satellite obstacle-mask visibility!
+    // 5. GNSS Satellites + Orbit Arcs
     let inFrameVisible = 0;
     let inFrameTotal = 0;
     for (const sat of state.satellites) {
       const col = CONST_COLORS[sat.constellation] || "#38bdf8";
-      const pos = getSatAzElAtOffset(sat, state.timeOffsetMin);
+      const pos = getSatAzElAtClock(sat);
       const pt = projectToScreen(pos.az, pos.el, viewW, viewH, basis);
       const inBounds = !!(pt && pt.x >= 0 && pt.x <= viewW && pt.y >= 0 && pt.y <= viewH);
 
@@ -1301,12 +1387,12 @@
     state.in_frame_visible = inFrameVisible;
     state.in_frame_total = inFrameTotal;
 
-    // 6. Guided 360° Target Rings & Alignment Lock (only when Guided 360° mode is ON and live rendering)
+    // 6. Guided 360° Target Rings & Alignment Lock
     if (state.guided360Active && targetCtx === ctx) {
       renderGuided360Overlay(targetCtx, viewW, viewH, basis, dispAz, dispEl, performance.now());
     }
 
-    // Subtle Center Reticle
+    // Center Reticle
     const cx = viewW * 0.5;
     const cy = viewH * 0.5;
     targetCtx.strokeStyle = state.guided360Active && state.guidedLockIdx >= 0
@@ -1371,14 +1457,11 @@
       }
 
       const isAligned = !t.captured && Math.abs(dAz) <= 9.0 && Math.abs(dEl) <= 8.0;
-      if (isAligned && !lockedTarget) {
-        lockedTarget = t;
-      }
+      if (isAligned && !lockedTarget) lockedTarget = t;
 
       if (!pt) continue;
 
       if (t.captured) {
-        // Captured sector: solid green checkmark badge
         targetCtx.save();
         targetCtx.beginPath();
         targetCtx.arc(pt.x, pt.y, 20, 0, Math.PI * 2);
@@ -1394,7 +1477,6 @@
         targetCtx.fillText("✓", pt.x, pt.y + 1);
         targetCtx.restore();
       } else {
-        // Uncaptured target ring: glowing cyan (or bright green when aligned)
         targetCtx.save();
         const ringCol = isAligned ? "#22c55e" : "#22d3ee";
         targetCtx.shadowColor = ringCol;
@@ -1405,7 +1487,6 @@
         targetCtx.strokeStyle = ringCol;
         targetCtx.stroke();
 
-        // Inner subtle dot & sector number
         targetCtx.shadowBlur = 0;
         targetCtx.beginPath();
         targetCtx.arc(pt.x, pt.y, 4, 0, Math.PI * 2);
@@ -1418,7 +1499,6 @@
         targetCtx.textBaseline = "top";
         targetCtx.fillText(`#${t.sector_idx + 1} (${t.az_deg}°)`, pt.x, pt.y + 30);
 
-        // Smooth circular hold-to-capture progress arc (0.9 s steady hold)
         if (isAligned && state.guidedLockIdx === t.sector_idx && state.guidedLockStartMs > 0) {
           const prog = Math.min(1.0, (nowMs - state.guidedLockStartMs) / 900.0);
           targetCtx.beginPath();
@@ -1431,8 +1511,7 @@
       }
     }
 
-    // Update alignment lock timer & auto-capture after 0.9 s steady hold
-    if (lockedTarget) {
+    if (lockedTarget && state.cameraActive) {
       if (state.guidedLockIdx !== lockedTarget.sector_idx) {
         state.guidedLockIdx = lockedTarget.sector_idx;
         state.guidedLockStartMs = nowMs;
@@ -1446,11 +1525,10 @@
       state.guidedLockStartMs = 0;
     }
 
-    // Update top-center directional guidance pill
     if (!nearest) {
       guidedPill.classList.add("locked");
       const nTot = state.guidedTargets.length;
-      guidedPill.textContent = tr(`✅ Vseh ${nTot}/${nTot} sektorjev zajetih!`, `✅ All ${nTot}/${nTot} sectors captured!`);
+      guidedPill.textContent = tr(`✅ Vseh ${nTot}/${nTot} zajetih!`, `✅ All ${nTot}/${nTot} captured!`);
     } else if (lockedTarget) {
       guidedPill.classList.add("locked");
       guidedPill.textContent = tr("🎯 Poravnano! Držite mirno ...", "🎯 Aligned! Hold steady...");
@@ -1471,13 +1549,17 @@
   }
 
   function captureGuidedSector(sectorIdx) {
+    // Hard guard: never capture blank virtual-sky frames when camera is OFF
+    if (!state.cameraActive) {
+      showToast(tr("📷 Za 360° zajem je potrebna vklopljena kamera.", "📷 Camera must be ON for 360° capture."), true);
+      return;
+    }
     const t = state.guidedTargets.find((x) => x.sector_idx === sectorIdx);
     if (!t || t.captured) return;
 
     const rect = rootEl.getBoundingClientRect();
     const srcW = Math.max(320, Math.round(rect.width));
     const srcH = Math.max(240, Math.round(rect.height));
-    // Strict 1 GB RAM safety: max 960 px wide, JPEG quality 0.80 (~90–140 KB per photo)
     const maxW = 960;
     const scale = Math.min(1, maxW / srcW);
     const outW = Math.max(320, Math.round(srcW * scale));
@@ -1567,11 +1649,9 @@
       if (!state.lastAnimMs) state.lastAnimMs = nowMs;
       const dtSec = (nowMs - state.lastAnimMs) / 1000;
       state.lastAnimMs = nowMs;
-      state.timeOffsetMin += dtSec * 8.0; // smooth 8 min/sec playback
-      if (state.timeOffsetMin > 60) state.timeOffsetMin = -60;
-      sliderTimeScrub.value = String(Math.round(state.timeOffsetMin));
-      const m = Math.round(state.timeOffsetMin);
-      valTimeScrub.textContent = (m >= 0 ? "+" : "") + m + " min";
+      state.animClockMin = (state.animClockMin + dtSec * 10.0) % 1440;
+      sliderAnimTime.value = String(Math.floor(state.animClockMin / 5) * 5);
+      animClockEl.textContent = formatClock(state.animClockMin);
     }
     if (state.maskEnabled && nowMs - lastMaskRunMs >= 120) {
       lastMaskRunMs = nowMs;
@@ -1583,7 +1663,8 @@
   }
 
   // ---------------------------------------------------------------------------
-  // Stargazing-App-Grade W3C Z-X'-Y'' 3D Rotation Matrix + iOS Gyro-North Fusion
+  // Cross-Platform Android (deviceorientationabsolute) + iOS (webkitCompassHeading)
+  // W3C Z-X'-Y'' 3D Rotation Matrix + Smooth 3D ENU Vector Filtering
   // ---------------------------------------------------------------------------
   function computeCameraBasisFromDeviceOrientation(alphaDeg, betaDeg, gammaDeg, webkitHeading, webkitAccuracy) {
     const a = alphaDeg * D2R;
@@ -1593,8 +1674,6 @@
     const cB = Math.cos(b), sB = Math.sin(b);
     const cG = Math.cos(g), sG = Math.sin(g);
 
-    // W3C Z-X'-Y'' Rotation Matrix M = Rz(alpha) * Rx(beta) * Ry(gamma)
-    // Columns map device (x_dev, y_dev, z_dev) -> World ENU (East, North, Up)
     const m00 = cA * cG - sA * sB * sG;
     const m10 = sA * cG + cA * sB * sG;
     const m20 = -cB * sG;
@@ -1607,14 +1686,11 @@
     const m12 = sA * sG - cA * sB * cG;
     const m22 = cB * cG;
 
-    // Compensate for screen.orientation.angle (Portrait 0°, Landscape 90° / -90° / 270°)
     const scrDeg = getScreenOrientationAngle();
     const sr = scrDeg * D2R;
     const cS = Math.cos(sr);
     const sS = Math.sin(sr);
 
-    // Rear camera basis in device frame:
-    // f_dev = (0, 0, -1), r_dev = (cos(sr), -sin(sr), 0), u_dev = (sin(sr), cos(sr), 0)
     let f_world = [-m02, -m12, -m22];
     let r_world = [
       m00 * cS - m01 * sS,
@@ -1627,8 +1703,7 @@
       m20 * sS + m21 * cS,
     ];
 
-    // iOS Safari gyro-stabilized magnetic North fusion (iosNorthOffset):
-    // Only update magnetic offset when phone is NOT near zenith gimbal lock (pitch < 65°)
+    // iOS Safari gyro-stabilized North fusion (iosNorthOffset); Android uses absolute alpha directly
     if (typeof webkitHeading === "number" && !isNaN(webkitHeading)) {
       const pitchDeg = Math.asin(Math.max(-1, Math.min(1, f_world[2]))) * R2D;
       const accOk = typeof webkitAccuracy !== "number" || isNaN(webkitAccuracy) || webkitAccuracy < 50;
@@ -1640,7 +1715,6 @@
           state.iosNorthOffset = targetOffset;
           state.iosNorthOffsetInit = true;
         } else {
-          // Very gentle circular low-pass filter (0.04) -> butter-smooth gyro + true magnetic North
           state.iosNorthOffset = deltaAz(
             state.iosNorthOffset + deltaAz(targetOffset, state.iosNorthOffset) * 0.04,
             0
@@ -1659,11 +1733,20 @@
     };
   }
 
-  function handleOrientation(ev) {
+  function handleOrientation(ev, isAbsoluteEvent) {
     if (!state.sensorModeEnabled) return;
     if (ev.alpha === null || ev.beta === null || typeof ev.alpha !== "number" || typeof ev.beta !== "number") {
       return;
     }
+    const hasWebkitCompass = typeof ev.webkitCompassHeading === "number" && !isNaN(ev.webkitCompassHeading);
+
+    // Android Chrome true-North lock: once deviceorientationabsolute arrives, ignore relative deviceorientation!
+    if ((isAbsoluteEvent || ev.absolute === true) && !hasWebkitCompass) {
+      state.hasAbsoluteOrientation = true;
+    } else if (state.hasAbsoluteOrientation && !isAbsoluteEvent && ev.absolute !== true && !hasWebkitCompass) {
+      return;
+    }
+
     const gamma = typeof ev.gamma === "number" && !isNaN(ev.gamma) ? ev.gamma : 0;
     const next = computeCameraBasisFromDeviceOrientation(
       ev.alpha,
@@ -1685,7 +1768,6 @@
       }
       updateLabels();
     } else {
-      // Smooth 3D unit vectors directly in Cartesian ENU space -> ZERO 0°/360° wraparound jumps!
       const fBlend = vecNorm([
         0.75 * state.camF[0] + 0.25 * next.f[0],
         0.75 * state.camF[1] + 0.25 * next.f[1],
@@ -1703,10 +1785,12 @@
       state.camU = uOrtho;
     }
 
-    // Keep scalar azimuth/pitch synced for telemetry & seamless switch to manual mode
     state.azimuth_deg = normAz(Math.atan2(state.camF[0], state.camF[1]) * R2D);
     state.pitch_deg = Math.max(-20, Math.min(90, Math.asin(Math.max(-1, Math.min(1, state.camF[2]))) * R2D));
   }
+
+  const onAbsOrientation = (ev) => handleOrientation(ev, true);
+  const onRelOrientation = (ev) => handleOrientation(ev, false);
 
   async function enableOrientationSensors(userInitiated) {
     if (typeof DeviceOrientationEvent === "undefined") {
@@ -1730,15 +1814,13 @@
       }
       state.sensorModeEnabled = true;
       if (!state.sensorListenersBound) {
-        window.addEventListener("deviceorientationabsolute", handleOrientation, true);
-        window.addEventListener("deviceorientation", handleOrientation, true);
+        window.addEventListener("deviceorientationabsolute", onAbsOrientation, true);
+        window.addEventListener("deviceorientation", onRelOrientation, true);
         state.sensorListenersBound = true;
       }
       if (state.sensorFallbackTimer) clearTimeout(state.sensorFallbackTimer);
       state.sensorFallbackTimer = setTimeout(() => {
-        if (!state.sensorReceiving) {
-          updateLabels();
-        }
+        if (!state.sensorReceiving) updateLabels();
       }, 1500);
       updateLabels();
     } catch (err) {
@@ -1748,49 +1830,11 @@
     }
   }
 
-  // Touch-drag: full pan/tilt in Manual mode, or gentle azimuth fine-tuning when Sensors are ON
-  canvas.addEventListener("pointerdown", (e) => {
-    state.dragging = true;
-    state.lastX = e.clientX;
-    state.lastY = e.clientY;
-    canvas.setPointerCapture(e.pointerId);
-  });
-  canvas.addEventListener("pointermove", (e) => {
-    if (!state.dragging) return;
-    const dx = e.clientX - state.lastX;
-    const dy = e.clientY - state.lastY;
-    state.lastX = e.clientX;
-    state.lastY = e.clientY;
-    if (state.sensorModeEnabled && state.sensorReceiving) {
-      state.manualAzOffset = deltaAz(state.manualAzOffset - dx * 0.18, 0);
-      sliderNorthOffset.value = String(Math.round(state.manualAzOffset));
-      valNorthOffset.textContent = `${Math.round(state.manualAzOffset)}°`;
-    } else {
-      state.azimuth_deg = normAz(state.azimuth_deg - dx * 0.25);
-      state.pitch_deg = Math.max(-10, Math.min(89, state.pitch_deg + dy * 0.22));
-    }
-  });
-  canvas.addEventListener("pointerup", () => { state.dragging = false; });
-  canvas.addEventListener("pointercancel", () => { state.dragging = false; });
-
-  // 1. Camera Button
-  btnCamera.addEventListener("click", async () => {
-    if (state.cameraActive) {
-      if (videoEl.srcObject) {
-        videoEl.srcObject.getTracks().forEach((t) => t.stop());
-        videoEl.srcObject = null;
-      }
-      videoEl.style.display = "none";
-      state.cameraActive = false;
-      updateLabels();
-      return;
-    }
-    if (state.sensorModeEnabled) {
-      enableOrientationSensors(true);
-    }
+  // Camera start/stop helper (reused by both Camera button and Guided 360° auto-start!)
+  async function startCameraStream() {
+    if (state.cameraActive) return true;
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      showToast(tr("Kamera ni podprta v tem brskalniku.", "Camera is not supported in this browser."), true);
-      return;
+      return false;
     }
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
@@ -1803,12 +1847,64 @@
       state.cameraActive = true;
       lastMaskRunMs = 0;
       updateLabels();
+      return true;
     } catch (err) {
-      showToast(tr("Dostop do kamere zavrnjen.", "Camera permission denied."), true);
+      return false;
     }
+  }
+
+  function stopCameraStream() {
+    if (videoEl.srcObject) {
+      videoEl.srcObject.getTracks().forEach((t) => t.stop());
+      videoEl.srcObject = null;
+    }
+    videoEl.style.display = "none";
+    state.cameraActive = false;
+    if (state.guided360Active) {
+      state.guided360Active = false;
+      if (state.guidedAutoSubmitTimer) {
+        clearTimeout(state.guidedAutoSubmitTimer);
+        state.guidedAutoSubmitTimer = null;
+      }
+    }
+    updateLabels();
+  }
+
+  // Touch-drag ONLY enabled in Manual mode (locked when live sensors are active so heading NEVER corrupts!)
+  canvas.addEventListener("pointerdown", (e) => {
+    if (state.sensorModeEnabled && state.sensorReceiving) return;
+    state.dragging = true;
+    state.lastX = e.clientX;
+    state.lastY = e.clientY;
+    canvas.setPointerCapture(e.pointerId);
+  });
+  canvas.addEventListener("pointermove", (e) => {
+    if (!state.dragging) return;
+    if (state.sensorModeEnabled && state.sensorReceiving) {
+      state.dragging = false;
+      return;
+    }
+    const dx = e.clientX - state.lastX;
+    const dy = e.clientY - state.lastY;
+    state.lastX = e.clientX;
+    state.lastY = e.clientY;
+    state.azimuth_deg = normAz(state.azimuth_deg - dx * 0.25);
+    state.pitch_deg = Math.max(-10, Math.min(89, state.pitch_deg + dy * 0.22));
+  });
+  canvas.addEventListener("pointerup", () => { state.dragging = false; });
+  canvas.addEventListener("pointercancel", () => { state.dragging = false; });
+
+  // Top Pill 1: Obstacle Mask Toggle
+  btnMask.addEventListener("click", () => {
+    state.maskEnabled = !state.maskEnabled;
+    if (state.maskEnabled) {
+      lastMaskRunMs = 0;
+      computeLiveObstacleMask();
+    }
+    updateLabels();
   });
 
-  // 2. Real Sensors Toggle Button (Senzorji: VKLOP <-> Ročno)
+  // Top Pill 2: Sensors <-> Manual Toggle
   btnSensors.addEventListener("click", async () => {
     if (state.sensorModeEnabled && state.sensorReceiving) {
       state.sensorModeEnabled = false;
@@ -1826,104 +1922,67 @@
     }
   });
 
-  // 3. Obstacle Mask Toggle
-  btnMask.addEventListener("click", () => {
-    state.maskEnabled = !state.maskEnabled;
-    if (state.maskEnabled) {
-      lastMaskRunMs = 0;
-      computeLiveObstacleMask();
-    }
-    updateLabels();
-  });
-
-  // 5. Settings Drawer Toggle
-  function setDrawerOpen(open) {
-    state.drawerOpen = !!open;
-    settingsDrawer.classList.toggle("open", state.drawerOpen);
-    updateLabels();
-  }
-  btnSettings.addEventListener("click", () => setDrawerOpen(!state.drawerOpen));
-  btnDrawerClose.addEventListener("click", () => setDrawerOpen(false));
-
-  // Drawer controls
-  sliderMaskSens.addEventListener("input", () => {
-    state.maskSensitivity = parseFloat(sliderMaskSens.value) || 0.0;
-    valMaskSens.textContent = state.maskSensitivity.toFixed(1);
-    if (state.maskEnabled) computeLiveObstacleMask();
-  });
-
-  sliderNorthOffset.addEventListener("input", () => {
-    state.manualAzOffset = parseFloat(sliderNorthOffset.value) || 0.0;
-    valNorthOffset.textContent = `${Math.round(state.manualAzOffset)}°`;
-  });
-
-  btnCenterNorth.addEventListener("click", () => {
-    state.manualAzOffset = 0.0;
-    state.iosNorthOffsetInit = false;
-    sliderNorthOffset.value = "0";
-    valNorthOffset.textContent = "0°";
-    showToast(tr("🧭 Sever centriran (odmik 0°).", "🧭 North centered (0° offset)."), false);
-  });
-
-  btnLens1x.addEventListener("click", () => {
-    state.hfov_deg = 68.0;
-    state._lensUserChanged = true;
-    updateLabels();
-    showToast(tr("Objektiv: 1× (68° HFOV)", "Lens: 1× (68° HFOV)"), false);
-  });
-  btnLens05x.addEventListener("click", () => {
-    state.hfov_deg = 104.0;
-    state._lensUserChanged = true;
-    updateLabels();
-    showToast(tr("Objektiv: 0.5× ultra-širokokotni (104° HFOV)", "Lens: 0.5× ultra-wide (104° HFOV)"), false);
-  });
-
-  btnTimeLive.addEventListener("click", () => {
-    state.timeAnimRunning = false;
-    state.timeOffsetMin = 0;
-    sliderTimeScrub.value = "0";
-    valTimeScrub.textContent = "+0 min";
-    updateLabels();
-  });
-  btnTimeAnim.addEventListener("click", () => {
-    state.timeAnimRunning = !state.timeAnimRunning;
-    state.lastAnimMs = 0;
-    updateLabels();
-  });
-  sliderTimeScrub.addEventListener("input", () => {
-    state.timeAnimRunning = false;
-    state.timeOffsetMin = parseFloat(sliderTimeScrub.value) || 0;
-    const m = Math.round(state.timeOffsetMin);
-    valTimeScrub.textContent = (m >= 0 ? "+" : "") + m + " min";
-    updateLabels();
-  });
-
-  btnGps.addEventListener("click", () => {
-    if (!navigator.geolocation) {
-      showToast(tr("GPS lokacija ni podprta.", "GPS geolocation unavailable."), true);
+  // Bottom 1: Camera Button
+  btnCamera.addEventListener("click", async () => {
+    if (state.cameraActive) {
+      stopCameraStream();
       return;
     }
-    showToast(tr("📍 Pridobivam GPS lokacijo ...", "📍 Getting GPS location..."), false);
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        state.lat = pos.coords.latitude;
-        state.lon = pos.coords.longitude;
-        showToast(`📍 ${state.lat.toFixed(5)}°, ${state.lon.toFixed(5)}°`, false);
-        setComponentValue({
-          event: "gps_update",
-          lat: Math.round(state.lat * 1e6) / 1e6,
-          lon: Math.round(state.lon * 1e6) / 1e6,
-          ts: Date.now(),
-        });
-      },
-      () => {
-        showToast(tr("Dostop do GPS lokacije zavrnjen.", "GPS permission denied."), true);
-      },
-      { enableHighAccuracy: true, timeout: 10000 }
-    );
+    if (state.sensorModeEnabled) enableOrientationSensors(true);
+    const ok = await startCameraStream();
+    if (!ok) {
+      showToast(tr("📷 Dostop do kamere zavrnjen ali kamera ni podprta.", "📷 Camera permission denied or unavailable."), true);
+    }
   });
 
-  // 4. Shutter Capture (clean + annotated AR, max 1280 px, JPEG q=0.82)
+  // Bottom 2: Guided 360° Toggle (REQUIRES & AUTO-STARTS Camera + Sensors!)
+  btnGuided360.addEventListener("click", async () => {
+    if (state.guided360Active) {
+      state.guided360Active = false;
+      if (state.guidedAutoSubmitTimer) {
+        clearTimeout(state.guidedAutoSubmitTimer);
+        state.guidedAutoSubmitTimer = null;
+      }
+      updateLabels();
+      return;
+    }
+    // Auto-start rear camera & sensors before allowing 360° capture
+    if (state.sensorModeEnabled) enableOrientationSensors(true);
+    if (!state.cameraActive) {
+      const camOk = await startCameraStream();
+      if (!camOk) {
+        showToast(tr("📷 Za 360° zajem je potrebna vklopljena kamera.", "📷 Camera must be enabled for 360° capture."), true);
+        return;
+      }
+    }
+    setDrawerOpen(false);
+    state.animBarOpen = false;
+    state.guided360Active = true;
+    initGuidedTargets();
+    const nTot = state.guidedTargets.length;
+    showToast(tr(`🎯 Vodeni 360° zajem (${nTot} sektorjev): sledite krogom.`, `🎯 Guided 360° (${nTot} sectors): follow rings.`), false);
+    updateLabels();
+  });
+
+  btnGuidedUndo.addEventListener("click", () => {
+    if (state.guidedHistory.length === 0) return;
+    if (state.guidedAutoSubmitTimer) {
+      clearTimeout(state.guidedAutoSubmitTimer);
+      state.guidedAutoSubmitTimer = null;
+    }
+    const lastIdx = state.guidedHistory.pop();
+    const t = state.guidedTargets.find((x) => x.sector_idx === lastIdx);
+    if (t) {
+      t.captured = false;
+      t.jpg_b64 = null;
+    }
+    updateLabels();
+    showToast(tr(`↩ Sektor #${lastIdx + 1} razveljavljen.`, `↩ Sector #${lastIdx + 1} undone.`), false);
+  });
+
+  btnGuidedFinish.addEventListener("click", submitGuided360Batch);
+
+  // Bottom 3: Center Shutter Button
   function captureSnapshots() {
     const rect = rootEl.getBoundingClientRect();
     const srcW = Math.max(320, Math.round(rect.width));
@@ -1975,9 +2034,13 @@
       ar_jpg_b64: arB64,
     });
   }
+
   btnCapture.addEventListener("click", () => {
     if (state.guided360Active) {
-      // Manual tap override: capture nearest uncaptured target immediately
+      if (!state.cameraActive) {
+        showToast(tr("📷 Za 360° zajem je potrebna vklopljena kamera.", "📷 Camera must be ON for 360° capture."), true);
+        return;
+      }
       const basis = getActiveCameraBasis();
       const dispAz = normAz(Math.atan2(basis.f[0], basis.f[1]) * R2D);
       const dispEl = Math.asin(Math.max(-1, Math.min(1, basis.f[2]))) * R2D;
@@ -1988,57 +2051,115 @@
         const d = Math.hypot(deltaAz(t.az_deg, dispAz), t.pitch_deg - dispEl);
         if (d < bestD) { bestD = d; best = t; }
       }
-      if (best) {
-        captureGuidedSector(best.sector_idx);
-      } else {
-        submitGuided360Batch();
-      }
+      if (best) captureGuidedSector(best.sector_idx);
+      else submitGuided360Batch();
       return;
     }
     captureSnapshots();
   });
 
-  // Guided 360° Mode toggle, Undo, and Build 360° Mask buttons
-  btnGuided360.addEventListener("click", () => {
-    state.guided360Active = !state.guided360Active;
-    if (state.guided360Active) {
+  // Bottom 4: Direct ▶ Animacija Toggle & Floating Time Scrubber
+  btnAnim.addEventListener("click", () => {
+    state.animBarOpen = !state.animBarOpen;
+    if (state.animBarOpen) {
       setDrawerOpen(false);
-      initGuidedTargets();
-      const nTot = state.guidedTargets.length;
-      showToast(tr(`🎯 Vodeni 360° zajem (${nTot} sektorjev): sledite modrim krogom.`, `🎯 Guided 360° (${nTot} sectors): follow cyan rings.`), false);
-    } else if (state.guidedAutoSubmitTimer) {
-      clearTimeout(state.guidedAutoSubmitTimer);
-      state.guidedAutoSubmitTimer = null;
+      state.timeAnimRunning = true;
+      state.lastAnimMs = 0;
+    } else {
+      state.timeAnimRunning = false;
     }
     updateLabels();
   });
-
-  btnGuidedUndo.addEventListener("click", () => {
-    if (state.guidedHistory.length === 0) return;
-    if (state.guidedAutoSubmitTimer) {
-      clearTimeout(state.guidedAutoSubmitTimer);
-      state.guidedAutoSubmitTimer = null;
-    }
-    const lastIdx = state.guidedHistory.pop();
-    const t = state.guidedTargets.find((x) => x.sector_idx === lastIdx);
-    if (t) {
-      t.captured = false;
-      t.jpg_b64 = null;
-    }
+  btnAnimPlay.addEventListener("click", () => {
+    state.timeAnimRunning = !state.timeAnimRunning;
+    state.lastAnimMs = 0;
     updateLabels();
-    showToast(tr(`↩ Sektor #${lastIdx + 1} razveljavljen.`, `↩ Sector #${lastIdx + 1} undone.`), false);
+  });
+  sliderAnimTime.addEventListener("input", () => {
+    state.timeAnimRunning = false;
+    state.animClockMin = parseFloat(sliderAnimTime.value) || 0;
+    animClockEl.textContent = formatClock(state.animClockMin);
+    updateLabels();
+  });
+  btnAnimLive.addEventListener("click", () => {
+    state.timeAnimRunning = false;
+    state.animClockMin = state.sim_time_min;
+    sliderAnimTime.value = String(Math.floor(state.animClockMin / 5) * 5);
+    animClockEl.textContent = formatClock(state.animClockMin);
+    updateLabels();
   });
 
-  btnGuidedFinish.addEventListener("click", submitGuided360Batch);
+  // Bottom 5: Settings Drawer Toggle
+  function setDrawerOpen(open) {
+    state.drawerOpen = !!open;
+    settingsDrawer.classList.toggle("open", state.drawerOpen);
+    updateLabels();
+  }
+  btnSettings.addEventListener("click", () => setDrawerOpen(!state.drawerOpen));
+  btnDrawerClose.addEventListener("click", () => setDrawerOpen(false));
 
-  // Client-side AR Video Recording (canvas.captureStream(24) + MediaRecorder)
+  // Settings Drawer Controls
+  sliderMaskSens.addEventListener("input", () => {
+    state.maskSensitivity = parseFloat(sliderMaskSens.value) || 0.0;
+    valMaskSens.textContent = state.maskSensitivity.toFixed(1);
+    if (state.maskEnabled) computeLiveObstacleMask();
+  });
+  sliderNorthOffset.addEventListener("input", () => {
+    state.manualAzOffset = parseFloat(sliderNorthOffset.value) || 0.0;
+    valNorthOffset.textContent = `${Math.round(state.manualAzOffset)}°`;
+  });
+  btnCenterNorth.addEventListener("click", () => {
+    state.manualAzOffset = 0.0;
+    state.iosNorthOffsetInit = false;
+    sliderNorthOffset.value = "0";
+    valNorthOffset.textContent = "0°";
+    showToast(tr("↺ Poravnava severa ponastavljena (0°).", "↺ North alignment reset (0°)."), false);
+  });
+  btnLens1x.addEventListener("click", () => {
+    state.hfov_deg = 68.0;
+    state._lensUserChanged = true;
+    updateLabels();
+    showToast(tr("Objektiv: 1× (68° HFOV)", "Lens: 1× (68° HFOV)"), false);
+  });
+  btnLens05x.addEventListener("click", () => {
+    state.hfov_deg = 104.0;
+    state._lensUserChanged = true;
+    updateLabels();
+    showToast(tr("Objektiv: 0.5× ultra-širokokotni (104° HFOV)", "Lens: 0.5× ultra-wide (104° HFOV)"), false);
+  });
+  btnGps.addEventListener("click", () => {
+    if (!navigator.geolocation) {
+      showToast(tr("GPS lokacija ni podprta.", "GPS geolocation unavailable."), true);
+      return;
+    }
+    showToast(tr("📍 Pridobivam GPS lokacijo ...", "📍 Getting GPS location..."), false);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        state.lat = pos.coords.latitude;
+        state.lon = pos.coords.longitude;
+        showToast(`📍 ${state.lat.toFixed(5)}°, ${state.lon.toFixed(5)}°`, false);
+        setComponentValue({
+          event: "gps_update",
+          lat: Math.round(state.lat * 1e6) / 1e6,
+          lon: Math.round(state.lon * 1e6) / 1e6,
+          ts: Date.now(),
+        });
+      },
+      () => {
+        showToast(tr("Dostop do GPS lokacije zavrnjen.", "GPS permission denied."), true);
+      },
+      { enableHighAccuracy: true, timeout: 10000 }
+    );
+  });
+
+  // Cross-Platform Client-side AR Video Recording (Android WebM + iOS MP4)
   function pickRecorderMime() {
     if (typeof MediaRecorder === "undefined" || typeof canvas.captureStream !== "function") {
       return { mime: "", ext: "webm" };
     }
     const candidates = [
-      { mime: "video/mp4", ext: "mp4" },
       { mime: "video/webm;codecs=vp8", ext: "webm" },
+      { mime: "video/mp4", ext: "mp4" },
       { mime: "video/webm", ext: "webm" },
     ];
     for (const c of candidates) {
@@ -2129,7 +2250,13 @@
     if (typeof args.lat === "number") state.lat = args.lat;
     if (typeof args.lon === "number") state.lon = args.lon;
     if (typeof args.planned_date === "string") state.planned_date = args.planned_date;
-    if (typeof args.sim_time_min === "number") state.sim_time_min = args.sim_time_min;
+    if (typeof args.sim_time_min === "number") {
+      if (!state.timeAnimRunning && !state.animBarOpen) {
+        state.animClockMin = args.sim_time_min;
+        sliderAnimTime.value = String(Math.floor(args.sim_time_min / 5) * 5);
+      }
+      state.sim_time_min = args.sim_time_min;
+    }
     if (typeof args.hfov_deg === "number" && !state._lensUserChanged) state.hfov_deg = args.hfov_deg;
     if (typeof args.elev_mask_deg === "number") state.elev_mask_deg = args.elev_mask_deg;
     if (typeof args.ar_svf_pct === "number") state.ar_svf_pct = args.ar_svf_pct;

@@ -144,6 +144,7 @@ def save_field_capture(
     *,
     username: str | None = None,
     guest_store: list[dict[str, Any]] | None = None,
+    note: str = "",
     base_users_dir: Path | None = None,
     sync_github: bool = True,
     max_captures: int = MAX_FIELD_CAPTURES,
@@ -153,7 +154,7 @@ def save_field_capture(
     Guards against duplicate saves on Streamlit reruns by checking ``capture_id``.
     Returns ``{"ok": bool, "status": str, "capture_id": str, "meta": dict, "message": str}``.
     """
-    meta = _build_capture_metadata(payload)
+    meta = _build_capture_metadata(payload, note=note)
     cid = meta["capture_id"]
     clean_bytes = _decode_b64_jpeg(payload.get("clean_jpg_b64")) or bytes(payload.get("clean_bytes") or b"")
     ar_bytes = _decode_b64_jpeg(payload.get("ar_jpg_b64")) or bytes(payload.get("ar_bytes") or b"")

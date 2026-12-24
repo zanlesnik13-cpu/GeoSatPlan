@@ -12008,12 +12008,18 @@ def _render_ws_gnss_ar_skyview_mode(
                 if lang == "sl"
                 else "⏳ Stitching 360° panorama, polar Skyplot & obstacle mask..."
             ):
-                g360_res = _ar_mod.process_guided_360_capture_batch(
-                    ar_event,
-                    username=logged_username or None,
-                    guest_store=guest_store,
-                    sync_github=True,
-                )
+                try:
+                    import importlib
+                    if not hasattr(_ar_mod, "process_guided_360_capture_batch"):
+                        importlib.reload(_ar_mod)
+                    g360_res = _ar_mod.process_guided_360_capture_batch(
+                        ar_event,
+                        username=logged_username or None,
+                        guest_store=guest_store,
+                        sync_github=True,
+                    )
+                except Exception as _g360_err:
+                    g360_res = {"ok": False, "message": f"Napaka pri sestavljanju 360° maske: {_g360_err}"}
             if g360_res.get("ok"):
                 st.session_state["_ar_guided_360_result"] = g360_res
                 st.toast(
