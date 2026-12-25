@@ -14992,6 +14992,7 @@ def _render_gnss_dop_tab(
         "gnss_res": gnss_res,
         "rinex_val": st.session_state.get("ws5_rinex_val_result"),
         "field_conditions": st.session_state.get("ws5_field_conditions"),
+        "cutoff_sensitivity": st.session_state.get("ws5_rinex_cutoff_sens"),
         "location_name": st.session_state.get("gnss_location_name") or gnss_res.get("station_id") or "GNSS",
     }
     el1, el2 = st.columns([1.6, 1.0])
@@ -16186,6 +16187,153 @@ def _render_gnss_rinex_validation_tab(
                 key="ws5_rinex_cn0_dl_csv",
             )
 
+    # ------------------------------------------------------------------
+    # Elevation Cutoff Sensitivity Analysis (5°–30°) + CSV & LaTeX Export
+    # ------------------------------------------------------------------
+    st.markdown("---")
+    st.markdown(f"#### {t('rinex_sens_title', lang=lang)}")
+    try:
+        from rinex_validation import (
+            build_sensitivity_csv as _build_sens_csv,
+            build_sensitivity_latex as _build_sens_latex,
+            compute_cutoff_sensitivity_analysis as _compute_cutoff_sens,
+        )
+
+        sens_res = _compute_cutoff_sens(val_res_cur, cutoffs=(5, 10, 15, 20, 25, 30))
+        st.session_state["ws5_rinex_cutoff_sens"] = sens_res
+        if sens_res.get("ok") and sens_res.get("rows"):
+            rec_c = sens_res.get("recommended_cutoff_deg")
+            reason_txt = str(sens_res.get("reason_en" if lang == "en" else "reason_sl") or "")
+            st.markdown(
+                f'<div style="background:#F0FDF4;border:1px solid #86EFAC;border-radius:10px;'
+                f'padding:10px 14px;margin:4px 0 12px 0;color:#166534;font-size:13.5px;">'
+                f'<b>🎯 {html.escape(reason_txt)}</b></div>',
+                unsafe_allow_html=True,
+            )
+
+            sens_df_raw = sens_res["df"]
+            # Dual-axis Plotly chart: Left = F1 [%] & Accuracy [%], Right = Mean PDOP & Mean Satellites
+            from plotly.subplots import make_subplots as _mk_sp_sens
+
+            fig_sens = _mk_sp_sens(specs=[[{"secondary_y": True}]])
+            x_cuts = sens_df_raw["cutoff_deg"].tolist()
+            fig_sens.add_trace(
+                go.Scatter(
+                    x=x_cuts,
+                    y=sens_df_raw["f1_pct"],
+                    mode="lines+markers",
+                    name="F1 [%]",
+                    line=dict(color="#16A34A", width=3),
+                    marker=dict(size=8),
+                ),
+                secondary_y=False,
+            )
+            fig_sens.add_trace(
+                go.Scatter(
+                    x=x_cuts,
+                    y=sens_df_raw["accuracy_pct"],
+                    mode="lines+markers",
+                    name="Točnost [%]" if lang == "sl" else "Accuracy [%]",
+                    line=dict(color="#0284C7", width=2.2, dash="dash"),
+                    marker=dict(size=7),
+                ),
+                secondary_y=False,
+            )
+            fig_sens.add_trace(
+                go.Scatter(
+                    x=x_cuts,
+                    y=sens_df_raw["mean_pdop"],
+                    mode="lines+markers",
+                    name="Povp. PDOP" if lang == "sl" else "Mean PDOP",
+                    line=dict(color="#D97706", width=2.5),
+                    marker=dict(size=7, symbol="diamond"),
+                ),
+                secondary_y=True,
+            )
+            fig_sens.add_trace(
+                go.Scatter(
+                    x=x_cuts,
+                    y=sens_df_raw["mean_sats"],
+                    mode="lines+markers",
+                    name="Povp. sateliti" if lang == "sl" else "Mean Satellites",
+                    line=dict(color="#7C3AED", width=2.0, dash="dot"),
+                    marker=dict(size=6, symbol="square"),
+                ),
+                secondary_y=True,
+            )
+            if rec_c is not None:
+                fig_sens.add_vline(
+                    x=rec_c,
+                    line_dash="dot",
+                    line_color="#15803D",
+                    line_width=2,
+                    annotation_text=f"★ {rec_c}°",
+                    annotation_position="top",
+                )
+            fig_sens.update_layout(
+                height=340,
+                margin=dict(l=45, r=48, t=38, b=38),
+                xaxis=dict(
+                    title="Kot odseka [°]" if lang == "sl" else "Elevation Cutoff [°]",
+                    tickvals=x_cuts,
+                    ticktext=[f"{c}°" for c in x_cuts],
+                    gridcolor="#E2E8F0",
+                ),
+                legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="center", x=0.5, font=dict(size=11)),
+                plot_bgcolor="#FFFFFF",
+                paper_bgcolor="#FFFFFF",
+            )
+            fig_sens.update_yaxes(title_text="F1 / Točnost [%]" if lang == "sl" else "F1 / Accuracy [%]", range=[0, 105], secondary_y=False, gridcolor="#E2E8F0")
+            fig_sens.update_yaxes(title_text="PDOP / Št. satelitov" if lang == "sl" else "PDOP / Satellites", secondary_y=True, showgrid=False)
+            st.plotly_chart(fig_sens, width="stretch", config=PLOTLY_TOUCH_SAFE_CONFIG, key="ws5_rinex_sens_plotly")
+
+            # Clean formatted table
+            sens_disp_rows: list[dict[str, Any]] = []
+            for sr in sens_res["rows"]:
+                star = " ★" if (rec_c is not None and sr["cutoff_deg"] == rec_c) else ""
+                row_d: dict[str, Any] = {
+                    ("Kot odseka [°]" if lang == "sl" else "Cutoff [°]"): f"{sr['cutoff_deg']}°{star}",
+                    ("Točnost [%]" if lang == "sl" else "Accuracy [%]"): sr["accuracy_pct"],
+                    "F1 [%]": sr["f1_pct"],
+                    ("Povp. sat." if lang == "sl" else "Mean Sats"): sr["mean_sats"],
+                    ("Min. sat." if lang == "sl" else "Min Sats"): sr["min_sats"],
+                    ("Izpad <4 [%]" if lang == "sl" else "Outage <4 [%]"): sr["outage_pct"],
+                    ("Povp. PDOP" if lang == "sl" else "Mean PDOP"): sr["mean_pdop"],
+                    "PDOP ≤ 3 [%]": sr["pdop_le3_pct"],
+                }
+                if sens_res.get("has_cn0"):
+                    row_d["Povp. C/N0 [dB-Hz]" if lang == "sl" else "Mean C/N0 [dB-Hz]"] = sr["mean_cn0_dbhz"]
+                    row_d["Šibki <32 [%]" if lang == "sl" else "Weak <32 [%]"] = sr["weak_cn0_pct"]
+                sens_disp_rows.append(row_d)
+            st.dataframe(pd.DataFrame(sens_disp_rows), hide_index=True, width="stretch")
+
+            _sens_csv_b = _build_sens_csv(sens_res)
+            _sens_tex_s = _build_sens_latex(sens_res)
+            _base_fn_sens = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(rmeta.get("filename") or "rinex"))
+            sd1, sd2 = st.columns(2)
+            with sd1:
+                st.download_button(
+                    t("rinex_sens_dl_csv", lang=lang),
+                    data=_sens_csv_b,
+                    file_name=f"RINEX_Obcutljivost_Cutoff_{_base_fn_sens}.csv",
+                    mime="text/csv",
+                    width="stretch",
+                    key="ws5_rinex_sens_dl_csv",
+                )
+            with sd2:
+                st.download_button(
+                    t("rinex_sens_dl_tex", lang=lang),
+                    data=_sens_tex_s.encode("utf-8"),
+                    file_name=f"RINEX_Obcutljivost_Cutoff_{_base_fn_sens}.tex",
+                    mime="application/x-tex",
+                    width="stretch",
+                    key="ws5_rinex_sens_dl_tex",
+                )
+            with st.expander(t("rinex_sens_latex_exp", lang=lang), expanded=False):
+                st.code(_sens_tex_s, language="latex")
+    except Exception as _sens_err:
+        st.caption(f"Analiza občutljivosti ni na voljo: {_sens_err}")
+
     # Exports + AI Assistant Integration
     ex_c1, ex_c2, ex_c3 = st.columns([1.0, 1.0, 1.3])
     csv_bytes = per_sat_df.to_csv(index=False).encode("utf-8-sig") if not per_sat_df.empty else b""
@@ -16281,6 +16429,7 @@ def _render_gnss_rinex_validation_tab(
             "gnss_res": _gnss_res_for_rep if isinstance(_gnss_res_for_rep, dict) and _gnss_res_for_rep else None,
             "rinex_val": val_res_cur,
             "field_conditions": st.session_state.get("ws5_field_conditions"),
+            "cutoff_sensitivity": st.session_state.get("ws5_rinex_cutoff_sens"),
         }
         _elab_html_b = build_geodetic_elaborat_html(_elab_ctx, lang=lang)
         _elab_md_b = build_geodetic_elaborat_md(_elab_ctx, lang=lang)

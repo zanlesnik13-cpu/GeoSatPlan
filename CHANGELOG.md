@@ -26,6 +26,22 @@ Kronološki pregled razvoja geodetske spletne platforme **GeoSat Plan**, urejen 
 
 ---
 
+## [2026-12-25] — Analiza občutljivosti kota odseka (`5°–30°`) v RINEX validaciji z izvozom `CSV` in `LaTeX (booktabs)`
+
+### Dodano (`Added`)
+- **Vektoriziran izračun občutljivosti kota odseka in izvozniki (`rinex_validation.py`):**
+  - Enoprehodni zajem kompaktnih `float32` polj od `≥ 5°` v `compare_prediction_with_rinex` (brez ponovnega branja datoteke RINEX, `< 0,5 s`, minimalna poraba RAM).
+  - Nova funkcija `compute_cutoff_sensitivity_analysis(val_result, cutoffs=(5, 10, 15, 20, 25, 30))`: izračuna matriko zmede (`TP/TN/FP/FN`, `Točnost`, `F1`), povprečno in minimalno število satelitov, delež izpada (`< 4` sat.), `PDOP` (`PDOP ≤ 3`), po potrebi `C/N0` (`Povp. C/N0`, delež šibkih `< 32 dB-Hz`) ter samodejno priporoči optimalni kot odseka (`recommended_cutoff_deg`).
+  - Nova izvoznika za akademske publikacije: `build_sensitivity_csv(...)` (`UTF-8 BOM`) in `build_sensitivity_latex(...)` (čista tabela `booktabs` z odebeljeno priporočeno vrstico `\textbf{...}`).
+- **Prikaz v Delovnem prostoru 4 → Zavihek 4 (`app.py`, `i18n.py`):**
+  - Nov razdelek **`📈 Analiza občutljivosti kota odseka (5°–30°)`** s priporočilnim pasom, dvoosnim Plotly grafom (`F1` & `Točnost` na levi osi, `PDOP` & `Povp. št. satelitov` na desni osi + navpična oznaka optimalnega kota), tabelo, gumboma za prenos **`.csv`** in **`.tex`** ter predogledom LaTeX kode za kopiranje v Overleaf.
+- **Geodetski elaborat (`report_generator.py`):** dodan razdelek **`Analiza občutljivosti kota odseka (5°–30°)`** v HTML (tisk/PDF) in Markdown izvoz.
+
+### Prizadeti moduli (`Modules`)
+- `rinex_validation.py`, `app.py`, `report_generator.py`, `i18n.py`, `README.md`, `CHANGELOG.md`
+
+---
+
 ## [2026-12-25] — Interaktivni 3D prikaz GNSS stojišča, 3D ovir in satelitskih žarkov (`scene_3d.py`)
 
 ### Dodano (`Added`)

@@ -1093,6 +1093,12 @@ def compare_prediction_with_rinex(
 
     per_prn: dict[str, dict[str, Any]] = {}
     records: list[dict[str, Any]] = []
+    sens_ep: list[int] = []
+    sens_az: list[float] = []
+    sens_el: list[float] = []
+    sens_pred: list[bool] = []
+    sens_obs: list[bool] = []
+    sens_snr: list[float] = []
     timeline_rows: list[dict[str, Any]] = []
 
     for ep_i, dt_ep in enumerate(epoch_times_utc):
@@ -1111,6 +1117,20 @@ def compare_prediction_with_rinex(
             if const_name not in active_consts:
                 continue
             in_rinex = prn in obs_sats
+
+            # Compact >=5 deg sensitivity capture (single pass, ~400 KB max, skips unhealthy PRNs)
+            if el_d >= 5.0 and prn not in excluded_prns:
+                _hor_s = _horizon_at_azimuth(hor_arr, az_d)
+                _pvis_s = el_d >= _hor_s
+                if use_polar_sky_mask and polar_sky_mask is not None and _pvis_s:
+                    _pvis_s = _is_polar_sky_clear(polar_sky_mask, az_d, el_d)
+                _snr_s = snr_map.get((ep_i, prn))
+                sens_ep.append(ep_i)
+                sens_az.append(az_d)
+                sens_el.append(el_d)
+                sens_pred.append(bool(_pvis_s))
+                sens_obs.append(bool(in_rinex))
+                sens_snr.append(float(_snr_s) if _snr_s is not None else float("nan"))
 
             # Strictly respect cutoff filter when filter_below_cutoff=True (never count < cutoff RINEX obs as FN!)
             if filter_below_cutoff:
@@ -1321,6 +1341,15 @@ def compare_prediction_with_rinex(
         "per_sat_df": per_sat_df,
         "azimuth_summary_df": azimuth_summary_df,
         "records": records,
+        "sensitivity_arrays": {
+            "epoch_idx": np.asarray(sens_ep, dtype=np.int32),
+            "az_deg": np.asarray(sens_az, dtype=np.float32),
+            "el_deg": np.asarray(sens_el, dtype=np.float32),
+            "predicted_visible": np.asarray(sens_pred, dtype=bool),
+            "observed": np.asarray(sens_obs, dtype=bool),
+            "cn0_dbhz": np.asarray(sens_snr, dtype=np.float32),
+            "n_epochs": len(epoch_times_utc),
+        },
         "cn0_analysis": cn0_analysis,
         "has_cn0": bool(cn0_analysis.get("has_cn0", False)),
         "count_rmse": count_rmse,
@@ -1558,4 +1587,284 @@ def compute_cn0_analysis(
         "constellation_df": constellation_df,
         "scatter_points": scatter_points,
     }
+
+
+# ---------------------------------------------------------------------------
+# 6. Vectorized Elevation Cutoff Sensitivity Analysis (5°–30°) & LaTeX/CSV Export
+# ---------------------------------------------------------------------------
+def _fast_pdop_np(az_deg: np.ndarray, el_deg: np.ndarray) -> float | None:
+    """Fast pure-NumPy 4x4 PDOP from azimuth and elevation arrays (degrees)."""
+    if az_deg.size < 4:
+        return None
+    az_r = np.deg2rad(az_deg.astype(np.float64, copy=False))
+    el_r = np.deg2rad(el_deg.astype(np.float64, copy=False))
+    cos_e = np.cos(el_r)
+    h_mat = np.column_stack((cos_e * np.sin(az_r), cos_e * np.cos(az_r), np.sin(el_r), np.ones_like(el_r)))
+    try:
+        q_mat = np.linalg.inv(h_mat.T @ h_mat)
+        tr = float(q_mat[0, 0] + q_mat[1, 1] + q_mat[2, 2])
+        if tr <= 0.0 or not math.isfinite(tr):
+            return None
+        pdop = math.sqrt(tr)
+        return pdop if pdop < 100.0 else None
+    except np.linalg.LinAlgError:
+        return None
+
+
+def compute_cutoff_sensitivity_analysis(
+    val_result: dict[str, Any],
+    cutoffs: Sequence[int | float] = (5, 10, 15, 20, 25, 30),
+) -> dict[str, Any]:
+    """Run a fast vectorized elevation cutoff sweep directly over in-memory RINEX validation arrays."""
+    empty_res = {
+        "ok": False,
+        "has_cn0": False,
+        "rows": [],
+        "df": pd.DataFrame(),
+        "recommended_cutoff_deg": None,
+        "reason_sl": "Ni dovolj podatkov za analizo občutljivosti kota odseka.",
+        "reason_en": "Insufficient data for elevation cutoff sensitivity analysis.",
+    }
+    if not isinstance(val_result, dict):
+        return empty_res
+
+    sa = val_result.get("sensitivity_arrays")
+    if isinstance(sa, dict) and sa.get("el_deg") is not None and len(sa["el_deg"]) > 0:
+        ep_arr = np.asarray(sa["epoch_idx"], dtype=np.int32)
+        az_arr = np.asarray(sa["az_deg"], dtype=np.float32)
+        el_arr = np.asarray(sa["el_deg"], dtype=np.float32)
+        pred_arr = np.asarray(sa["predicted_visible"], dtype=bool)
+        obs_arr = np.asarray(sa["observed"], dtype=bool)
+        cn0_arr = np.asarray(sa["cn0_dbhz"], dtype=np.float32)
+        n_epochs_total = int(sa.get("n_epochs") or (int(np.max(ep_arr)) + 1 if ep_arr.size else 0))
+    else:
+        recs = val_result.get("records") or []
+        if not recs:
+            return empty_res
+        ep_l: list[int] = []
+        az_l: list[float] = []
+        el_l: list[float] = []
+        pred_l: list[bool] = []
+        obs_l: list[bool] = []
+        cn0_l: list[float] = []
+        for r in recs:
+            if not isinstance(r, dict):
+                continue
+            ep_l.append(int(r.get("epoch_idx", 0)))
+            az_l.append(float(r.get("az_deg", 0.0)))
+            el_l.append(float(r.get("el_deg", 0.0)))
+            if "observed" in r and "predicted_visible" in r:
+                obs_l.append(bool(r["observed"]))
+                pred_l.append(bool(r["predicted_visible"]))
+            else:
+                st_s = str(r.get("state") or "")
+                obs_l.append(st_s in ("TP", "FN"))
+                pred_l.append(st_s in ("TP", "FP"))
+            sv = r.get("cn0_dbhz") if r.get("cn0_dbhz") is not None else r.get("snr_dbhz")
+            cn0_l.append(float(sv) if (sv is not None and math.isfinite(float(sv))) else float("nan"))
+        if not el_l:
+            return empty_res
+        ep_arr = np.asarray(ep_l, dtype=np.int32)
+        az_arr = np.asarray(az_l, dtype=np.float32)
+        el_arr = np.asarray(el_l, dtype=np.float32)
+        pred_arr = np.asarray(pred_l, dtype=bool)
+        obs_arr = np.asarray(obs_l, dtype=bool)
+        cn0_arr = np.asarray(cn0_l, dtype=np.float32)
+        n_epochs_total = int(len(np.unique(ep_arr)))
+
+    if el_arr.size == 0 or n_epochs_total <= 0:
+        return empty_res
+
+    valid_cn0_all = np.isfinite(cn0_arr) & (cn0_arr >= 5.0) & (cn0_arr <= 65.0)
+    has_cn0 = bool(np.any(valid_cn0_all & obs_arr))
+
+    # Build contiguous epoch mapping [0..n_ep-1] and select <=180 evenly spaced epochs for fast DOP
+    uniq_eps, ep_inv = np.unique(ep_arr, return_inverse=True)
+    n_ep = int(uniq_eps.size)
+    if n_ep > 180:
+        dop_ep_indices = np.unique(np.linspace(0, n_ep - 1, 180).round().astype(int))
+    else:
+        dop_ep_indices = np.arange(n_ep, dtype=int)
+
+    rows: list[dict[str, Any]] = []
+    for c_raw in cutoffs:
+        c_deg = float(c_raw)
+        m = el_arr >= c_deg
+        p_m = pred_arr[m]
+        o_m = obs_arr[m]
+
+        tp = int(np.sum(p_m & o_m))
+        tn = int(np.sum((~p_m) & (~o_m)))
+        fp = int(np.sum(p_m & (~o_m)))
+        fn = int(np.sum((~p_m) & o_m))
+        cm = _confusion_metrics(tp, tn, fp, fn)
+
+        # Per-epoch tracked satellite counts (vectorized bincount)
+        m_obs = m & obs_arr
+        if np.any(m_obs):
+            ep_counts = np.bincount(ep_inv[m_obs], minlength=n_ep)
+        else:
+            ep_counts = np.zeros(n_ep, dtype=np.int32)
+        mean_sats = round(float(np.mean(ep_counts)), 1)
+        min_sats = int(np.min(ep_counts)) if ep_counts.size else 0
+        outage_pct = round(100.0 * float(np.mean(ep_counts < 4)), 1)
+
+        # Per-epoch PDOP on tracked satellites above cutoff
+        pdop_vals: list[float] = []
+        if np.any(m_obs):
+            ep_obs_idx = ep_inv[m_obs]
+            az_obs = az_arr[m_obs]
+            el_obs = el_arr[m_obs]
+            order = np.argsort(ep_obs_idx, kind="mergesort")
+            ep_sorted = ep_obs_idx[order]
+            az_sorted = az_obs[order]
+            el_sorted = el_obs[order]
+            starts = np.searchsorted(ep_sorted, dop_ep_indices, side="left")
+            ends = np.searchsorted(ep_sorted, dop_ep_indices, side="right")
+            for st_i, en_i in zip(starts, ends):
+                if (en_i - st_i) >= 4:
+                    pd_v = _fast_pdop_np(az_sorted[st_i:en_i], el_sorted[st_i:en_i])
+                    if pd_v is not None:
+                        pdop_vals.append(pd_v)
+
+        mean_pdop = round(float(np.mean(pdop_vals)), 2) if pdop_vals else None
+        pdop_le3_pct = round(100.0 * float(np.mean(np.asarray(pdop_vals) <= 3.0)), 1) if pdop_vals else 0.0
+
+        mean_cn0 = None
+        weak_cn0_pct = None
+        if has_cn0:
+            m_c = m_obs & valid_cn0_all
+            if np.any(m_c):
+                c_vals = cn0_arr[m_c]
+                mean_cn0 = round(float(np.mean(c_vals)), 1)
+                weak_cn0_pct = round(100.0 * float(np.mean(c_vals < 32.0)), 1)
+
+        rows.append(
+            {
+                "cutoff_deg": int(round(c_deg)) if abs(c_deg - round(c_deg)) < 1e-6 else round(c_deg, 1),
+                "tp": cm["tp"],
+                "tn": cm["tn"],
+                "fp": cm["fp"],
+                "fn": cm["fn"],
+                "total": cm["total"],
+                "accuracy_pct": cm["accuracy_pct"],
+                "precision_pct": cm["precision_pct"],
+                "recall_pct": cm["recall_pct"],
+                "f1_pct": cm["f1_pct"],
+                "mean_sats": mean_sats,
+                "min_sats": min_sats,
+                "outage_pct": outage_pct,
+                "mean_pdop": mean_pdop,
+                "pdop_le3_pct": pdop_le3_pct,
+                "mean_cn0_dbhz": mean_cn0,
+                "weak_cn0_pct": weak_cn0_pct,
+            }
+        )
+
+    # Optimal cutoff selection: highest F1 among cutoffs with mean_sats >= 6.0 and outage_pct < 5.0
+    eligible = [r for r in rows if r["total"] > 0 and r["mean_sats"] >= 6.0 and r["outage_pct"] < 5.0]
+    pool = eligible if eligible else [r for r in rows if r["total"] > 0]
+    if pool:
+        best = max(
+            pool,
+            key=lambda r: (
+                float(r["f1_pct"]),
+                -(float(r["mean_pdop"]) if r["mean_pdop"] is not None else 99.0),
+                -float(r["cutoff_deg"]),
+            ),
+        )
+        rec_c = best["cutoff_deg"]
+        pd_txt = f"{best['mean_pdop']:.2f}" if best["mean_pdop"] is not None else "—"
+        cn0_sfx_sl = f", delež šibkih signalov = {best['weak_cn0_pct']:.1f} %" if best["weak_cn0_pct"] is not None else ""
+        cn0_sfx_en = f", weak signals = {best['weak_cn0_pct']:.1f}%" if best["weak_cn0_pct"] is not None else ""
+        reason_sl = (
+            f"Priporočeni optimalni kot odseka je {rec_c}° (F1 = {best['f1_pct']:.1f} %, "
+            f"povp. {best['mean_sats']:.1f} satelitov, PDOP = {pd_txt}{cn0_sfx_sl})."
+        )
+        reason_en = (
+            f"Recommended optimal cutoff angle is {rec_c}° (F1 = {best['f1_pct']:.1f}%, "
+            f"mean {best['mean_sats']:.1f} satellites, PDOP = {pd_txt}{cn0_sfx_en})."
+        )
+    else:
+        rec_c = None
+        reason_sl = "Ni zadostnih opazovanj za določitev optimalnega kota odseka."
+        reason_en = "Insufficient observations to determine an optimal cutoff angle."
+
+    return {
+        "ok": True,
+        "has_cn0": has_cn0,
+        "rows": rows,
+        "df": pd.DataFrame(rows),
+        "recommended_cutoff_deg": rec_c,
+        "reason_sl": reason_sl,
+        "reason_en": reason_en,
+    }
+
+
+def build_sensitivity_csv(sens_result: dict[str, Any]) -> bytes:
+    """Export cutoff sensitivity metrics as UTF-8-BOM CSV."""
+    df = sens_result.get("df")
+    if df is None or getattr(df, "empty", True):
+        return b""
+    return df.to_csv(index=False).encode("utf-8-sig")
+
+
+def build_sensitivity_latex(
+    sens_result: dict[str, Any],
+    *,
+    caption: str = "Analiza občutljivosti kota odseka (5°–30°) pri validaciji 3D modela ovir z meritvami RINEX.",
+    label: str = "tab:cutoff_sensitivity",
+) -> str:
+    """Generate a publication-ready LaTeX booktabs table, bolding the recommended optimal row."""
+    rows = sens_result.get("rows") or []
+    has_cn0 = bool(sens_result.get("has_cn0", False))
+    rec_c = sens_result.get("recommended_cutoff_deg")
+
+    def _fmt(val: Any, fmt: str, bold: bool = False) -> str:
+        s = "--" if (val is None or (isinstance(val, float) and not math.isfinite(val))) else fmt.format(val)
+        return f"\\textbf{{{s}}}" if bold else s
+
+    if has_cn0:
+        col_spec = "r r r r r r r"
+        header = (
+            r"Cutoff [$^\circ$] & Točnost [\%] & $F_1$ [\%] & Povp.\ sat. & PDOP & "
+            r"Povp.\ $C/N_0$ [dB-Hz] & Šibki $<32$ [\%] \\"
+        )
+    else:
+        col_spec = "r r r r r r"
+        header = r"Cutoff [$^\circ$] & Točnost [\%] & $F_1$ [\%] & Povp.\ sat. & PDOP & Izpad $<4$ [\%] \\"
+
+    lines = [
+        r"\begin{table}[htbp]",
+        r"\centering",
+        f"\\caption{{{caption}}}",
+        f"\\label{{{label}}}",
+        f"\\begin{{tabular}}{{{col_spec}}}",
+        r"\toprule",
+        header,
+        r"\midrule",
+    ]
+    for r in rows:
+        is_rec = (rec_c is not None) and (r.get("cutoff_deg") == rec_c)
+        c_s = _fmt(r.get("cutoff_deg"), "{}$^\\circ$", bold=is_rec)
+        acc_s = _fmt(r.get("accuracy_pct"), "{:.1f}", bold=is_rec)
+        f1_s = _fmt(r.get("f1_pct"), "{:.1f}", bold=is_rec)
+        sat_s = _fmt(r.get("mean_sats"), "{:.1f}", bold=is_rec)
+        pd_s = _fmt(r.get("mean_pdop"), "{:.2f}", bold=is_rec)
+        if has_cn0:
+            cn0_s = _fmt(r.get("mean_cn0_dbhz"), "{:.1f}", bold=is_rec)
+            wk_s = _fmt(r.get("weak_cn0_pct"), "{:.1f}", bold=is_rec)
+            lines.append(f"{c_s} & {acc_s} & {f1_s} & {sat_s} & {pd_s} & {cn0_s} & {wk_s} \\\\")
+        else:
+            out_s = _fmt(r.get("outage_pct"), "{:.1f}", bold=is_rec)
+            lines.append(f"{c_s} & {acc_s} & {f1_s} & {sat_s} & {pd_s} & {out_s} \\\\")
+    lines.extend(
+        [
+            r"\bottomrule",
+            r"\end{tabular}",
+            r"\end{table}",
+        ]
+    )
+    return "\n".join(lines) + "\n"
+
 

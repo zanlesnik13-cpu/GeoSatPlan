@@ -514,6 +514,55 @@ def build_geodetic_elaborat_html(context: dict[str, Any], *, lang: str = "sl") -
             )
             parts.append(f'<div class="callout">{_esc(interp_cn0)}</div>')
 
+    # Optional Elevation Cutoff Sensitivity Analysis (5°–30°)
+    sens_res = context.get("cutoff_sensitivity") if isinstance(context.get("cutoff_sensitivity"), dict) else None
+    if sens_res and sens_res.get("ok") and sens_res.get("rows"):
+        s_rows = sens_res["rows"]
+        s_has_cn0 = bool(sens_res.get("has_cn0", False))
+        s_rec = sens_res.get("recommended_cutoff_deg")
+        parts.append(
+            f'<h3>{"Analiza občutljivosti kota odseka (5°–30°)" if lang == "sl" else "Elevation Cutoff Sensitivity Analysis (5°–30°)"}</h3>'
+        )
+        s_reason = str(sens_res.get("reason_sl" if lang == "sl" else "reason_en") or "")
+        if s_reason:
+            parts.append(f'<div class="callout"><b>🎯 {_esc(s_reason)}</b></div>')
+        if s_has_cn0:
+            parts.append(
+                "<table><thead><tr><th>Cutoff [°]</th><th>Točnost [%]</th><th>F1 [%]</th>"
+                "<th>Povp. sat.</th><th>Izpad &lt;4 [%]</th><th>PDOP</th><th>C/N0 [dB-Hz]</th><th>Šibki &lt;32 [%]</th></tr></thead><tbody>"
+            )
+        else:
+            parts.append(
+                "<table><thead><tr><th>Cutoff [°]</th><th>Točnost [%]</th><th>F1 [%]</th>"
+                "<th>Povp. sat.</th><th>Izpad &lt;4 [%]</th><th>PDOP</th></tr></thead><tbody>"
+            )
+        for sr in s_rows:
+            is_r = (s_rec is not None) and (sr.get("cutoff_deg") == s_rec)
+            b_o = "<b>" if is_r else ""
+            b_c = "</b>" if is_r else ""
+            star = " ★" if is_r else ""
+            if s_has_cn0:
+                parts.append(
+                    f"<tr><td>{b_o}{sr.get('cutoff_deg')}°{star}{b_c}</td>"
+                    f"<td>{b_o}{_fmt_num(sr.get('accuracy_pct'), '{:.1f}')}{b_c}</td>"
+                    f"<td>{b_o}{_fmt_num(sr.get('f1_pct'), '{:.1f}')}{b_c}</td>"
+                    f"<td>{b_o}{_fmt_num(sr.get('mean_sats'), '{:.1f}')}{b_c}</td>"
+                    f"<td>{b_o}{_fmt_num(sr.get('outage_pct'), '{:.1f}')}{b_c}</td>"
+                    f"<td>{b_o}{_fmt_num(sr.get('mean_pdop'), '{:.2f}')}{b_c}</td>"
+                    f"<td>{b_o}{_fmt_num(sr.get('mean_cn0_dbhz'), '{:.1f}')}{b_c}</td>"
+                    f"<td>{b_o}{_fmt_num(sr.get('weak_cn0_pct'), '{:.1f}')}{b_c}</td></tr>"
+                )
+            else:
+                parts.append(
+                    f"<tr><td>{b_o}{sr.get('cutoff_deg')}°{star}{b_c}</td>"
+                    f"<td>{b_o}{_fmt_num(sr.get('accuracy_pct'), '{:.1f}')}{b_c}</td>"
+                    f"<td>{b_o}{_fmt_num(sr.get('f1_pct'), '{:.1f}')}{b_c}</td>"
+                    f"<td>{b_o}{_fmt_num(sr.get('mean_sats'), '{:.1f}')}{b_c}</td>"
+                    f"<td>{b_o}{_fmt_num(sr.get('outage_pct'), '{:.1f}')}{b_c}</td>"
+                    f"<td>{b_o}{_fmt_num(sr.get('mean_pdop'), '{:.2f}')}{b_c}</td></tr>"
+                )
+        parts.append("</tbody></table>")
+
     # Optional Field Conditions Section (SIGNAL, NOAA Kp, Open-Meteo, A Priori Estimates)
     fc_bundle = context.get("field_conditions") if isinstance(context.get("field_conditions"), dict) else None
     if fc_bundle and isinstance(fc_bundle.get("readiness"), dict):
@@ -676,6 +725,32 @@ def build_geodetic_elaborat_md(context: dict[str, Any], *, lang: str = "sl") -> 
                     "",
                 ]
             )
+
+    sens_res = context.get("cutoff_sensitivity") if isinstance(context.get("cutoff_sensitivity"), dict) else None
+    if sens_res and sens_res.get("ok") and sens_res.get("rows"):
+        s_has_cn0 = bool(sens_res.get("has_cn0", False))
+        s_rec = sens_res.get("recommended_cutoff_deg")
+        lines.append("### Analiza občutljivosti kota odseka (5°–30°)" if lang == "sl" else "### Elevation Cutoff Sensitivity Analysis (5°–30°)")
+        lines.append(f"- **Priporočilo:** {sens_res.get('reason_sl' if lang == 'sl' else 'reason_en', '—')}")
+        lines.append("")
+        if s_has_cn0:
+            lines.extend(["| Cutoff [°] | Točnost [%] | F1 [%] | Povp. sat. | PDOP | C/N0 [dB-Hz] | Šibki <32 [%] |", "|---:|---:|---:|---:|---:|---:|---:|"])
+            for sr in sens_res["rows"]:
+                star = " ★" if (s_rec is not None and sr.get("cutoff_deg") == s_rec) else ""
+                lines.append(
+                    f"| {sr.get('cutoff_deg')}°{star} | {_fmt_num(sr.get('accuracy_pct'), '{:.1f}')} | {_fmt_num(sr.get('f1_pct'), '{:.1f}')} | "
+                    f"{_fmt_num(sr.get('mean_sats'), '{:.1f}')} | {_fmt_num(sr.get('mean_pdop'), '{:.2f}')} | "
+                    f"{_fmt_num(sr.get('mean_cn0_dbhz'), '{:.1f}')} | {_fmt_num(sr.get('weak_cn0_pct'), '{:.1f}')} |"
+                )
+        else:
+            lines.extend(["| Cutoff [°] | Točnost [%] | F1 [%] | Povp. sat. | Izpad <4 [%] | PDOP |", "|---:|---:|---:|---:|---:|---:|"])
+            for sr in sens_res["rows"]:
+                star = " ★" if (s_rec is not None and sr.get("cutoff_deg") == s_rec) else ""
+                lines.append(
+                    f"| {sr.get('cutoff_deg')}°{star} | {_fmt_num(sr.get('accuracy_pct'), '{:.1f}')} | {_fmt_num(sr.get('f1_pct'), '{:.1f}')} | "
+                    f"{_fmt_num(sr.get('mean_sats'), '{:.1f}')} | {_fmt_num(sr.get('outage_pct'), '{:.1f}')} | {_fmt_num(sr.get('mean_pdop'), '{:.2f}')} |"
+                )
+        lines.append("")
 
     fc_bundle = context.get("field_conditions") if isinstance(context.get("field_conditions"), dict) else None
     if fc_bundle and isinstance(fc_bundle.get("readiness"), dict):
