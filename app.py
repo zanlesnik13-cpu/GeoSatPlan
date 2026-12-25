@@ -7281,6 +7281,253 @@ def _render_interactive_aoi_section(
 # ---------------------------------------------------------------------------
 # Glavni tok aplikacije
 # ---------------------------------------------------------------------------
+@st.cache_data(ttl=1800, max_entries=16, show_spinner=False)
+def _fetch_air_quality_cams_cached(lat_r: float, lon_r: float, days: int = 3) -> dict[str, Any]:
+    """Cached Copernicus CAMS Europe air quality forecast (30 min TTL)."""
+    from ocean_air import fetch_air_quality_cams
+
+    return fetch_air_quality_cams(lat_r, lon_r, days=days, timeout=6.0)
+
+
+@st.cache_data(ttl=1800, max_entries=16, show_spinner=False)
+def _fetch_marine_conditions_cached(lat_r: float, lon_r: float, days: int = 3) -> dict[str, Any]:
+    """Cached Open-Meteo Marine SST, wave & current forecast (30 min TTL)."""
+    from ocean_air import fetch_marine_conditions
+
+    return fetch_marine_conditions(lat_r, lon_r, days=days, timeout=6.0)
+
+
+@st.cache_data(ttl=1800, max_entries=16, show_spinner=False)
+def _search_s5p_s3_stac_cached(
+    bbox_tuple: tuple[float, float, float, float],
+    date_from_iso: str,
+    date_to_iso: str,
+) -> dict[str, Any]:
+    """Cached Sentinel-5P TROPOMI & Sentinel-3 SLSTR/OLCI STAC metadata query (30 min TTL)."""
+    from ocean_air import search_sentinel5p_and_sentinel3_stac
+
+    return search_sentinel5p_and_sentinel3_stac(list(bbox_tuple), date_from_iso, date_to_iso, timeout=5.0)
+
+
+def _render_ws1_ocean_air_panel(
+    *,
+    center_lat: float,
+    center_lon: float,
+    bbox_4326: Any,
+    date_from: Any,
+    date_to: Any,
+    lang: str = "sl",
+) -> None:
+    """Render Workspace 1 Marine (SST, waves, salinity) & Air Quality (Sentinel-5P / CAMS Europe) panel."""
+    exp_default = bool(st.session_state.pop("_ws1_oa_auto_expand", False))
+    with st.expander(t("oa_expander_title", lang=lang), expanded=exp_default):
+        oa_tab_air, oa_tab_marine = st.tabs(
+            [
+                t("oa_tab_air", lang=lang),
+                t("oa_tab_marine", lang=lang),
+            ]
+        )
+
+        lat_r = round(float(center_lat), 3)
+        lon_r = round(float(center_lon), 3)
+        if isinstance(bbox_4326, (list, tuple)) and len(bbox_4326) == 4:
+            stac_bbox = tuple(round(float(x), 3) for x in bbox_4326)
+        else:
+            stac_bbox = (round(lon_r - 0.12, 3), round(lat_r - 0.10, 3), round(lon_r + 0.12, 3), round(lat_r + 0.10, 3))
+
+        d_to_iso = date.today().isoformat()
+        d_from_iso = (date.today() - timedelta(days=30)).isoformat()
+        if isinstance(date_to, date):
+            d_to_iso = date_to.isoformat()
+        if isinstance(date_from, date):
+            d_from_iso = date_from.isoformat()
+
+        stac_meta = _search_s5p_s3_stac_cached(stac_bbox, d_from_iso, d_to_iso)
+
+        # --- Sub-tab A: Air Quality (Sentinel-5P / CAMS Europe) ---
+        with oa_tab_air:
+            air = _fetch_air_quality_cams_cached(lat_r, lon_r, days=3)
+            if not air.get("ok"):
+                st.info(t("oa_air_offline", lang=lang))
+            else:
+                cur_a = air.get("current") or {}
+                st_lbl = str(air.get("status_en" if lang == "en" else "status_sl") or "—")
+                st_col = str(air.get("status_color") or "#64748B")
+                eaqi_v = cur_a.get("european_aqi")
+                st.markdown(
+                    f'<div style="background:#F8FAFC;border-left:4px solid {st_col};border-radius:8px;'
+                    f'padding:8px 12px;margin-bottom:10px;font-size:13px;color:#0F172A;">'
+                    f'<b>{"Evropski indeks kakovosti zraka (EAQI)" if lang == "sl" else "European Air Quality Index (EAQI)"}:</b> '
+                    f'<span style="color:{st_col};font-weight:700;">{f"{eaqi_v:.0f}" if eaqi_v is not None else "—"} — {html.escape(st_lbl)}</span> '
+                    f'<span style="color:#64748B;font-size:12px;">· Copernicus CAMS Europe (10 km) · {lat_r:.3f}°, {lon_r:.3f}°</span></div>',
+                    unsafe_allow_html=True,
+                )
+
+                ak1, ak2, ak3, ak4 = st.columns(4)
+                ak1.metric("EAQI indeks" if lang == "sl" else "EAQI Index", f"{eaqi_v:.0f}" if eaqi_v is not None else "—", st_lbl)
+                ak2.metric("PM2.5 [µg/m³]", f"{cur_a['pm2_5']:.1f}" if cur_a.get("pm2_5") is not None else "—")
+                ak3.metric("PM10 [µg/m³]", f"{cur_a['pm10']:.1f}" if cur_a.get("pm10") is not None else "—")
+                ak4.metric("NO₂ [µg/m³]", f"{cur_a['nitrogen_dioxide']:.1f}" if cur_a.get("nitrogen_dioxide") is not None else "—")
+
+                extra_parts = []
+                if cur_a.get("ozone") is not None:
+                    extra_parts.append(f"O₃: **{cur_a['ozone']:.1f} µg/m³**")
+                if cur_a.get("sulphur_dioxide") is not None:
+                    extra_parts.append(f"SO₂: **{cur_a['sulphur_dioxide']:.1f} µg/m³**")
+                if cur_a.get("carbon_monoxide") is not None:
+                    extra_parts.append(f"CO: **{cur_a['carbon_monoxide']:.0f} µg/m³**")
+                if extra_parts:
+                    st.caption(" · ".join(extra_parts))
+
+                air_df = pd.DataFrame(air.get("hourly") or [])
+                if not air_df.empty:
+                    fig_air = go.Figure()
+                    for col_k, lbl_k, clr_k in (
+                        ("pm2_5", "PM2.5 [µg/m³]", "#DC2626"),
+                        ("pm10", "PM10 [µg/m³]", "#EA580C"),
+                        ("nitrogen_dioxide", "NO₂ [µg/m³]", "#7C3AED"),
+                        ("ozone", "O₃ [µg/m³]", "#0284C7"),
+                    ):
+                        if col_k in air_df.columns and air_df[col_k].notna().any():
+                            fig_air.add_trace(
+                                go.Scatter(
+                                    x=air_df["time"],
+                                    y=air_df[col_k],
+                                    mode="lines",
+                                    name=lbl_k,
+                                    line=dict(color=clr_k, width=2.2),
+                                )
+                            )
+                    fig_air.update_layout(
+                        height=300,
+                        margin=dict(l=40, r=16, t=28, b=36),
+                        yaxis=dict(title="µg/m³", gridcolor="#E2E8F0"),
+                        xaxis=dict(gridcolor="#E2E8F0"),
+                        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="center", x=0.5, font=dict(size=11)),
+                        plot_bgcolor="#FFFFFF",
+                        paper_bgcolor="#FFFFFF",
+                    )
+                    st.plotly_chart(fig_air, width="stretch", config=PLOTLY_TOUCH_SAFE_CONFIG, key="ws1_oa_air_plotly")
+
+                    st.download_button(
+                        t("oa_dl_air_csv", lang=lang),
+                        data=air_df.to_csv(index=False).encode("utf-8-sig"),
+                        file_name=f"CAMS_Kakovost_Zraka_{lat_r:.3f}_{lon_r:.3f}.csv",
+                        mime="text/csv",
+                        key="ws1_oa_dl_air_csv",
+                    )
+
+            s5p_list = stac_meta.get("s5p_scenes") or []
+            if s5p_list:
+                st.markdown(
+                    "**🛰️ Zadnji satelitski prehodi Sentinel-5P TROPOMI (NO₂ / O₃ / CH₄)**"
+                    if lang == "sl"
+                    else "**🛰️ Recent Sentinel-5P TROPOMI Passes (NO₂ / O₃ / CH₄)**"
+                )
+                st.dataframe(pd.DataFrame(s5p_list)[["datetime_utc", "product", "id"]], hide_index=True, width="stretch")
+            else:
+                st.caption(
+                    "ℹ️ Sentinel-5P TROPOMI STAC katalog za izbrano okno ni vrnil zadetkov — prikazani so urni podatki Copernicus CAMS Europe."
+                    if lang == "sl"
+                    else "ℹ️ No Sentinel-5P TROPOMI STAC passes returned for this window — showing hourly Copernicus CAMS Europe data."
+                )
+
+        # --- Sub-tab B: Marine Conditions (SST, Waves, Currents & Salinity Context) ---
+        with oa_tab_marine:
+            mar = _fetch_marine_conditions_cached(lat_r, lon_r, days=3)
+            if not mar.get("ok"):
+                st.info(t("oa_marine_offline", lang=lang))
+            elif not mar.get("is_marine"):
+                st.info(str(mar.get("message_en" if lang == "en" else "message_sl") or ""))
+                if st.button(t("oa_btn_jump_piran", lang=lang), type="primary", key="ws1_oa_jump_piran_btn"):
+                    st.session_state["_ws1_oa_auto_expand"] = True
+                    _jump_to_location(45.5283, 13.5683, "Piran (Slovenska obala)", zoom=12)
+                    st.rerun()
+            else:
+                cur_m = mar.get("current") or {}
+                mk1, mk2, mk3, mk4 = st.columns(4)
+                mk1.metric(
+                    "Temperatura morja (SST) [°C]" if lang == "sl" else "Sea Surface Temp (SST) [°C]",
+                    f"{cur_m['sea_surface_temperature']:.1f} °C" if cur_m.get("sea_surface_temperature") is not None else "—",
+                )
+                mk2.metric(
+                    "Višina valov [m]" if lang == "sl" else "Wave Height [m]",
+                    f"{cur_m['wave_height']:.2f} m" if cur_m.get("wave_height") is not None else "—",
+                    f"T = {cur_m['wave_period']:.1f} s" if cur_m.get("wave_period") is not None else None,
+                )
+                mk3.metric(
+                    "Morski tok [m/s]" if lang == "sl" else "Ocean Current [m/s]",
+                    f"{cur_m['ocean_current_velocity']:.2f} m/s" if cur_m.get("ocean_current_velocity") is not None else "—",
+                )
+                mk4.metric(
+                    "Slanost (SMOS/SMAP)" if lang == "sl" else "Salinity (SMOS/SMAP)",
+                    "~35–38 PSU",
+                    "25–40 km opomba" if lang == "sl" else "25–40 km context",
+                )
+
+                mar_df = pd.DataFrame(mar.get("hourly") or [])
+                if not mar_df.empty:
+                    from plotly.subplots import make_subplots as _mk_sp_mar
+
+                    fig_mar = _mk_sp_mar(specs=[[{"secondary_y": True}]])
+                    if "sea_surface_temperature" in mar_df.columns and mar_df["sea_surface_temperature"].notna().any():
+                        fig_mar.add_trace(
+                            go.Scatter(
+                                x=mar_df["time"],
+                                y=mar_df["sea_surface_temperature"],
+                                mode="lines",
+                                name="SST [°C]",
+                                line=dict(color="#0284C7", width=2.6),
+                            ),
+                            secondary_y=False,
+                        )
+                    if "wave_height" in mar_df.columns and mar_df["wave_height"].notna().any():
+                        fig_mar.add_trace(
+                            go.Scatter(
+                                x=mar_df["time"],
+                                y=mar_df["wave_height"],
+                                mode="lines",
+                                name="Višina valov [m]" if lang == "sl" else "Wave Height [m]",
+                                line=dict(color="#0F766E", width=2.2, dash="dash"),
+                            ),
+                            secondary_y=True,
+                        )
+                    fig_mar.update_layout(
+                        height=300,
+                        margin=dict(l=42, r=42, t=28, b=36),
+                        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="center", x=0.5, font=dict(size=11)),
+                        plot_bgcolor="#FFFFFF",
+                        paper_bgcolor="#FFFFFF",
+                    )
+                    fig_mar.update_yaxes(title_text="SST [°C]", secondary_y=False, gridcolor="#E2E8F0")
+                    fig_mar.update_yaxes(title_text="Valovi [m]" if lang == "sl" else "Waves [m]", secondary_y=True, showgrid=False)
+                    st.plotly_chart(fig_mar, width="stretch", config=PLOTLY_TOUCH_SAFE_CONFIG, key="ws1_oa_mar_plotly")
+
+                    st.download_button(
+                        t("oa_dl_marine_csv", lang=lang),
+                        data=mar_df.to_csv(index=False).encode("utf-8-sig"),
+                        file_name=f"OpenMeteo_Morje_{lat_r:.3f}_{lon_r:.3f}.csv",
+                        mime="text/csv",
+                        key="ws1_oa_dl_marine_csv",
+                    )
+
+            st.info(str(mar.get("salinity_note_en" if lang == "en" else "salinity_note_sl") or ""))
+            st.caption(
+                "🌡️ Za visoko ločljivost obalne SST/LST (100 m, npr. Tržaški zaliv / Koper / Piran) izberite zgoraj senzor **Landsat C2 L2** (termalni pas `ST_B10`)."
+                if lang == "sl"
+                else "🌡️ For high-resolution coastal SST/LST (100 m, e.g. Gulf of Trieste / Piran), select **Landsat C2 L2** (`ST_B10` thermal band) above."
+            )
+
+            s3_list = stac_meta.get("s3_scenes") or []
+            if s3_list:
+                st.markdown(
+                    "**🛰️ Zadnji satelitski prehodi Sentinel-3 (SLSTR SST 1 km / OLCI klorofil 300 m)**"
+                    if lang == "sl"
+                    else "**🛰️ Recent Sentinel-3 Passes (SLSTR SST 1 km / OLCI Chlorophyll 300 m)**"
+                )
+                st.dataframe(pd.DataFrame(s3_list)[["datetime_utc", "collection", "id"]], hide_index=True, width="stretch")
+
+
 def _render_relief_and_profile_section(
     *,
     target_bbox: list[float] | None,
@@ -23119,6 +23366,14 @@ def main() -> None:
                 )
 
         _render_ws1_analysis_tabs()
+        _render_ws1_ocean_air_panel(
+            center_lat=center_lat,
+            center_lon=center_lon,
+            bbox_4326=bbox_4326,
+            date_from=st.session_state.get("search_start_date", start_date),
+            date_to=st.session_state.get("search_end_date", end_date),
+            lang=lang,
+        )
 
     # =======================================================================
     # WORKSPACE 2: ČASOVNE VRSTE, SPREMEMBE, TIMELAPSE & NARAVNE NESREČE

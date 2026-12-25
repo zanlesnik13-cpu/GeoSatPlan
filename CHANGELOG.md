@@ -26,6 +26,21 @@ Kronološki pregled razvoja geodetske spletne platforme **GeoSat Plan**, urejen 
 
 ---
 
+## [2026-12-25] — Spremljanje morja (`SST`, valovanje, tokovi, `Sentinel-3`, `SMOS/SMAP`) in onesnaženosti zraka (`Sentinel-5P TROPOMI` + `CAMS Europe`)
+
+### Dodano (`Added`)
+- **Nov modul `ocean_air.py` (100 % brezplačni javni API-ji brez ključev, strogi časovni limiti in varnost 1 GB RAM):**
+  - `fetch_air_quality_cams(lat, lon, days=3)`: urni podatki **Copernicus CAMS Europe** (`Open-Meteo Air Quality`, 10 km): $\text{PM}_{2.5}, \text{PM}_{10}, \text{NO}_2, \text{O}_3, \text{SO}_2, \text{CO}$ in evropski indeks kakovosti zraka **`EAQI`** (s 24-urno statistiko in barvnim statusom).
+  - `fetch_marine_conditions(lat, lon, days=3)`: urni podatki **Open-Meteo Marine** (temperatura morja `SST`, višina/smer/perioda valov, hitrost morskega toka), samodejno zaznavanje kopenskih lokacij (`is_marine = False`) in strokovna opomba o satelitski slanosti **`ESA SMOS / NASA SMAP`** (`25–40 km` piksel, kontekst Jadrana / Tržaškega zaliva).
+  - `search_sentinel5p_and_sentinel3_stac(...)`: hitra STAC poizvedba za nedavne satelitske prehode **Sentinel-5P TROPOMI** (`sentinel-5p-l2-netcdf`) in **Sentinel-3 (`SLSTR` / `OLCI`)** ter pomočnik `landsat_st_b10_to_celsius(dn_array)` (`DN × 0,00341802 + 149,0 − 273,15`) za 100 m obalno termalno `SST/LST`.
+- **Integracija v Delovni prostor 1 (`app.py`, `i18n.py`):**
+  - Nov razširljiv panel **`🌊 Morje (temperatura, slanost) in 🌫️ Onesnaženost zraka (Sentinel-5P / CAMS)`** z dvema podzavihkoma, 4 KPI karticami, interaktivnima 72-urnima Plotly grafoma, seznamoma prehodov `Sentinel-5P`/`Sentinel-3`, izvozom `.csv` in 1-klik gumbom **`📍 Preskoči na slovensko obalo (Piran)`** pri kopenskih lokacijah.
+
+### Prizadeti moduli (`Modules`)
+- `ocean_air.py`, `app.py`, `i18n.py`, `README.md`, `CHANGELOG.md`
+
+---
+
 ## [2026-12-25] — Analiza občutljivosti kota odseka (`5°–30°`) v RINEX validaciji z izvozom `CSV` in `LaTeX (booktabs)`
 
 ### Dodano (`Added`)
