@@ -514,6 +514,47 @@ def build_geodetic_elaborat_html(context: dict[str, Any], *, lang: str = "sl") -
             )
             parts.append(f'<div class="callout">{_esc(interp_cn0)}</div>')
 
+    # Optional Field Conditions Section (SIGNAL, NOAA Kp, Open-Meteo, A Priori Estimates)
+    fc_bundle = context.get("field_conditions") if isinstance(context.get("field_conditions"), dict) else None
+    if fc_bundle and isinstance(fc_bundle.get("readiness"), dict):
+        fc_sig = fc_bundle.get("signal") or {}
+        fc_near = fc_sig.get("nearest") or {}
+        fc_noaa = fc_bundle.get("noaa") or {}
+        fc_wx = fc_bundle.get("weather") or {}
+        fc_rd = fc_bundle.get("readiness") or {}
+        fc_title = (
+            "Terenski pogoji (SIGNAL, Kp ionosfera, a priori ocena)"
+            if lang == "sl"
+            else "Field Conditions (SIGNAL, Kp Ionosphere, A Priori Estimate)"
+        )
+        parts.append(f"<h2>{_esc(fc_title)}</h2>")
+        kp_s = (
+            f"Kp {float(fc_noaa['current_kp']):.1f} ({fc_noaa.get('noaa_scale', 'G0')})"
+            if (fc_noaa.get("ok") and fc_noaa.get("current_kp") is not None)
+            else "N/A"
+        )
+        sig_s = (
+            f"{fc_near.get('name', '—')} ({_fmt_num(fc_near.get('distance_km'), '{:.1f}')} km)"
+            if fc_near
+            else "—"
+        )
+        wx_s = (
+            f"{_fmt_num(fc_wx.get('temp_min_c'), '{:.0f}')}…{_fmt_num(fc_wx.get('temp_max_c'), '{:.0f}')} °C · {_fmt_num(fc_wx.get('precip_mm'), '{:.1f}')} mm"
+            if fc_wx.get("ok")
+            else ("—" if lang == "sl" else "N/A")
+        )
+        parts.append(
+            '<div class="kpi-row">'
+            f'<div class="kpi-card"><div class="kpi-label">{"Najbližja postaja SIGNAL" if lang == "sl" else "Nearest SIGNAL"}</div><div class="kpi-val">{_esc(sig_s)}</div><div class="kpi-sub">Az {_fmt_num(fc_near.get("azimuth_deg"), "{:.0f}")}°</div></div>'
+            f'<div class="kpi-card"><div class="kpi-label">{"Ionosfera (NOAA Kp)" if lang == "sl" else "Ionosphere (NOAA Kp)"}</div><div class="kpi-val">{_esc(kp_s)}</div><div class="kpi-sub">{_esc(fc_noaa.get("status_label_sl" if lang == "sl" else "status_label_en", ""))}</div></div>'
+            f'<div class="kpi-card"><div class="kpi-label">{"A priori RTK (VRS)" if lang == "sl" else "A Priori RTK (VRS)"}</div><div class="kpi-val">±{_fmt_num(fc_rd.get("sigma_hz_vrs_mm"), "{:.0f}")} / ±{_fmt_num(fc_rd.get("sigma_v_vrs_mm"), "{:.0f}")} mm</div><div class="kpi-sub">{"Statično" if lang == "sl" else "Static"} ≥ {fc_rd.get("min_static_min", "—")} min</div></div>'
+            f'<div class="kpi-card"><div class="kpi-label">{"Vreme (Open-Meteo)" if lang == "sl" else "Weather (Open-Meteo)"}</div><div class="kpi-val">{_esc(wx_s)}</div><div class="kpi-sub">{_esc(fc_rd.get("status", "GO"))}</div></div>'
+            "</div>"
+        )
+        fc_banner = str(fc_rd.get("banner_sl" if lang == "sl" else "banner_en") or "")
+        fc_reasons = "; ".join(str(r) for r in (fc_rd.get("reasons_sl" if lang == "sl" else "reasons_en") or []))
+        parts.append(f'<div class="callout"><b>{_esc(fc_banner)}</b> — {_esc(fc_reasons)}</div>')
+
     # Final Section: Automated Geodetic Conclusion & Field Recommendations
     conc_num = "4" if (gnss_res is not None and rinex_val is not None) else "3"
     parts.append(f'<h2>{conc_num}. {"Zaključek in priporočila za terensko izmero" if lang == "sl" else "Conclusion & Field Survey Recommendations"}</h2>')
@@ -635,6 +676,32 @@ def build_geodetic_elaborat_md(context: dict[str, Any], *, lang: str = "sl") -> 
                     "",
                 ]
             )
+
+    fc_bundle = context.get("field_conditions") if isinstance(context.get("field_conditions"), dict) else None
+    if fc_bundle and isinstance(fc_bundle.get("readiness"), dict):
+        fc_sig = fc_bundle.get("signal") or {}
+        fc_near = fc_sig.get("nearest") or {}
+        fc_noaa = fc_bundle.get("noaa") or {}
+        fc_wx = fc_bundle.get("weather") or {}
+        fc_rd = fc_bundle.get("readiness") or {}
+        kp_s = (
+            f"Kp {float(fc_noaa['current_kp']):.1f} ({fc_noaa.get('noaa_scale', 'G0')})"
+            if (fc_noaa.get("ok") and fc_noaa.get("current_kp") is not None)
+            else "N/A"
+        )
+        lines.extend(
+            [
+                "## Terenski pogoji (SIGNAL, Kp ionosfera, a priori ocena)" if lang == "sl" else "## Field Conditions (SIGNAL, Kp Ionosphere, A Priori Estimate)",
+                f"- **Pripravljenost:** {fc_rd.get('banner_sl' if lang == 'sl' else 'banner_en', '—')}",
+                f"- **Najbližja postaja SIGNAL:** {fc_near.get('name', '—')} ({fc_near.get('code', '—')}) · {_fmt_num(fc_near.get('distance_km'), '{:.1f}')} km (Az {_fmt_num(fc_near.get('azimuth_deg'), '{:.0f}')}°)",
+                f"- **Ionosfera (NOAA SWPC):** {kp_s}",
+                f"- **A priori RTK (VRS):** ±{_fmt_num(fc_rd.get('sigma_hz_vrs_mm'), '{:.0f}')} mm (HZ) / ±{_fmt_num(fc_rd.get('sigma_v_vrs_mm'), '{:.0f}')} mm (V) · **Statična seja:** ≥ {fc_rd.get('min_static_min', '—')} min",
+                f"- **Vreme (Open-Meteo):** {_fmt_num(fc_wx.get('temp_min_c'), '{:.0f}')}…{_fmt_num(fc_wx.get('temp_max_c'), '{:.0f}')} °C, padavine {_fmt_num(fc_wx.get('precip_mm'), '{:.1f}')} mm, veter {_fmt_num(fc_wx.get('wind_max_kmh'), '{:.0f}')} km/h"
+                if fc_wx.get("ok")
+                else ("- **Vreme (Open-Meteo):** ni podatka" if lang == "sl" else "- **Weather (Open-Meteo):** unavailable"),
+                "",
+            ]
+        )
 
     return "\n".join(lines).encode("utf-8")
 

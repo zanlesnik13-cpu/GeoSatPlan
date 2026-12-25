@@ -13225,6 +13225,236 @@ def _render_ws_gnss_multipoint_mode(
                 )
 
 
+@st.cache_data(ttl=1800, max_entries=16, show_spinner=False)
+def _fetch_noaa_kp_cached() -> dict[str, Any]:
+    """Cached live NOAA SWPC planetary Kp index + 3-day forecast (30 min TTL)."""
+    from field_conditions import fetch_noaa_kp_index as _fc_noaa_kp
+
+    return _fc_noaa_kp(timeout=5.0)
+
+
+@st.cache_data(ttl=1800, max_entries=16, show_spinner=False)
+def _fetch_field_weather_cached(lat_r: float, lon_r: float, target_date_iso: str) -> dict[str, Any]:
+    """Cached Open-Meteo local field weather forecast (30 min TTL)."""
+    from field_conditions import fetch_field_weather as _fc_weather
+
+    return _fc_weather(lat_r, lon_r, target_date_iso, timeout=5.0)
+
+
+def _render_gnss_field_conditions_panel(
+    *,
+    lat: float,
+    lon: float,
+    target_date: Any,
+    gnss_res: dict[str, Any] | None = None,
+    lang: str = "sl",
+    key_prefix: str = "ws5_fc",
+) -> dict[str, Any] | None:
+    """Render Slovenian SIGNAL proximity, live NOAA Kp, Open-Meteo weather & Go/No-Go readiness panel."""
+    try:
+        from field_conditions import build_field_conditions_bundle
+    except Exception:
+        return None
+
+    date_iso = str(target_date)[:10] if target_date else date.today().isoformat()
+    mean_pdop: float | None = None
+    svf_pct: float | None = None
+    if isinstance(gnss_res, dict):
+        g_sum = gnss_res.get("summary") or {}
+        _mp = g_sum.get("mean_pdop_real")
+        if _mp is not None and pd.notna(_mp):
+            try:
+                _mp_f = float(_mp)
+                if np.isfinite(_mp_f):
+                    mean_pdop = _mp_f
+            except (TypeError, ValueError):
+                pass
+        _sv = g_sum.get("svf_pct")
+        if _sv is not None and pd.notna(_sv):
+            try:
+                _sv_f = float(_sv)
+                if np.isfinite(_sv_f):
+                    svf_pct = _sv_f
+            except (TypeError, ValueError):
+                pass
+
+    noaa_data = _fetch_noaa_kp_cached()
+    weather_data = _fetch_field_weather_cached(round(float(lat), 3), round(float(lon), 3), date_iso)
+    bundle = build_field_conditions_bundle(
+        lat=float(lat),
+        lon=float(lon),
+        target_date=date_iso,
+        mean_pdop=mean_pdop,
+        svf_pct=svf_pct,
+        noaa_data=noaa_data,
+        weather_data=weather_data,
+    )
+    st.session_state["ws5_field_conditions"] = bundle
+
+    sig = bundle["signal"]
+    nearest = sig["nearest"]
+    noaa = bundle["noaa"]
+    wx = bundle["weather"]
+    rd = bundle["readiness"]
+
+    status = str(rd.get("status") or "GO")
+    if status == "GO":
+        b_bg, b_bd, b_fg = "#F0FDF4", "#86EFAC", "#166534"
+    elif status == "CAUTION":
+        b_bg, b_bd, b_fg = "#FFFBEB", "#FDE68A", "#92400E"
+    else:
+        b_bg, b_bd, b_fg = "#FEF2F2", "#FECACA", "#991B1B"
+
+    banner_txt = str(rd.get("banner_en" if lang == "en" else "banner_sl") or "")
+    reasons = list(rd.get("reasons_en" if lang == "en" else "reasons_sl") or [])
+    reasons_html = "".join(f"<li>{html.escape(str(r))}</li>" for r in reasons)
+
+    st.markdown(f"#### {t('fc_panel_title', lang=lang)}")
+    st.markdown(
+        f'<div style="background:{b_bg};border:1px solid {b_bd};border-radius:10px;'
+        f'padding:10px 14px;margin:4px 0 10px 0;color:{b_fg};">'
+        f'<div style="font-weight:700;font-size:14px;margin-bottom:4px;">{html.escape(banner_txt)}</div>'
+        f'<ul style="margin:0 0 0 18px;padding:0;font-size:12.5px;line-height:1.45;">{reasons_html}</ul>'
+        f"</div>",
+        unsafe_allow_html=True,
+    )
+
+    k1, k2, k3, k4 = st.columns(4)
+    sig_val = f"{nearest['name']} · {nearest['distance_km']:.1f} km"
+    sig_delta = (
+        f"Az {nearest['azimuth_deg']:.0f}° · {nearest['code']}"
+        if sig.get("in_slovenia_coverage")
+        else ("Izven SLO pokritja" if lang == "sl" else "Outside SI coverage")
+    )
+    with k1:
+        st.metric(t("fc_kpi_signal", lang=lang), sig_val, sig_delta)
+
+    if noaa.get("ok") and noaa.get("current_kp") is not None:
+        kp_val_str = f"Kp {noaa['current_kp']:.1f} · {noaa['noaa_scale']}"
+        kp_sub = str(noaa.get("status_label_en" if lang == "en" else "status_label_sl") or "")
+    else:
+        kp_val_str = "N/A"
+        kp_sub = "Offline"
+    with k2:
+        st.metric(t("fc_kpi_kp", lang=lang), kp_val_str, kp_sub)
+
+    rtk_str = f"±{rd['sigma_hz_vrs_mm']:.0f} / ±{rd['sigma_v_vrs_mm']:.0f} mm"
+    rtk_sub = (
+        f"1-baza: ±{rd['sigma_hz_single_mm']:.0f} / ±{rd['sigma_v_single_mm']:.0f} mm"
+        if lang == "sl"
+        else f"Single: ±{rd['sigma_hz_single_mm']:.0f} / ±{rd['sigma_v_single_mm']:.0f} mm"
+    )
+    with k3:
+        st.metric(t("fc_kpi_rtk", lang=lang), rtk_str, rtk_sub)
+
+    stat_str = f"≥ {rd['min_static_min']} min"
+    stat_sub = "A priori ocena" if lang == "sl" else "A priori estimate"
+    with k4:
+        st.metric(t("fc_kpi_static", lang=lang), stat_str, stat_sub)
+
+    if not noaa.get("ok"):
+        st.caption(t("fc_noaa_offline", lang=lang))
+
+    with st.expander(t("fc_details_expander", lang=lang), expanded=False):
+        dc1, dc2 = st.columns([1.05, 1.35])
+        with dc1:
+            st.markdown(
+                "**3 najbližje postaje mreže SIGNAL (GURS)**"
+                if lang == "sl"
+                else "**3 Nearest Slovenian SIGNAL Stations (GURS)**"
+            )
+            sig_rows = [
+                {
+                    ("Postaja" if lang == "sl" else "Station"): f"{s['name']} ({s['code']})",
+                    ("Razdalja [km]" if lang == "sl" else "Distance [km]"): float(s["distance_km"]),
+                    ("Azimut [°]" if lang == "sl" else "Azimuth [°]"): float(s["azimuth_deg"]),
+                }
+                for s in (sig.get("stations") or [])
+            ]
+            st.dataframe(pd.DataFrame(sig_rows), hide_index=True, width="stretch")
+
+            st.markdown(
+                f"**Vreme na terenu ({date_iso} · Open-Meteo)**"
+                if lang == "sl"
+                else f"**Local Field Weather ({date_iso} · Open-Meteo)**"
+            )
+            if wx.get("ok"):
+                w1, w2 = st.columns(2)
+                t_rng = (
+                    f"{wx['temp_min_c']:.0f}…{wx['temp_max_c']:.0f} °C"
+                    if (wx.get("temp_min_c") is not None and wx.get("temp_max_c") is not None)
+                    else "—"
+                )
+                w1.metric("Temperatura" if lang == "sl" else "Temperature", t_rng)
+                w2.metric(
+                    "Padavine" if lang == "sl" else "Precipitation",
+                    f"{wx['precip_mm']:.1f} mm" if wx.get("precip_mm") is not None else "—",
+                )
+                w3, w4 = st.columns(2)
+                w3.metric(
+                    "Maks. veter" if lang == "sl" else "Max Wind",
+                    f"{wx['wind_max_kmh']:.0f} km/h" if wx.get("wind_max_kmh") is not None else "—",
+                )
+                w4.metric(
+                    "Oblačnost" if lang == "sl" else "Cloud Cover",
+                    f"{wx['cloud_cover_pct']:.0f} %" if wx.get("cloud_cover_pct") is not None else "—",
+                )
+            elif wx.get("reason") == "out_of_range":
+                st.info(t("fc_weather_out_of_range", lang=lang))
+            else:
+                st.info(t("fc_weather_offline", lang=lang))
+
+        with dc2:
+            st.markdown(
+                "**24-urni opazovani + 3-dnevni napovedani Kp indeks (NOAA SWPC)**"
+                if lang == "sl"
+                else "**24h Observed + 3-Day Forecast Kp Index (NOAA SWPC)**"
+            )
+            series = noaa.get("series") or []
+            if noaa.get("ok") and series:
+                kp_times = [str(item["time_utc"])[5:16] for item in series]
+                kp_vals = [float(item["kp"]) for item in series]
+                kp_kinds = [
+                    ("Opazovano" if item["kind"] == "observed" else "Napoved")
+                    if lang == "sl"
+                    else ("Observed" if item["kind"] == "observed" else "Forecast")
+                    for item in series
+                ]
+                kp_cols = [
+                    "#DC2626" if v >= 5.0 else ("#D97706" if v >= 4.0 else "#16A34A")
+                    for v in kp_vals
+                ]
+                fig_kp = go.Figure(
+                    data=[
+                        go.Bar(
+                            x=kp_times,
+                            y=kp_vals,
+                            marker_color=kp_cols,
+                            customdata=kp_kinds,
+                            hovertemplate="<b>%{x} UTC</b><br>Kp = %{y:.1f} (%{customdata})<extra></extra>",
+                        )
+                    ]
+                )
+                fig_kp.add_hline(y=4.0, line_dash="dot", line_color="#D97706", opacity=0.7)
+                fig_kp.add_hline(y=5.0, line_dash="dash", line_color="#DC2626", opacity=0.8)
+                fig_kp.update_layout(
+                    height=240,
+                    margin=dict(l=30, r=12, t=12, b=42),
+                    yaxis=dict(title="Kp", range=[0, max(6.5, max(kp_vals) + 0.8)]),
+                    xaxis=dict(tickangle=-40, nticks=10),
+                    plot_bgcolor="#FFFFFF",
+                    paper_bgcolor="#FFFFFF",
+                    showlegend=False,
+                )
+                st.plotly_chart(fig_kp, width="stretch", config=PLOTLY_TOUCH_SAFE_CONFIG, key=f"{key_prefix}_kp_chart")
+            else:
+                st.info(t("fc_noaa_offline", lang=lang))
+
+        st.caption(t("fc_apriori_note", lang=lang))
+
+    return bundle
+
+
 def _render_gnss_strategy_card(gnss_res: dict[str, Any], *, lang: str = "sl") -> None:
     """Render a compact geodetic RTK/SIGNAL vs. Static strategy, Multipath Risk & Site Score (0–100) card."""
     g_sum = gnss_res.get("summary") or {}
@@ -13652,6 +13882,26 @@ def _build_gnss_open_sky_folium_map(
                     show=False,
                     max_zoom=19,
                 ).add_to(m_sky)
+
+    # Optional toggleable Slovenian SIGNAL permanent GNSS stations overlay (OFF by default)
+    try:
+        from field_conditions import SIGNAL_STATIONS as _SIGNAL_STATIONS
+
+        fg_sig = folium.FeatureGroup(name=t("fc_signal_layer_name", lang=lang), show=False)
+        for _sst in _SIGNAL_STATIONS:
+            folium.CircleMarker(
+                location=[float(_sst["lat"]), float(_sst["lon"])],
+                radius=6,
+                color="#0F766E",
+                weight=2,
+                fill=True,
+                fill_color="#14B8A6",
+                fill_opacity=0.85,
+                tooltip=f"📡 SIGNAL {_sst['name']} ({_sst['code']})",
+            ).add_to(fg_sig)
+        fg_sig.add_to(m_sky)
+    except Exception:
+        pass
 
     folium.LayerControl(position="topright", collapsed=True).add_to(m_sky)
 
@@ -14487,6 +14737,7 @@ def _render_gnss_dop_tab(
     _elab_ctx_t3 = {
         "gnss_res": gnss_res,
         "rinex_val": st.session_state.get("ws5_rinex_val_result"),
+        "field_conditions": st.session_state.get("ws5_field_conditions"),
         "location_name": st.session_state.get("gnss_location_name") or gnss_res.get("station_id") or "GNSS",
     }
     el1, el2 = st.columns([1.6, 1.0])
@@ -15775,6 +16026,7 @@ def _render_gnss_rinex_validation_tab(
             "lon": float(rmeta.get("lon") or station_lon),
             "gnss_res": _gnss_res_for_rep if isinstance(_gnss_res_for_rep, dict) and _gnss_res_for_rep else None,
             "rinex_val": val_res_cur,
+            "field_conditions": st.session_state.get("ws5_field_conditions"),
         }
         _elab_html_b = build_geodetic_elaborat_html(_elab_ctx, lang=lang)
         _elab_md_b = build_geodetic_elaborat_md(_elab_ctx, lang=lang)
@@ -27075,6 +27327,18 @@ def main() -> None:
                 st.session_state["_pending_widget_state"] = pw_ai
                 st.session_state["pending_workspace"] = "ws_ai"
                 st.rerun()
+
+        _fc_lat = float(gnss_res["lat"]) if (has_gnss_sim and gnss_res.get("lat") is not None) else float(st.session_state.get("gnss_lat", 46.0569))
+        _fc_lon = float(gnss_res["lon"]) if (has_gnss_sim and gnss_res.get("lon") is not None) else float(st.session_state.get("gnss_lon", 14.5058))
+        _fc_dt = (gnss_res.get("plan_date") if has_gnss_sim else None) or st.session_state.get("ws5_plan_date") or date.today()
+        _render_gnss_field_conditions_panel(
+            lat=_fc_lat,
+            lon=_fc_lon,
+            target_date=_fc_dt,
+            gnss_res=gnss_res if has_gnss_sim else None,
+            lang=lang,
+            key_prefix="ws5_single_fc",
+        )
 
         _is_po_tab = bool(has_gnss_sim and str(gnss_res.get("photo_analysis_mode") or "") == "photo_only")
         gnss_tab_map, gnss_tab_sky, gnss_tab_dop, gnss_tab_rinex_val, gnss_tab_ephem = st.tabs(

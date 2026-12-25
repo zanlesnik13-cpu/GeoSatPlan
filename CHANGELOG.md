@@ -26,6 +26,23 @@ Kronološki pregled razvoja geodetske spletne platforme **GeoSat Plan**, urejen 
 
 ---
 
+## [2026-12-25] — Terenski pogoji: mreža `SIGNAL` (GURS), živi `NOAA Kp` indeks, vreme `Open-Meteo` in geodetski `Go/No-Go` panel
+
+### Dodano (`Added`)
+- **Nov modul `field_conditions.py` (100 % brezplačni javni API-ji brez ključev, 1 GB RAM varno):**
+  - Katalog 16 slovenskih stalnih GNSS postaj **`SIGNAL`** (`LJUB`, `MARI`, `CELJ`, `KOPR`, `NOVM`, `KRAN`, `MSOB`, `NGOR`, `SLGR`, `POST`, `CRNO`, `KOCE`, `BOVE`, `LEND`, `ORMO`, `IBIS`) s funkcijo `find_nearest_signal_stations(lat, lon, n=3)` (geodetska razdalja `WGS84` v km, azimut in zastavica `in_slovenia_coverage`).
+  - Živi geomagnetni **`NOAA SWPC` planetarni `Kp` indeks** (`fetch_noaa_kp_index()`: zadnjih 24 ur opazovanj + 3-dnevna napoved, NOAA lestvica `G0–G5`) in lokalno vreme **`Open-Meteo`** (`fetch_field_weather(lat, lon, target_date)` do 14 dni naprej) s strogim `timeout=5 s`, predpomnjenjem (`ttl=1800 s`, `max_entries=16`) ter elegantnim prehodom brez napak ob nedosegljivosti omrežja.
+  - Transparentni *a priori* geodetski estimator `compute_geodetic_readiness(...)`: ocena natančnosti enobaznega RTK in mrežnega RTK/VRS (`SIGNAL`) `σ_HZ / σ_V`, priporočeno minimalno trajanje statične GNSS seje (`min_static_min`) in semafor pripravljenosti **`GO` / `CAUTION` / `NO_GO`** z jasnimi geodetskimi razlogi (SL/EN).
+- **Integracija v Delovni prostor 4 (`app.py`, `i18n.py`):**
+  - Nov panel **`📡 Terenski pogoji: mreža SIGNAL, ionosfera (Kp) in vreme`** v načinu `Ena točka` s semaforjem, 4 KPI kazalniki, razširljivo tabelo 3 najbližjih postaj `SIGNAL`, interaktivnim Plotly stolpčnim grafom 24h + 3-dnevne napovedi `Kp` ter vremenskim povzetkom.
+  - Opcijski sloj **`📡 Postaje SIGNAL (GURS)`** v Leaflet `LayerControl` (`show=False` privzeto, da zemljevid ostane čist).
+- **Geodetski elaborat (`report_generator.py`):** samodejno dodan razdelek **`Terenski pogoji (SIGNAL, Kp ionosfera, a priori ocena)`** v HTML (tisk/PDF) in Markdown izvoz.
+
+### Prizadeti moduli (`Modules`)
+- `field_conditions.py`, `app.py`, `report_generator.py`, `i18n.py`, `README.md`, `CHANGELOG.md`
+
+---
+
 ## [2026-12-25] — Analiza jakosti signala RINEX (`C/N0` / SNR), polarni `C/N0` Skyplot nad 3D masko ovir in integracija v Geodetski elaborat
 
 ### Dodano (`Added`)
