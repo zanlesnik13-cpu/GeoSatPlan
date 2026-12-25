@@ -26,6 +26,21 @@ Kronološki pregled razvoja geodetske spletne platforme **GeoSat Plan**, urejen 
 
 ---
 
+## [2026-12-25] — Dinamični izvoznik celotnega GNSS geodetskega elaborata v nativni A4 PDF (`pdf_elaborat.py`)
+
+### Dodano (`Added`)
+- **Nativni A4 PDF generator z Unicode podporo (`pdf_elaborat.py`, `report_generator.py`, `requirements.txt`):**
+  - Dodana knjižnica `fpdf2>=2.7.9` s samodejnim iskanjem pisav `DejaVuSans.ttf` / `DejaVuSans-Bold.ttf` (prek `matplotlib.font_manager`, deluje na Linux/Streamlit Cloud in Windows) za popoln izpis slovenskih šumnikov (`č, š, ž, Č, Š, Ž`) in geodetskih simbolov (`°, ±, σ, Δ, ≥, ≤`) ter samodejnim čiščenjem barvnih emojijev.
+  - `detect_available_pdf_sections(context)` in `build_gnss_pdf_elaborat(context, selected_sections=None, lang="sl") -> bytes`: dinamično zaznavanje in samodejna vključitev **izključno dejansko opravljenih analiz** brez praznih poglavij ali zlomljenih tabel (naslovna/povzetek stojišča `D96/TM` + `WGS84`, terenski pogoji `SIGNAL` / `Kp` / vreme, 3D model ovir + `SVF` + polarni **Skyplot**, 24-urni `PDOP` & sateliti graf + **Top 3 optimalna okna**, **RINEX** validacija z matriko zmede, **`C/N0`** analiza in graf po elevaciji, **`MP1`** dvofrekvenčna večpotnost, tabela **občutljivosti kota odseka (`5°–30°`)**, **primerjalna tabela več stojišč**, **`Qxx`** izravnana geodetska mreža ter samodejno sintetiziran **`Zaključek in priporočila`**).
+  - Vgrajeni vektorsko-ostri `150 DPI` grafikoni (`matplotlib` `Agg` z eksplicitnim `plt.close(fig)` za varnost pri 1 GB RAM): polarni Skyplot z masko ovir, 24-urni graf `PDOP` + število satelitov (z označenim `#1` optimalnim oknom) in `C/N0` proti elevaciji.
+- **Uporabniški vmesnik (`app.py`, `i18n.py`):**
+  - Nov panel **`📄 Izvoz celotnega GNSS elaborata (PDF)`** v Delovnem prostoru 4 (`📍 Ena točka` ter v načinu `🏗️ Avtomatska mreža okoli objekta (Qxx)`): vnos imena projekta, zložljiv seznam potrditvenih polj za prilagoditev vključenih poglavij, zelena oznaka aktivnih poglavij, gumb na klik **`📄 Generiraj in prenesi PDF elaborat (.pdf)`** in gumb za prenos z velikostjo v KB.
+
+### Prizadeti moduli (`Modules`)
+- `pdf_elaborat.py`, `report_generator.py`, `app.py`, `i18n.py`, `requirements.txt`, `README.md`, `CHANGELOG.md`
+
+---
+
 ## [2026-12-25] — Avtomatski iskalnik optimalnih GNSS terminov (`Top 3`) in izvoz v koledar (`RFC 5545 .ics`)
 
 ### Dodano (`Added`)

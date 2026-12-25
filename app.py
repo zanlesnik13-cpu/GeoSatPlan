@@ -12105,6 +12105,23 @@ def _render_gnss_object_network_designer(
     except Exception as _qrep_err:
         st.caption(f"Qxx elaborat ni na voljo: {_qrep_err}")
 
+    try:
+        _q_lat = float(fp_res.get("center_lat", st.session_state.get("gnss_lat", 46.0569)))
+        _q_lon = float(fp_res.get("center_lon", st.session_state.get("gnss_lon", 14.5058)))
+        _q_first_gnss = next(iter((net_res_cur.get("per_point_results") or {}).values()), None)
+        _render_gnss_pdf_elaborat_panel(
+            gnss_res=_q_first_gnss if isinstance(_q_first_gnss, dict) else st.session_state.get("gnss_last_result"),
+            station_lat=_q_lat,
+            station_lon=_q_lon,
+            plan_date=st.session_state.get("gnss_plan_date", date.today()),
+            cutoff_deg=float(st.session_state.get("gnss_cutoff_deg", 10.0)),
+            lang=lang,
+            key_prefix="ws5_objnet_pdf",
+            network_res_override=net_res_cur,
+        )
+    except Exception:
+        pass
+
     # --- Direct Integrated 4-Tab Per-Station GNSS Analysis (Obstacle Mask, Animated Skyplot, 24h DOP & Downloads) ---
     per_pt_net: dict[str, Any] = net_res_cur.get("per_point_results") or {}
     if per_pt_net:
@@ -17307,6 +17324,129 @@ def _render_station_benchmark_panel(
                         st.rerun()
             except Exception as _imp_err:
                 st.warning(f"Neveljavna JSON datoteka: {_imp_err}")
+
+
+def _render_gnss_pdf_elaborat_panel(
+    *,
+    gnss_res: dict[str, Any] | None,
+    station_lat: float,
+    station_lon: float,
+    plan_date: Any,
+    cutoff_deg: float,
+    lang: str = "sl",
+    key_prefix: str = "ws5_pdf",
+    network_res_override: dict[str, Any] | None = None,
+) -> None:
+    """Render dynamic A4 PDF Geodetic Elaborat export panel with auto-detected section checkboxes."""
+    try:
+        from report_generator import build_gnss_pdf_elaborat, detect_available_pdf_sections
+    except Exception:
+        return
+
+    st.markdown("---")
+    st.markdown(f"### {t('pdf_elab_title', lang=lang)}")
+
+    auth_u = st.session_state.get("auth_user")
+    author_nm = str(auth_u.get("display_name") or auth_u.get("username") or "").strip() if isinstance(auth_u, dict) else ""
+    def_proj = str(st.session_state.get("gnss_location_name") or "GNSS stojišče – GeoSat Plan").strip()
+    if not def_proj:
+        def_proj = "GNSS stojišče – GeoSat Plan"
+
+    e_3794, n_3794 = None, None
+    try:
+        e_3794, n_3794 = transform_coords(float(station_lon), float(station_lat), EPSG_WGS84, EPSG_D96TM)
+    except Exception:
+        pass
+
+    net_res_use = network_res_override if isinstance(network_res_override, dict) else st.session_state.get("ws5_objnet_result")
+
+    pdf_ctx: dict[str, Any] = {
+        "project_name": def_proj,
+        "location_name": def_proj,
+        "author": author_nm,
+        "lat": float(station_lat),
+        "lon": float(station_lon),
+        "e_3794": e_3794,
+        "n_3794": n_3794,
+        "plan_date": str(plan_date)[:10] if plan_date else date.today().isoformat(),
+        "cutoff_deg": float(cutoff_deg),
+        "gnss_res": gnss_res if isinstance(gnss_res, dict) and gnss_res else None,
+        "rinex_val": st.session_state.get("ws5_rinex_val_result"),
+        "field_conditions": st.session_state.get("ws5_field_conditions"),
+        "optimal_windows": st.session_state.get("ws5_optimal_windows"),
+        "cutoff_sensitivity": st.session_state.get("ws5_rinex_cutoff_sens"),
+        "benchmark_records": st.session_state.get("station_benchmark_list") or [],
+        "network_res": net_res_use,
+    }
+
+    avail_secs = detect_available_pdf_sections(pdf_ctx)
+    proj_title_in = st.text_input(
+        t("pdf_elab_proj_input", lang=lang),
+        value=def_proj,
+        key=f"{key_prefix}_proj_title_input",
+    )
+    pdf_ctx["project_name"] = str(proj_title_in or def_proj).strip()
+
+    selected_ids: list[str] = ["meta"]
+    with st.expander(t("pdf_elab_custom_exp", lang=lang), expanded=False):
+        chk_cols = st.columns(2)
+        for idx_s, sec in enumerate(avail_secs):
+            sid = sec["id"]
+            slbl = sec["label_en" if lang == "en" else "label_sl"]
+            with chk_cols[idx_s % 2]:
+                if sid == "meta":
+                    st.checkbox(slbl, value=True, disabled=True, key=f"{key_prefix}_sec_meta")
+                else:
+                    checked = st.checkbox(slbl, value=True, key=f"{key_prefix}_sec_{sid}")
+                    if checked:
+                        selected_ids.append(sid)
+
+    sel_short_labels = [
+        sec["short_en" if lang == "en" else "short_sl"]
+        for sec in avail_secs
+        if sec["id"] in selected_ids
+    ]
+    st.markdown(
+        f'<div style="background:#F0FDF4;border:1px solid #BBF7D0;border-radius:8px;'
+        f'padding:7px 12px;margin:4px 0 10px 0;font-size:12.5px;color:#166534;">'
+        f'<b>✅ {"Vključena poglavja" if lang == "sl" else "Included sections"} ({len(sel_short_labels)}):</b> '
+        f'{html.escape(", ".join(sel_short_labels))}</div>',
+        unsafe_allow_html=True,
+    )
+
+    state_bytes_k = f"_{key_prefix}_elaborat_bytes"
+    state_fname_k = f"_{key_prefix}_elaborat_fname"
+
+    gc1, gc2 = st.columns([1.3, 1.3], vertical_alignment="center")
+    with gc1:
+        if st.button(
+            t("pdf_elab_gen_btn", lang=lang),
+            type="primary",
+            width="stretch",
+            key=f"{key_prefix}_elab_generate_btn",
+        ):
+            with st.spinner("Generiram A4 PDF elaborat..." if lang == "sl" else "Generating A4 PDF report..."):
+                try:
+                    pdf_bytes = build_gnss_pdf_elaborat(pdf_ctx, selected_sections=selected_ids, lang=lang)
+                    safe_fn = re.sub(r"[^A-Za-z0-9_.-]+", "_", pdf_ctx["project_name"])[:40] or "GNSS"
+                    st.session_state[state_bytes_k] = pdf_bytes
+                    st.session_state[state_fname_k] = f"GeoSatPlan_Elaborat_{safe_fn}_{pdf_ctx['plan_date']}.pdf"
+                except Exception as _pdf_exc:
+                    st.error(f"Napaka pri generiranju PDF elaborata: {_pdf_exc}")
+
+    ready_pdf = st.session_state.get(state_bytes_k)
+    if isinstance(ready_pdf, (bytes, bytearray)) and len(ready_pdf) > 100:
+        kb_sz = len(ready_pdf) / 1024.0
+        with gc2:
+            st.download_button(
+                f"{t('pdf_elab_dl_btn', lang=lang)} ({kb_sz:.0f} KB)",
+                data=bytes(ready_pdf),
+                file_name=str(st.session_state.get(state_fname_k) or "GeoSatPlan_Elaborat.pdf"),
+                mime="application/pdf",
+                type="secondary",
+                width="stretch",
+                key=f"{key_prefix}_elab_dl_btn",
+            )
 
 
 @st.fragment
@@ -28710,6 +28850,16 @@ def main() -> None:
                     if lang == "sl"
                     else f"Failed to render GNSS ephemeris downloader: {exc}"
                 )
+
+        # --- Dynamic Publication-Quality A4 PDF Geodetic Elaborat Export Panel ---
+        _render_gnss_pdf_elaborat_panel(
+            gnss_res=gnss_res if has_gnss_sim else None,
+            station_lat=float(st.session_state["gnss_sta_lat"]),
+            station_lon=float(st.session_state["gnss_sta_lon"]),
+            plan_date=gnss_date,
+            cutoff_deg=float(gnss_cutoff),
+            lang=lang,
+        )
 
     # Prepreči odpiranje virtualne tipkovnice na preostalih dinamičnih selectboxih (tablice/telefoni)
     _inject_tablet_no_keyboard_js()

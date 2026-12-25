@@ -6,11 +6,15 @@ headless Chrome dependencies — 100% reliable on Streamlit Cloud 1 GB RAM).
 Public API:
 - ``build_geodetic_elaborat_html(context: dict, lang: str = "sl") -> bytes``
 - ``build_geodetic_elaborat_md(context: dict, lang: str = "sl") -> bytes``
+- ``build_gnss_pdf_elaborat(context: dict, selected_sections: list[str] | None = None, lang: str = "sl") -> bytes``
+- ``detect_available_pdf_sections(context: dict) -> list[dict]``
 - ``build_network_elaborat_html(network_res: dict, lang: str = "sl") -> bytes``
 - ``build_network_elaborat_md(network_res: dict, lang: str = "sl") -> bytes``
 """
 
 from __future__ import annotations
+
+from pdf_elaborat import build_gnss_pdf_elaborat, detect_available_pdf_sections  # noqa: F401
 
 import html
 import math

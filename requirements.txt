@@ -24,3 +24,4 @@ laspy>=2.5.0
 lazrs>=0.6.0
 opencv-python-headless>=4.9.0
 scikit-learn>=1.4.0
+fpdf2>=2.7.9
