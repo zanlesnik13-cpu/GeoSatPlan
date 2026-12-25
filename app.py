@@ -15135,45 +15135,152 @@ def _render_gnss_dop_tab(
     sta_tag = str(gnss_res.get("station_id") or "").strip()
     sta_sfx = f"_{sta_tag}" if sta_tag else ""
 
-    # Top 3 Optimal Survey Windows Cards
-    top_wins = g_sum.get("top_windows") or find_optimal_gnss_windows(
-        tl_df,
-        window_minutes=90,
-        step_minutes=15,
-        top_n=3,
-        start_hour=int(gnss_res.get("session_start_hour", 0)),
-        end_hour=int(gnss_res.get("session_end_hour", 24)),
-    )
-    if top_wins:
-        st.markdown(
-            f"#### 🎯 {'Top 3 optimalna časovna okna izmere' if lang == 'sl' else 'Top 3 Optimal Survey Windows'}"
-            + (f" — `{sta_tag}`" if sta_tag else "")
+    # Compute Optimal Daily Survey Windows (combining 24h PDOP, satellites, hourly weather & Kp)
+    fc_bundle_cur = st.session_state.get("ws5_field_conditions") if isinstance(st.session_state.get("ws5_field_conditions"), dict) else {}
+    wx_hourly_opt = ((fc_bundle_cur.get("weather") or {}).get("hourly")) if fc_bundle_cur else None
+    kp_series_opt = ((fc_bundle_cur.get("noaa") or {}).get("series")) if fc_bundle_cur else None
+    nearest_sig_opt = ((fc_bundle_cur.get("signal") or {}).get("nearest")) if fc_bundle_cur else None
+
+    dur_key = f"{key_prefix}_optwin_dur"
+    dur_val = int(st.session_state.get(dur_key, 60))
+    if dur_val not in (30, 60, 90, 120, 180):
+        dur_val = 60
+
+    opt_win_res: dict[str, Any] = {"ok": False, "windows": [], "avoid_intervals": [], "avoid_intervals_en": []}
+    try:
+        from field_conditions import build_survey_window_ics, find_optimal_survey_windows
+
+        opt_win_res = find_optimal_survey_windows(
+            tl_df["time_str"].tolist(),
+            tl_df["pdop_real"].tolist(),
+            tl_df["visible_real"].tolist(),
+            gnss_res.get("plan_date") or date.today().isoformat(),
+            duration_min=dur_val,
+            weather_hourly=wx_hourly_opt,
+            kp_series=kp_series_opt,
+            top_n=3,
         )
-        w_cols = st.columns(len(top_wins))
-        for w_c, w_item in zip(w_cols, top_wins):
-            q_txt = w_item["quality_en" if lang == "en" else "quality_sl"]
-            with w_c:
-                st.markdown(
-                    f'<div style="background:#F0FDF4;border:1px solid #BBF7D0;border-radius:10px;'
-                    f'padding:10px 12px;margin-bottom:8px;">'
-                    f'<div style="font-size:11.5px;font-weight:700;color:#15803D;">#{w_item["rank"]} · {html.escape(str(q_txt))}</div>'
-                    f'<div style="font-size:18px;font-weight:700;color:#0F172A;margin:2px 0;">{w_item["start_time"]} – {w_item["end_time"]}</div>'
-                    f'<div style="font-size:11.5px;color:#334155;">'
-                    f'PDOP: <b>{w_item["mean_pdop"]:.2f}</b> (max {w_item["max_pdop"]:.2f}) · '
-                    f'Sat.: <b>{w_item["mean_sats"]:.1f}</b> (min {w_item["min_sats"]})'
-                    f'</div></div>',
-                    unsafe_allow_html=True,
-                )
+        st.session_state["ws5_optimal_windows"] = opt_win_res
+    except Exception:
+        build_survey_window_ics = None  # type: ignore
+
+    top_wins = opt_win_res.get("windows") or g_sum.get("top_windows") or []
 
     # Stacked Visible Satellites by Constellation + Multi-Line GDOP/PDOP/HDOP/VDOP
     st.markdown(f"#### {t('gnss_dop_header')}")
     fig_dop = build_gnss_dop_figure(gnss_res, lang=lang, height=540)
+    # Highlight #1 optimal window as a subtle translucent green vertical band
+    if opt_win_res.get("ok") and opt_win_res.get("windows"):
+        w1_hi = opt_win_res["windows"][0]
+        if w1_hi.get("start_idx") is not None and w1_hi.get("end_idx") is not None:
+            for r_i in (1, 2):
+                fig_dop.add_vrect(
+                    x0=float(w1_hi["start_idx"]) - 0.5,
+                    x1=float(w1_hi["end_idx"]) + 0.5,
+                    fillcolor="rgba(34, 197, 94, 0.12)",
+                    line_width=0,
+                    layer="below",
+                    row=r_i,
+                    col=1,
+                )
     st.plotly_chart(
         make_plotly_touch_safe(fig_dop, hovermode="x unified"),
         width="stretch",
         config=PLOTLY_TOUCH_SAFE_CONFIG,
         key=f"{key_prefix}_dop_plotly",
     )
+
+    # Optimal Survey Windows (Top 3) + RFC 5545 Calendar Export (.ics)
+    st.markdown(
+        f"#### {t('optwin_title', lang=lang)}" + (f" — `{sta_tag}`" if sta_tag else "")
+    )
+    dur_sel = st.selectbox(
+        t("optwin_dur_label", lang=lang),
+        options=[30, 60, 90, 120, 180],
+        index=[30, 60, 90, 120, 180].index(dur_val),
+        format_func=lambda v: f"{v} min",
+        key=dur_key,
+    )
+    if int(dur_sel) != dur_val:
+        try:
+            opt_win_res = find_optimal_survey_windows(
+                tl_df["time_str"].tolist(),
+                tl_df["pdop_real"].tolist(),
+                tl_df["visible_real"].tolist(),
+                gnss_res.get("plan_date") or date.today().isoformat(),
+                duration_min=int(dur_sel),
+                weather_hourly=wx_hourly_opt,
+                kp_series=kp_series_opt,
+                top_n=3,
+            )
+            st.session_state["ws5_optimal_windows"] = opt_win_res
+            top_wins = opt_win_res.get("windows") or []
+        except Exception:
+            pass
+
+    if opt_win_res.get("ok") and opt_win_res.get("windows"):
+        w_list = opt_win_res["windows"]
+        w_cols = st.columns(len(w_list))
+        sta_nm_ics = str(st.session_state.get("gnss_location_name") or sta_tag or "GeoSat Plan").strip()
+        svf_ics = g_sum.get("svf_pct")
+        tz_ics = str(gnss_res.get("tz_name") or "Europe/Ljubljana")
+        for w_c, w_item in zip(w_cols, w_list):
+            rk = int(w_item.get("rank", 1))
+            rk_lbl = (
+                ("#1 Najboljši termin" if rk == 1 else f"#{rk} Alternativa")
+                if lang == "sl"
+                else ("#1 Best Window" if rk == 1 else f"#{rk} Alternative")
+            )
+            sc_v = int(w_item.get("score_0_100", 0))
+            rat_txt = str(w_item.get("rating_en" if lang == "en" else "rating_sl") or "")
+            bg_w = "#F0FDF4" if rk == 1 else "#F8FAFC"
+            bd_w = "#86EFAC" if rk == 1 else "#CBD5E1"
+            wx_parts: list[str] = []
+            if w_item.get("precip_mm") is not None:
+                wx_ic = "☀️" if float(w_item["precip_mm"]) <= 0.2 else "🌧️"
+                wx_parts.append(f"{wx_ic} {float(w_item['precip_mm']):.1f} mm")
+            if w_item.get("kp_val") is not None:
+                wx_parts.append(f"Kp {float(w_item['kp_val']):.1f}")
+            wx_line = f"<div style='font-size:11px;color:#475569;margin-top:2px;'>{' · '.join(wx_parts)}</div>" if wx_parts else ""
+            pdop_m_s = f"{float(w_item['mean_pdop']):.2f}" if float(w_item.get("mean_pdop", 99.0)) < 50.0 else "N/A"
+            pdop_x_s = f"{float(w_item['max_pdop']):.2f}" if float(w_item.get("max_pdop", 99.0)) < 50.0 else "N/A"
+            with w_c:
+                st.markdown(
+                    f'<div style="background:{bg_w};border:1px solid {bd_w};border-radius:10px;'
+                    f'padding:10px 12px;margin-bottom:6px;">'
+                    f'<div style="display:flex;justify-content:space-between;align-items:center;font-size:11.5px;font-weight:700;color:#0F766E;">'
+                    f'<span>{html.escape(rk_lbl)}</span><span>{html.escape(rat_txt.split(" ")[0])} {sc_v}/100</span></div>'
+                    f'<div style="font-size:19px;font-weight:700;color:#0F172A;margin:3px 0;">{w_item["start_time"]} – {w_item["end_time"]}</div>'
+                    f'<div style="font-size:11.5px;color:#334155;">'
+                    f'PDOP: <b>{pdop_m_s}</b> (maks. {pdop_x_s}) · '
+                    f'Sat.: min <b>{w_item["min_sats"]}</b> / povp. <b>{w_item["mean_sats"]:.1f}</b>'
+                    f'</div>{wx_line}</div>',
+                    unsafe_allow_html=True,
+                )
+                if build_survey_window_ics is not None:
+                    ics_b = build_survey_window_ics(
+                        w_item,
+                        station_name=sta_nm_ics,
+                        lat=float(gnss_res["lat"]),
+                        lon=float(gnss_res["lon"]),
+                        d96_e=gnss_res.get("e_3794"),
+                        d96_n=gnss_res.get("n_3794"),
+                        svf_pct=svf_ics,
+                        nearest_signal=nearest_sig_opt,
+                        tz_name=tz_ics,
+                    )
+                    st.download_button(
+                        t("optwin_btn_ics", lang=lang),
+                        data=ics_b,
+                        file_name=f"GeoSatPlan_GNSS_{gnss_res['plan_date']}_{w_item['start_time'].replace(':', '')}.ics",
+                        mime="text/calendar",
+                        width="stretch",
+                        key=f"{key_prefix}_optwin_ics_{rk}",
+                    )
+
+        avoid_list = opt_win_res.get("avoid_intervals_en" if lang == "en" else "avoid_intervals") or []
+        if avoid_list:
+            st.warning(f"{t('optwin_avoid_prefix', lang=lang)} {', '.join(avoid_list[:6])}")
 
     # Field Plan Export (.txt + .csv + .json)
     coords_exp = convert_from_wgs84_all(float(gnss_res["lat"]), float(gnss_res["lon"]))
@@ -15240,6 +15347,7 @@ def _render_gnss_dop_tab(
         "rinex_val": st.session_state.get("ws5_rinex_val_result"),
         "field_conditions": st.session_state.get("ws5_field_conditions"),
         "cutoff_sensitivity": st.session_state.get("ws5_rinex_cutoff_sens"),
+        "optimal_windows": opt_win_res if opt_win_res.get("ok") else st.session_state.get("ws5_optimal_windows"),
         "location_name": st.session_state.get("gnss_location_name") or gnss_res.get("station_id") or "GNSS",
     }
     el1, el2 = st.columns([1.6, 1.0])
@@ -16880,6 +16988,7 @@ def _render_gnss_rinex_validation_tab(
             "rinex_val": val_res_cur,
             "field_conditions": st.session_state.get("ws5_field_conditions"),
             "cutoff_sensitivity": st.session_state.get("ws5_rinex_cutoff_sens"),
+            "optimal_windows": st.session_state.get("ws5_optimal_windows"),
         }
         _elab_html_b = build_geodetic_elaborat_html(_elab_ctx, lang=lang)
         _elab_md_b = build_geodetic_elaborat_md(_elab_ctx, lang=lang)

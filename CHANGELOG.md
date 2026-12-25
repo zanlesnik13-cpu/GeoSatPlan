@@ -26,6 +26,22 @@ Kronološki pregled razvoja geodetske spletne platforme **GeoSat Plan**, urejen 
 
 ---
 
+## [2026-12-25] — Avtomatski iskalnik optimalnih GNSS terminov (`Top 3`) in izvoz v koledar (`RFC 5545 .ics`)
+
+### Dodano (`Added`)
+- **Optimizator optimalnih časovnih oken in čisti Python `.ics` generator (`field_conditions.py`):**
+  - `find_optimal_survey_windows(...)`: drseče okno nad obstoječimi 24-urnimi nizi `PDOP` in števila satelitov (z opcijsko integracijo urnega vremena `Open-Meteo` in `NOAA Kp` napovedi), sestavljena geodetska ocena `0–100` (`🟢 Odlično` / `🟡 Dobro` / `🟠 Pogojno`), pohlepna izbira **Top 3 neprekrivajočih se terminov** (z najmanj `15 min` ločitve) ter samodejno luščenje slabših intervalov (`avoid_intervals`, kjer je `< 4 sat.` ali `PDOP > 5`).
+  - `build_survey_window_ics(...)`: standardni **RFC 5545 (`.ics`)** generator (`\r\n`, `UTF-8`, `DTSTART`/`DTEND` v UTC, `GEO:lat;lon`, `LOCATION` z `WGS84` + `D96/TM`, podroben `DESCRIPTION` s PDOP/SVF/sateliti/vremenom/Kp/SIGNAL in povezavo Google Maps ter 30-minutnim opomnikom `VALARM`).
+- **Integracija v Delovni prostor 4 → Zavihek 3 (`app.py`, `i18n.py`):**
+  - Zeleni prosojni pas (`rgba(34, 197, 94, 0.12)`) na 24-urnem DOP grafu za vizualno označitev `#1` najboljšega termina.
+  - Nov odsek **`🗓️ Optimalni termini izmere (Top 3) + koledar (.ics)`** z izbiro želenega trajanja (`30 / 60 / 90 / 120 / 180 min`), 3 preglednimi karticami z gumbom **`📅 Dodaj v koledar (.ics)`** ter opozorilnim pasom za termine s slabšo geometrijo.
+- **Geodetski elaborat (`report_generator.py`):** samodejno vključena tabela **Top 3 priporočenih terminov izmere** in opozorilo `avoid_intervals` v HTML (tisk/PDF) in Markdown izvoz.
+
+### Prizadeti moduli (`Modules`)
+- `field_conditions.py`, `app.py`, `report_generator.py`, `i18n.py`, `README.md`, `CHANGELOG.md`
+
+---
+
 ## [2026-12-25] — Primerjalna analiza več stojišč (`Multi-Station Benchmark`) z grupiranim Plotly grafom ter `CSV` / `LaTeX (booktabs)` izvozom
 
 ### Dodano (`Added`)

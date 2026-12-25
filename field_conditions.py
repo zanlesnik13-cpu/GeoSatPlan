@@ -549,3 +549,341 @@ def build_field_conditions_bundle(
         "weather": weather_info,
         "readiness": readiness,
     }
+
+
+# ---------------------------------------------------------------------------
+# 5. Optimal GNSS Survey Window Finder (Top 3 Daily Windows) & RFC 5545 .ics
+# ---------------------------------------------------------------------------
+def _parse_time_to_min(val: Any, fallback_idx: int, fallback_dt_min: int = 15) -> int:
+    if isinstance(val, datetime):
+        return int(val.hour) * 60 + int(val.minute)
+    s = str(val or "").strip()
+    if ":" in s:
+        parts = s.split(":")
+        try:
+            return int(parts[0][-2:]) * 60 + int(parts[1][:2])
+        except (TypeError, ValueError):
+            pass
+    return fallback_idx * fallback_dt_min
+
+
+def _fmt_min_hhmm(total_min: int) -> str:
+    m = int(total_min) % (24 * 60)
+    if total_min >= 24 * 60 and m == 0:
+        return "24:00"
+    return f"{m // 60:02d}:{m % 60:02d}"
+
+
+def find_optimal_survey_windows(
+    times_local: list[Any],
+    pdop_arr: list[Any],
+    sat_count_arr: list[Any],
+    target_date: str | date | datetime,
+    *,
+    duration_min: int = 60,
+    weather_hourly: list[dict[str, Any]] | None = None,
+    kp_series: list[dict[str, Any]] | None = None,
+    top_n: int = 3,
+) -> dict[str, Any]:
+    """Find Top N non-overlapping optimal GNSS survey windows combining PDOP, satellites, weather & Kp."""
+    try:
+        dt_obj = _coerce_date(target_date)
+    except Exception:
+        dt_obj = datetime.now(timezone.utc).date()
+    date_iso = dt_obj.isoformat()
+
+    n = min(len(times_local or []), len(pdop_arr or []), len(sat_count_arr or []))
+    if n == 0:
+        return {
+            "ok": False,
+            "target_date": date_iso,
+            "duration_min": int(duration_min),
+            "windows": [],
+            "avoid_intervals": [],
+            "avoid_intervals_en": [],
+        }
+
+    mins = [_parse_time_to_min(times_local[i], i) for i in range(n)]
+    diffs = [mins[i + 1] - mins[i] for i in range(n - 1) if (mins[i + 1] - mins[i]) > 0]
+    dt_min = int(round(sorted(diffs)[len(diffs) // 2])) if diffs else 15
+    dt_min = max(1, dt_min)
+    k = max(1, min(n, int(round(float(duration_min) / float(dt_min)))))
+
+    pdops: list[float] = []
+    sats: list[int] = []
+    for i in range(n):
+        try:
+            pv = float(pdop_arr[i])
+            pdops.append(pv if math.isfinite(pv) and pv > 0.0 else float("inf"))
+        except (TypeError, ValueError):
+            pdops.append(float("inf"))
+        try:
+            sv = int(round(float(sat_count_arr[i])))
+            sats.append(max(0, sv))
+        except (TypeError, ValueError):
+            sats.append(0)
+
+    # Index optional hourly weather by hour [0..23]
+    wx_by_hour: dict[int, dict[str, Any]] = {}
+    for wrow in weather_hourly or []:
+        if not isinstance(wrow, dict):
+            continue
+        ts = str(wrow.get("time") or "")
+        if ":" in ts:
+            try:
+                hr = int(ts.split(":")[0][-2:])
+                wx_by_hour[hr] = wrow
+            except ValueError:
+                pass
+
+    # Index optional Kp forecast by (date_iso, 3h-bin) or average fallback for same date
+    kp_by_date_hr: dict[tuple[str, int], float] = {}
+    kp_for_date: list[float] = []
+    for krow in kp_series or []:
+        if not isinstance(krow, dict):
+            continue
+        tu = str(krow.get("time_utc") or "")
+        kv = krow.get("kp")
+        if len(tu) >= 13 and kv is not None:
+            try:
+                kf = float(kv)
+                if not math.isfinite(kf):
+                    continue
+                d_part = tu[:10]
+                h_part = int(tu[11:13])
+                kp_by_date_hr[(d_part, h_part // 3)] = kf
+                if d_part == date_iso:
+                    kp_for_date.append(kf)
+            except (TypeError, ValueError):
+                pass
+    kp_date_fallback = max(kp_for_date) if kp_for_date else None
+
+    # Evaluate every sliding window [i, i + k)
+    candidates: list[dict[str, Any]] = []
+    for i in range(0, n - k + 1):
+        sl_p = pdops[i : i + k]
+        sl_s = sats[i : i + k]
+        valid_p = [p for p in sl_p if math.isfinite(p) and p <= 50.0]
+        outage_ep = sum(1 for p, s in zip(sl_p, sl_s) if (s < 4) or (not math.isfinite(p)) or (p > 20.0))
+
+        mean_pdop = round(sum(valid_p) / len(valid_p), 2) if valid_p else 99.9
+        max_pdop = round(max(valid_p), 2) if valid_p else 99.9
+        min_sats = int(min(sl_s))
+        mean_sats = round(sum(sl_s) / len(sl_s), 1)
+
+        start_m = mins[i]
+        end_m = start_m + k * dt_min
+        hrs_covered = sorted({(m // 60) % 24 for m in range(start_m, max(start_m + 1, end_m), max(1, dt_min))})
+
+        precip_vals = [float(wx_by_hour[h]["precip_mm"]) for h in hrs_covered if h in wx_by_hour and wx_by_hour[h].get("precip_mm") is not None]
+        wind_vals = [float(wx_by_hour[h]["wind_kmh"]) for h in hrs_covered if h in wx_by_hour and wx_by_hour[h].get("wind_kmh") is not None]
+        temp_vals = [float(wx_by_hour[h]["temp_c"]) for h in hrs_covered if h in wx_by_hour and wx_by_hour[h].get("temp_c") is not None]
+        precip_mm = round(sum(precip_vals), 1) if precip_vals else None
+        wind_kmh = round(max(wind_vals), 1) if wind_vals else None
+        temp_c = round(sum(temp_vals) / len(temp_vals), 1) if temp_vals else None
+
+        kp_matches = [kp_by_date_hr[(date_iso, h // 3)] for h in hrs_covered if (date_iso, h // 3) in kp_by_date_hr]
+        kp_val = round(max(kp_matches), 1) if kp_matches else (round(kp_date_fallback, 1) if kp_date_fallback is not None else None)
+
+        # Transparent composite geodetic score (0–100)
+        score = 100.0
+        if outage_ep > 0:
+            score -= 25.0 + 45.0 * (float(outage_ep) / float(k))
+        if mean_pdop > 1.5:
+            score -= min(45.0, (mean_pdop - 1.5) * 10.5)
+        if max_pdop > 2.5:
+            score -= min(25.0, (max_pdop - 2.5) * 6.0)
+        if min_sats < 8:
+            score -= min(30.0, (8 - min_sats) * 5.0)
+        if precip_mm is not None and precip_mm > 0.2:
+            score -= min(22.0, 6.0 + precip_mm * 3.0)
+        if wind_kmh is not None and wind_kmh > 30.0:
+            score -= min(10.0, (wind_kmh - 30.0) * 0.4)
+        if kp_val is not None:
+            if kp_val >= 5.0:
+                score -= min(25.0, (kp_val - 4.0) * 8.0)
+            elif kp_val >= 4.0:
+                score -= 6.0
+
+        score_int = int(round(max(0.0, min(100.0, score))))
+        if score_int >= 80 and outage_ep == 0:
+            rating_sl, rating_en = "🟢 Odlično", "🟢 Excellent"
+        elif score_int >= 60 and outage_ep == 0:
+            rating_sl, rating_en = "🟡 Dobro / sprejemljivo", "🟡 Good / Acceptable"
+        else:
+            rating_sl, rating_en = "🟠 Pogojno", "🟠 Conditional"
+
+        candidates.append(
+            {
+                "start_idx": i,
+                "end_idx": i + k - 1,
+                "start_min": start_m,
+                "end_min": end_m,
+                "start_time": _fmt_min_hhmm(start_m),
+                "end_time": _fmt_min_hhmm(end_m),
+                "target_date": date_iso,
+                "duration_min": k * dt_min,
+                "mean_pdop": mean_pdop,
+                "max_pdop": max_pdop,
+                "min_sats": min_sats,
+                "mean_sats": mean_sats,
+                "outage_epochs": int(outage_ep),
+                "precip_mm": precip_mm,
+                "wind_kmh": wind_kmh,
+                "temp_c": temp_c,
+                "kp_val": kp_val,
+                "score_0_100": score_int,
+                "rating_sl": rating_sl,
+                "rating_en": rating_en,
+            }
+        )
+
+    # Greedy selection of Top N non-overlapping windows with >= 15 min separation
+    sep_min = 15
+    candidates.sort(key=lambda w: (-w["score_0_100"], w["outage_epochs"], w["mean_pdop"], w["start_min"]))
+    selected: list[dict[str, Any]] = []
+    for cand in candidates:
+        if len(selected) >= max(1, int(top_n)):
+            break
+        overlaps = any(
+            not (cand["end_min"] + sep_min <= ex["start_min"] or cand["start_min"] >= ex["end_min"] + sep_min)
+            for ex in selected
+        )
+        if not overlaps:
+            w_copy = dict(cand)
+            w_copy["rank"] = len(selected) + 1
+            selected.append(w_copy)
+
+    # Extract contiguous avoid_intervals where sats < 4 OR pdop > 5.0
+    avoid_sl: list[str] = []
+    avoid_en: list[str] = []
+    run_s: int | None = None
+    run_has_outage = False
+    for i in range(n):
+        is_bad = (sats[i] < 4) or (not math.isfinite(pdops[i])) or (pdops[i] > 5.0)
+        if is_bad:
+            if run_s is None:
+                run_s = i
+                run_has_outage = sats[i] < 4
+            elif sats[i] < 4:
+                run_has_outage = True
+        else:
+            if run_s is not None:
+                s_lbl = _fmt_min_hhmm(mins[run_s])
+                e_lbl = _fmt_min_hhmm(mins[i - 1] + dt_min)
+                avoid_sl.append(f"{s_lbl}–{e_lbl} ({'< 4 sat.' if run_has_outage else 'PDOP > 5'})")
+                avoid_en.append(f"{s_lbl}–{e_lbl} ({'< 4 sats' if run_has_outage else 'PDOP > 5'})")
+                run_s = None
+                run_has_outage = False
+    if run_s is not None:
+        s_lbl = _fmt_min_hhmm(mins[run_s])
+        e_lbl = _fmt_min_hhmm(mins[n - 1] + dt_min)
+        avoid_sl.append(f"{s_lbl}–{e_lbl} ({'< 4 sat.' if run_has_outage else 'PDOP > 5'})")
+        avoid_en.append(f"{s_lbl}–{e_lbl} ({'< 4 sats' if run_has_outage else 'PDOP > 5'})")
+
+    return {
+        "ok": True,
+        "target_date": date_iso,
+        "duration_min": k * dt_min,
+        "dt_min": dt_min,
+        "windows": selected,
+        "avoid_intervals": avoid_sl,
+        "avoid_intervals_en": avoid_en,
+    }
+
+
+def _ics_escape(text: str) -> str:
+    return (
+        str(text or "")
+        .replace("\\", "\\\\")
+        .replace(";", "\\;")
+        .replace(",", "\\,")
+        .replace("\r\n", "\\n")
+        .replace("\n", "\\n")
+    )
+
+
+def build_survey_window_ics(
+    window: dict[str, Any],
+    *,
+    station_name: str = "GNSS stojišče",
+    lat: float,
+    lon: float,
+    d96_e: float | None = None,
+    d96_n: float | None = None,
+    svf_pct: float | None = None,
+    nearest_signal: dict[str, Any] | None = None,
+    tz_name: str = "Europe/Ljubljana",
+) -> bytes:
+    """Generate a valid RFC 5545 (.ics) calendar event with UTC timestamps, GEO & 30-min VALARM."""
+    from zoneinfo import ZoneInfo
+
+    try:
+        tz = timezone.utc if str(tz_name).upper() == "UTC" else ZoneInfo(str(tz_name))
+    except Exception:
+        tz = timezone.utc
+
+    d_iso = str(window.get("target_date") or datetime.now(timezone.utc).date().isoformat())[:10]
+    base_d = _coerce_date(d_iso)
+    s_min = int(window.get("start_min", _parse_time_to_min(window.get("start_time", "08:00"), 0)))
+    e_min = int(window.get("end_min", s_min + int(window.get("duration_min", 60))))
+
+    dt_start_local = datetime(base_d.year, base_d.month, base_d.day, 0, 0, tzinfo=tz) + timedelta(minutes=s_min)
+    dt_end_local = datetime(base_d.year, base_d.month, base_d.day, 0, 0, tzinfo=tz) + timedelta(minutes=e_min)
+    dt_start_utc = dt_start_local.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    dt_end_utc = dt_end_local.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    dt_stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+
+    uid = f"geosatplan-{d_iso}-{s_min}-{abs(hash((station_name, round(lat, 5), round(lon, 5)))) % 1000000}@geosatplan"
+    pdop_v = window.get("mean_pdop")
+    pdop_lbl = f"{float(pdop_v):.2f}" if (pdop_v is not None and math.isfinite(float(pdop_v))) else "N/A"
+    summary = f"GNSS izmera – {station_name} (PDOP {pdop_lbl})"
+
+    loc_parts = [f"WGS84 {float(lat):.6f}, {float(lon):.6f}"]
+    if d96_e is not None and d96_n is not None:
+        loc_parts.append(f"D96/TM E={float(d96_e):.1f} m, N={float(d96_n):.1f} m")
+    location_str = " | ".join(loc_parts)
+
+    desc_lines = [
+        f"GeoSat Plan — Optimalni GNSS termin (#{window.get('rank', 1)})",
+        f"Stojisce: {station_name}",
+        f"Termin ({tz_name}): {window.get('start_time', '')} - {window.get('end_time', '')} ({window.get('duration_min', 60)} min)",
+        f"Ocena termina: {window.get('score_0_100', '—')}/100",
+        f"PDOP: povp. {pdop_lbl} (maks. {window.get('max_pdop', '—')})",
+        f"Sateliti: min {window.get('min_sats', '—')} / povp. {window.get('mean_sats', '—')}",
+    ]
+    if svf_pct is not None and math.isfinite(float(svf_pct)):
+        desc_lines.append(f"Odprto nebo (SVF): {float(svf_pct):.1f} %")
+    if window.get("precip_mm") is not None:
+        desc_lines.append(f"Vreme: padavine {window['precip_mm']} mm, veter {window.get('wind_kmh', '—')} km/h")
+    if window.get("kp_val") is not None:
+        desc_lines.append(f"Ionosfera (Kp): {window['kp_val']}")
+    if isinstance(nearest_signal, dict) and nearest_signal.get("name"):
+        desc_lines.append(f"Najblizja postaja SIGNAL: {nearest_signal['name']} ({nearest_signal.get('distance_km', '—')} km)")
+    desc_lines.append(f"Navigacija (Google Maps): https://maps.google.com/?q={float(lat):.6f},{float(lon):.6f}")
+
+    ics_lines = [
+        "BEGIN:VCALENDAR",
+        "VERSION:2.0",
+        "PRODID:-//GeoSat Plan//GNSS Mission Planner//SL",
+        "CALSCALE:GREGORIAN",
+        "METHOD:PUBLISH",
+        "BEGIN:VEVENT",
+        f"UID:{uid}",
+        f"DTSTAMP:{dt_stamp}",
+        f"DTSTART:{dt_start_utc}",
+        f"DTEND:{dt_end_utc}",
+        f"SUMMARY:{_ics_escape(summary)}",
+        f"LOCATION:{_ics_escape(location_str)}",
+        f"GEO:{float(lat):.6f};{float(lon):.6f}",
+        f"DESCRIPTION:{_ics_escape(chr(10).join(desc_lines))}",
+        "BEGIN:VALARM",
+        "ACTION:DISPLAY",
+        "DESCRIPTION:Opomnik za zacetek GNSS izmere (GeoSat Plan)",
+        "TRIGGER:-PT30M",
+        "END:VALARM",
+        "END:VEVENT",
+        "END:VCALENDAR",
+    ]
+    return ("\r\n".join(ics_lines) + "\r\n").encode("utf-8")
+

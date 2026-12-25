@@ -626,6 +626,40 @@ def build_geodetic_elaborat_html(context: dict[str, Any], *, lang: str = "sl") -
         fc_reasons = "; ".join(str(r) for r in (fc_rd.get("reasons_sl" if lang == "sl" else "reasons_en") or []))
         parts.append(f'<div class="callout"><b>{_esc(fc_banner)}</b> — {_esc(fc_reasons)}</div>')
 
+    # Optional Top-3 Optimal Survey Windows & Avoid Intervals
+    opt_w = context.get("optimal_windows") if isinstance(context.get("optimal_windows"), dict) else None
+    if opt_w and opt_w.get("ok") and opt_w.get("windows"):
+        ow_title = (
+            f"Priporočeni optimalni termini izmere (Top {len(opt_w['windows'])}, {opt_w.get('duration_min', 60)} min)"
+            if lang == "sl"
+            else f"Recommended Optimal Survey Windows (Top {len(opt_w['windows'])}, {opt_w.get('duration_min', 60)} min)"
+        )
+        parts.append(f"<h2>{_esc(ow_title)}</h2>")
+        parts.append(
+            "<table><thead><tr><th>Rang</th><th>Termin</th><th>Ocena</th><th>PDOP (povp. / maks.)</th>"
+            "<th>Sateliti (min / povp.)</th><th>Vreme / Kp</th></tr></thead><tbody>"
+        )
+        for w in opt_w["windows"]:
+            wx_s_parts = []
+            if w.get("precip_mm") is not None:
+                wx_s_parts.append(f"{_fmt_num(w.get('precip_mm'), '{:.1f}')} mm")
+            if w.get("kp_val") is not None:
+                wx_s_parts.append(f"Kp {_fmt_num(w.get('kp_val'), '{:.1f}')}")
+            wx_cell = " · ".join(wx_s_parts) if wx_s_parts else "—"
+            parts.append(
+                f"<tr><td><b>#{w.get('rank', 1)}</b></td>"
+                f"<td><b>{_esc(w.get('start_time'))} – {_esc(w.get('end_time'))}</b></td>"
+                f"<td>{_esc(w.get('rating_sl' if lang == 'sl' else 'rating_en', ''))} ({w.get('score_0_100', '—')}/100)</td>"
+                f"<td>{_fmt_num(w.get('mean_pdop'), '{:.2f}')} / {_fmt_num(w.get('max_pdop'), '{:.2f}')}</td>"
+                f"<td>{w.get('min_sats', '—')} / {_fmt_num(w.get('mean_sats'), '{:.1f}')}</td>"
+                f"<td>{_esc(wx_cell)}</td></tr>"
+            )
+        parts.append("</tbody></table>")
+        av_list = opt_w.get("avoid_intervals" if lang == "sl" else "avoid_intervals_en") or []
+        if av_list:
+            av_pref = "Termini s slabšo geometrijo (izognite se):" if lang == "sl" else "Poor geometry intervals (avoid):"
+            parts.append(f'<div class="callout" style="background:#FFFBEB;border-left-color:#D97706;"><b>⚠️ {_esc(av_pref)}</b> {_esc(", ".join(av_list[:6]))}</div>')
+
     # Final Section: Automated Geodetic Conclusion & Field Recommendations
     conc_num = "4" if (gnss_res is not None and rinex_val is not None) else "3"
     parts.append(f'<h2>{conc_num}. {"Zaključek in priporočila za terensko izmero" if lang == "sl" else "Conclusion & Field Survey Recommendations"}</h2>')
@@ -812,6 +846,28 @@ def build_geodetic_elaborat_md(context: dict[str, Any], *, lang: str = "sl") -> 
                 "",
             ]
         )
+
+    opt_w = context.get("optimal_windows") if isinstance(context.get("optimal_windows"), dict) else None
+    if opt_w and opt_w.get("ok") and opt_w.get("windows"):
+        lines.extend(
+            [
+                f"## Priporočeni optimalni termini izmere ({opt_w.get('duration_min', 60)} min)"
+                if lang == "sl"
+                else f"## Recommended Optimal Survey Windows ({opt_w.get('duration_min', 60)} min)",
+                "| Rang | Termin | Ocena | PDOP (povp./maks.) | Sateliti (min/povp.) |",
+                "|---|---|---:|---:|---:|",
+            ]
+        )
+        for w in opt_w["windows"]:
+            lines.append(
+                f"| #{w.get('rank', 1)} | {w.get('start_time')} – {w.get('end_time')} | {w.get('score_0_100', '—')}/100 | "
+                f"{_fmt_num(w.get('mean_pdop'), '{:.2f}')} / {_fmt_num(w.get('max_pdop'), '{:.2f}')} | "
+                f"{w.get('min_sats', '—')} / {_fmt_num(w.get('mean_sats'), '{:.1f}')} |"
+            )
+        av_list = opt_w.get("avoid_intervals" if lang == "sl" else "avoid_intervals_en") or []
+        if av_list:
+            lines.append(f"- **Izognite se (slabša geometrija):** {', '.join(av_list[:6])}" if lang == "sl" else f"- **Avoid (poor geometry):** {', '.join(av_list[:6])}")
+        lines.append("")
 
     return "\n".join(lines).encode("utf-8")
 
