@@ -14776,6 +14776,104 @@ def _render_gnss_skyplot_fragment(gnss_res: dict[str, Any], lang: str, key_prefi
             st.dataframe(pd.DataFrame(sat_rows), width="stretch", hide_index=True)
 
 
+@st.fragment
+def _render_gnss_3d_scene_fragment(
+    gnss_res: dict[str, Any],
+    *,
+    lang: str = "sl",
+    key_prefix: str = "ws5_3d",
+) -> None:
+    """Interactive 3D ENU GNSS station, buildings/canopy & LOS/NLOS satellite ray-tracing viewer."""
+    tl_df = gnss_res.get("timeline_df")
+    ep_sats = gnss_res.get("epoch_sat_states") or []
+    if tl_df is None or getattr(tl_df, "empty", True) or not ep_sats:
+        return
+
+    try:
+        from scene_3d import build_gnss_3d_scene, extract_local_3d_grids_from_gnss_result
+    except Exception:
+        return
+
+    with st.expander(t("scene3d_expander_title", lang=lang), expanded=True):
+        t_labels = tl_df["time_str"].tolist()
+        n_ep = min(len(t_labels), len(ep_sats))
+        default_idx = min(48, max(0, n_ep - 1))
+        if f"{key_prefix}_skyplot_sync" in st.session_state:
+            default_idx = min(n_ep - 1, max(0, int(st.session_state[f"{key_prefix}_skyplot_sync"])))
+
+        c1, c2, c3 = st.columns([2.2, 1.1, 1.3], vertical_alignment="center")
+        with c1:
+            ep_idx_3d = st.select_slider(
+                t("scene3d_time_slider", lang=lang),
+                options=list(range(n_ep)),
+                value=default_idx,
+                format_func=lambda i: f"{t_labels[i]} ({gnss_res.get('tz_name', 'UTC')})",
+                key=f"{key_prefix}_time_slider",
+            )
+        with c2:
+            show_blk = st.checkbox(
+                t("scene3d_show_blocked", lang=lang),
+                value=True,
+                key=f"{key_prefix}_show_blocked",
+            )
+
+        sats_now = ep_sats[int(ep_idx_3d)] if int(ep_idx_3d) < len(ep_sats) else []
+        cutoff_v = float(gnss_res.get("cutoff_deg", 10.0))
+        vis_cnt = sum(1 for s in sats_now if s.get("visible_real"))
+        blk_cnt = sum(1 for s in sats_now if s.get("blocked_by_obstacle"))
+        ep_row_3d = tl_df.iloc[int(ep_idx_3d)]
+        pdop_v = ep_row_3d.get("pdop_real")
+        pdop_s = f"{float(pdop_v):.2f}" if (pdop_v is not None and pd.notna(pdop_v) and float(pdop_v) < 999.0) else "—"
+
+        with c3:
+            badge_txt = (
+                f"Vidni sateliti: <b>{vis_cnt}</b> · Zakriti: <b>{blk_cnt}</b> · PDOP: <b>{pdop_s}</b>"
+                if lang == "sl"
+                else f"Visible: <b>{vis_cnt}</b> · Blocked: <b>{blk_cnt}</b> · PDOP: <b>{pdop_s}</b>"
+            )
+            st.markdown(
+                f'<div style="background:#F8FAFC;border:1px solid #CBD5E1;border-radius:8px;'
+                f'padding:8px 10px;font-size:12.5px;color:#0F172A;text-align:center;">{badge_txt}</div>',
+                unsafe_allow_html=True,
+            )
+
+        grids = extract_local_3d_grids_from_gnss_result(gnss_res, radius_m=120.0, target_size=56)
+        sats_payload = [
+            {
+                "prn": s.get("prn", "SAT"),
+                "sys": s.get("constellation", "GPS"),
+                "az_deg": float(s.get("az_deg", 0.0)),
+                "el_deg": float(s.get("el_deg", 0.0)),
+                "blocked": bool(s.get("blocked_by_obstacle", False)),
+            }
+            for s in sats_now
+            if s.get("visible_real") or s.get("blocked_by_obstacle")
+        ]
+        fig_3d = build_gnss_3d_scene(
+            satellites=sats_payload,
+            horizon_deg=gnss_res.get("combined_phys_mask"),
+            dem_rel_grid=grids.get("dem_rel_grid"),
+            building_h_grid=grids.get("building_h_grid"),
+            canopy_h_grid=grids.get("canopy_h_grid"),
+            radius_m=float(grids.get("radius_m", 120.0)),
+            antenna_h_m=float(gnss_res.get("ant_height_m", 2.0)),
+            cutoff_deg=cutoff_v,
+            show_blocked_rays=bool(show_blk),
+            lang=lang,
+        )
+        st.plotly_chart(
+            fig_3d,
+            width="stretch",
+            config={
+                "displaylogo": False,
+                "toImageButtonOptions": {"format": "png", "filename": "geosat_3d_scene", "scale": 2},
+            },
+            key=f"{key_prefix}_plotly",
+        )
+        has_grid = grids.get("building_h_grid") is not None or grids.get("canopy_h_grid") is not None
+        st.caption(t("scene3d_caption_grid" if has_grid else "scene3d_caption_wall", lang=lang))
+
+
 def _render_gnss_dop_tab(
     gnss_res: dict[str, Any],
     *,
@@ -27553,6 +27651,7 @@ def main() -> None:
             with gnss_tab_sky:
                 try:
                     _render_gnss_skyplot_fragment(gnss_res=gnss_res, lang=lang)
+                    _render_gnss_3d_scene_fragment(gnss_res=gnss_res, lang=lang, key_prefix="ws5_single_3d")
                 except Exception as exc:
                     st.error(
                         f"Napaka pri prikazu animiranega Skyplota: {exc}"

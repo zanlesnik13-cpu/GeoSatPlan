@@ -26,6 +26,21 @@ Kronološki pregled razvoja geodetske spletne platforme **GeoSat Plan**, urejen 
 
 ---
 
+## [2026-12-25] — Interaktivni 3D prikaz GNSS stojišča, 3D ovir in satelitskih žarkov (`scene_3d.py`)
+
+### Dodano (`Added`)
+- **Nov modul `scene_3d.py` (Plotly WebGL 3D ENU, `< 15 MB` RAM, 60 FPS):**
+  - `build_gnss_3d_scene(...)`: lokalna 3D ENU scena (`X = Vzhod`, `Y = Sever`, `Z = Višina`, `aspectmode="data"` `1:1:1`) z gladkim terenom (`go.Surface`, `≤ 48 × 48`), združenimi 3D prizmami stavb v eni sami sledi `go.Mesh3d` (`#B91C1C`) in krošenj dreves v eni sami sledi `go.Mesh3d` (`#15803D`, `≤ 56 × 56`), GNSS drogom/markerjem, kompasnim obročem (`N, E, S, W`) ter vidnimi (`LOS`, zelene) in zakritimi (`NLOS`, črtkane rdeče z oznako `x`) žarki satelitov.
+  - Samodejni nadomestni 3D prikaz (`_build_horizon_curtain_traces`): kadar 3D rastrske mreže niso prisotne (npr. način *Samo fotografija* ali AR 360°), izriše prosojno 3D cilindrično steno maske horizonta na `R = 60 m`.
+  - Pomočnik `extract_local_3d_grids_from_gnss_result(...)`: izreže lokalno območje `±120 m` okoli stojišča iz `gnss_res["s2_info"]` in ga prevzorči na `≤ 56 × 56`.
+- **Integracija v Delovni prostor 4 → `Ena točka` → Zavihek 2 (`app.py`, `i18n.py`):**
+  - Nov `@st.fragment` odsek **`🧊 Interaktivni 3D prikaz stojišča, ovir in žarkov`** z drsnikom **`Ura dneva (3D žarki)`** (`00:00–23:45`, korak `15 min`), potrditvenim poljem **`Prikaži zakrite žarke (NLOS)`**, živim kazalnikom (`Vidni / Zakriti / PDOP`) ter gumbom za izvoz PNG v visoki ločljivosti (`scale=2`).
+
+### Prizadeti moduli (`Modules`)
+- `scene_3d.py`, `app.py`, `i18n.py`, `README.md`, `CHANGELOG.md`
+
+---
+
 ## [2026-12-25] — Izvoz geodetske mreže za CAD (`DXF` v `D96/TM` z elipsami `Qxx`), kontrolerje (`Leica/Trimble CSV`), `KML 2.2` in `.zip` paket
 
 ### Dodano (`Added`)
