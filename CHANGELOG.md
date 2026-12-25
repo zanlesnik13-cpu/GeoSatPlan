@@ -26,6 +26,21 @@ Kronološki pregled razvoja geodetske spletne platforme **GeoSat Plan**, urejen 
 
 ---
 
+## [2026-12-25] — Analiza jakosti signala RINEX (`C/N0` / SNR), polarni `C/N0` Skyplot nad 3D masko ovir in integracija v Geodetski elaborat
+
+### Dodano (`Added`)
+- **Enoprehodna ekstrakcija `C/N0` (`S*`) in analiza slabljenja po conah ovir (`rinex_validation.py`):**
+  - Prioritetni izbor stolpcev `S1C > S1X > S1W > S1P > S2I > S1L` (RINEX 3/4) in `S1 > S2` (RINEX 2) v veljavnem fizikalnem območju `5–65 dB-Hz` z elegantnim prehodom (`has_cn0 = False`) za datoteke brez `S*` stolpcev.
+  - Nova funkcija `compute_cn0_analysis(...)`: klasifikacija opazovanj v 3 geodetske cone (**Prosto nebo** `> +5°`, **Rob ovire / difrakcija** `±5°`, **Za oviro / NLOS ali krošnje** `< -5°`), izračun slabljenja `attenuation_edge_db` in `attenuation_behind_db`, elevacijski profil (`5°` razredi `0°–90°`), azimutni profil (`15°` sektorji `0°–360°`), tabela po konstelacijah (`GPS, GLONASS, Galileo, BeiDou`) ter samodejno redčenje točk (`≤ 12.000`) za varnost znotraj 1 GB RAM.
+- **Vizualizacija `📶 Analiza jakosti signala (C/N0 / SNR)` v Delovnem prostoru 4 → Zavihek 4 (`app.py`, `i18n.py`):**
+  - 4 KPI kazalniki (`Povprečni C/N0 prosto nebo`, `Slabljenje ob robu ovir ΔC/N0`, `C/N0 za ovirami`, `Delež šibkih < 32 dB-Hz`), interaktivni **polarni `C/N0` Skyplot** (barvna lestvica `RdYlGn` `24–50 dB-Hz` nad 3D masko ovir + filter konstelacij), vzporedna grafa `C/N0 vs. elevacija` in `Azimutni profil C/N0 vs. višina ovir`, tabela po konstelacijah ter izvoz **`📥 Prenesi C/N0 analizo (.csv)`**.
+- **Geodetski elaborat (`report_generator.py`):** samodejno dodan razdelek **`Analiza jakosti GNSS signala (C/N0)`** (HTML + Markdown) s 3-conskimi KPI, tabelo po konstelacijah in geodetsko interpretacijo difrakcije/NLOS tveganja.
+
+### Prizadeti moduli (`Modules`)
+- `rinex_validation.py`, `app.py`, `report_generator.py`, `i18n.py`, `README.md`, `CHANGELOG.md`
+
+---
+
 ## [2026-12-24] — AI Pomočnik: prehod na `Gemini Helium` z dinamičnim API razreševanjem in celovit revizijski pregled kode
 
 ### Dodano / Izboljšano (`Added / Improved`)

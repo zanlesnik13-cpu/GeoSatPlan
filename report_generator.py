@@ -479,6 +479,41 @@ def build_geodetic_elaborat_html(context: dict[str, Any], *, lang: str = "sl") -
                 parts.append("<tr>" + "".join(f"<td>{_esc(row[c])}</td>" for c in cols) + "</tr>")
             parts.append("</tbody></table>")
 
+        # C/N0 Signal Strength Analysis subsection (when S* SNR columns are present)
+        cn0_res = rinex_val.get("cn0_analysis")
+        if isinstance(cn0_res, dict) and cn0_res.get("has_cn0"):
+            z_map = cn0_res.get("zones") or {}
+            z_clr = z_map.get("clear_sky") or {}
+            z_edg = z_map.get("edge_diffraction") or {}
+            z_beh = z_map.get("behind_obstacle") or {}
+            att_e = cn0_res.get("attenuation_edge_db")
+            att_b = cn0_res.get("attenuation_behind_db")
+            weak_p = float(cn0_res.get("weak_signal_pct", 0.0) or 0.0)
+            parts.append(
+                f'<h3>{"Analiza jakosti GNSS signala (C/N0)" if lang == "sl" else "GNSS Signal Strength Analysis (C/N0)"}</h3>'
+            )
+            parts.append(
+                '<div class="kpi-grid">'
+                f'<div class="kpi-card"><div class="kpi-label">{"C/N0 prosto nebo" if lang == "sl" else "C/N0 Clear Sky"}</div><div class="kpi-val">{_fmt_num(z_clr.get("mean_cn0"), "{:.1f}")} dB-Hz</div><div class="kpi-sub">n = {z_clr.get("count", 0)}</div></div>'
+                f'<div class="kpi-card"><div class="kpi-label">{"Slabljenje ob robu" if lang == "sl" else "Edge Attenuation"}</div><div class="kpi-val">-{_fmt_num(att_e, "{:.1f}")} dB</div><div class="kpi-sub">Rob: {_fmt_num(z_edg.get("mean_cn0"), "{:.1f}")} dB-Hz</div></div>'
+                f'<div class="kpi-card"><div class="kpi-label">{"C/N0 za ovirami" if lang == "sl" else "C/N0 Behind Obst."}</div><div class="kpi-val">{_fmt_num(z_beh.get("mean_cn0"), "{:.1f}")} dB-Hz</div><div class="kpi-sub">Δ = -{_fmt_num(att_b, "{:.1f}")} dB</div></div>'
+                f'<div class="kpi-card"><div class="kpi-label">{"Šibki <32 dB-Hz" if lang == "sl" else "Weak <32 dB-Hz"}</div><div class="kpi-val">{weak_p:.1f} %</div><div class="kpi-sub">{"Močni ≥42" if lang == "sl" else "Strong ≥42"}: {float(cn0_res.get("strong_signal_pct", 0.0)):.1f} %</div></div>'
+                "</div>"
+            )
+            cn0_cdf = cn0_res.get("constellation_df")
+            if cn0_cdf is not None and not getattr(cn0_cdf, "empty", True):
+                c_cols = list(cn0_cdf.columns)
+                parts.append("<table><thead><tr>" + "".join(f"<th>{_esc(c)}</th>" for c in c_cols) + "</tr></thead><tbody>")
+                for _, crow in cn0_cdf.iterrows():
+                    parts.append("<tr>" + "".join(f"<td>{_esc('—' if crow[c] is None or (isinstance(crow[c], float) and not math.isfinite(crow[c])) else crow[c])}</td>" for c in c_cols) + "</tr>")
+                parts.append("</tbody></table>")
+            interp_cn0 = (
+                f"Izmerjeno slabljenje signala ob robu ovir znaša {_fmt_num(att_e, '{:.1f}')} dB-Hz (difrakcija), za ovirami pa {_fmt_num(att_b, '{:.1f}')} dB-Hz (slabljenje skozi krošnje / NLOS tveganje). Delež šibkih opazovanj pod 32 dB-Hz znaša {weak_p:.1f} %."
+                if lang == "sl"
+                else f"Measured signal attenuation is {_fmt_num(att_e, '{:.1f}')} dB-Hz at obstacle edges (diffraction) and {_fmt_num(att_b, '{:.1f}')} dB-Hz behind obstacles (foliage/NLOS risk), with {weak_p:.1f}% of observations below 32 dB-Hz."
+            )
+            parts.append(f'<div class="callout">{_esc(interp_cn0)}</div>')
+
     # Final Section: Automated Geodetic Conclusion & Field Recommendations
     conc_num = "4" if (gnss_res is not None and rinex_val is not None) else "3"
     parts.append(f'<h2>{conc_num}. {"Zaključek in priporočila za terensko izmero" if lang == "sl" else "Conclusion & Field Survey Recommendations"}</h2>')
@@ -583,6 +618,23 @@ def build_geodetic_elaborat_md(context: dict[str, Any], *, lang: str = "sl") -> 
             f1_s = "Ni v SP3" if d.get("missing_in_sp3") else _fmt_num(d.get("f1_pct"), "{:.1f}")
             lines.append(f"| {ck} | {d.get('tp', 0)} | {d.get('tn', 0)} | {d.get('fn', 0)} | {d.get('fp', 0)} | {acc_s} | {f1_s} |")
         lines.append("")
+
+        cn0_res = rinex_val.get("cn0_analysis")
+        if isinstance(cn0_res, dict) and cn0_res.get("has_cn0"):
+            z_map = cn0_res.get("zones") or {}
+            z_clr = z_map.get("clear_sky") or {}
+            z_edg = z_map.get("edge_diffraction") or {}
+            z_beh = z_map.get("behind_obstacle") or {}
+            lines.extend(
+                [
+                    "### Analiza jakosti GNSS signala (C/N0)" if lang == "sl" else "### GNSS Signal Strength Analysis (C/N0)",
+                    f"- **Prosto nebo:** {_fmt_num(z_clr.get('mean_cn0'), '{:.1f}')} dB-Hz (n = {z_clr.get('count', 0)})",
+                    f"- **Rob ovire / difrakcija:** {_fmt_num(z_edg.get('mean_cn0'), '{:.1f}')} dB-Hz (Δ = -{_fmt_num(cn0_res.get('attenuation_edge_db'), '{:.1f}')} dB-Hz)",
+                    f"- **Za oviro (NLOS/krošnje):** {_fmt_num(z_beh.get('mean_cn0'), '{:.1f}')} dB-Hz (Δ = -{_fmt_num(cn0_res.get('attenuation_behind_db'), '{:.1f}')} dB-Hz)",
+                    f"- **Delež šibkih signalov (<32 dB-Hz):** {float(cn0_res.get('weak_signal_pct', 0.0)):.1f} %",
+                    "",
+                ]
+            )
 
     return "\n".join(lines).encode("utf-8")
 

@@ -148,10 +148,10 @@ def _unwrap_rinex_bytes(file_bytes: bytes, filename: str) -> tuple[bytes, str]:
 
 
 def _pick_preferred_snr_index(obs_types: list[str]) -> list[int]:
-    """Return ordered list of SNR column indices (L1/E1/B1 first, then any other S* code)."""
+    """Return ordered list of C/N0 (S*) column indices (S1C > S1X > S1W > S1P > S2I > S1L / S1 > S2 > any S*)."""
     if not obs_types:
         return []
-    preferred_prefixes = ("S1C", "S1", "S1X", "S1W", "S1P", "S2I", "S2X", "S1D", "S1L")
+    preferred_prefixes = ("S1C", "S1X", "S1W", "S1P", "S2I", "S1L", "S1", "S2", "S2X", "S1D")
     picked: list[int] = []
     for pref in preferred_prefixes:
         for i, code in enumerate(obs_types):
@@ -406,7 +406,7 @@ def parse_rinex_obs(
                 for snr_i in snr_indices_v3.get(sys_ch, []):
                     seg = data_part[snr_i * 16 : snr_i * 16 + 14]
                     sv = _parse_float_field(seg)
-                    if sv is not None and 1.0 <= sv <= 70.0:
+                    if sv is not None and 5.0 <= sv <= 65.0:
                         ep_snr[prn] = round(sv, 1)
                         break
 
@@ -482,7 +482,7 @@ def parse_rinex_obs(
                     continue
                 obs_sats.add(prn)
                 for snr_i in snr_indices_v2:
-                    if snr_i < len(vals) and vals[snr_i] is not None and 1.0 <= float(vals[snr_i]) <= 70.0:
+                    if snr_i < len(vals) and vals[snr_i] is not None and 5.0 <= float(vals[snr_i]) <= 65.0:
                         ep_snr[prn] = round(float(vals[snr_i]), 1)
                         break
 
@@ -557,6 +557,7 @@ def parse_rinex_obs(
         "epoch_times_utc": epoch_times_utc,
         "observed_sats_by_epoch": observed_sats_by_epoch,
         "snr_by_sat_epoch": snr_by_sat_epoch,
+        "has_cn0": bool(len(snr_by_sat_epoch) > 0),
         "observed_constellations": ordered_consts,
         "unique_sats": sorted(unique_sats_set),
     }
@@ -1306,6 +1307,13 @@ def compare_prediction_with_rinex(
         )
     azimuth_summary_df = pd.DataFrame(az_rows)
 
+    cn0_analysis = compute_cn0_analysis(
+        records,
+        hor_arr,
+        polar_sky_mask=polar_sky_mask,
+        use_polar_sky_mask=use_polar_sky_mask,
+    )
+
     return {
         "overall": overall,
         "per_constellation": per_constellation,
@@ -1313,6 +1321,8 @@ def compare_prediction_with_rinex(
         "per_sat_df": per_sat_df,
         "azimuth_summary_df": azimuth_summary_df,
         "records": records,
+        "cn0_analysis": cn0_analysis,
+        "has_cn0": bool(cn0_analysis.get("has_cn0", False)),
         "count_rmse": count_rmse,
         "count_mae": count_mae,
         "count_bias": count_bias,
@@ -1336,3 +1346,216 @@ def compare_prediction_with_rinex(
         "model_label_sl": model_label_sl,
         "model_label_en": model_label_en,
     }
+
+
+def compute_cn0_analysis(
+    records: Sequence[dict[str, Any]],
+    horizon_mask_deg: Sequence[float] | np.ndarray,
+    *,
+    polar_sky_mask: np.ndarray | None = None,
+    use_polar_sky_mask: bool = False,
+    max_scatter_points: int = 12000,
+) -> dict[str, Any]:
+    """Compute RINEX C/N0 (SNR) signal attenuation statistics across 3 obstacle zones.
+
+    Zones relative to 3D obstacle horizon ``clearance_deg = el_deg - horizon_deg[az]``:
+      1. ``clear_sky`` (``clearance_deg > +5.0°``)
+      2. ``edge_diffraction`` (``-5.0° <= clearance_deg <= +5.0°``)
+      3. ``behind_obstacle`` (``clearance_deg < -5.0°``)
+
+    Memory-safe for Streamlit Cloud (1 GB RAM): stores compact float32 arrays and
+    uniformly decimates scatter points if total exceeds ``max_scatter_points`` (12,000).
+    """
+    hor_arr = np.asarray(horizon_mask_deg, dtype=np.float64)
+    if hor_arr.size == 0:
+        hor_arr = np.zeros(360, dtype=np.float64)
+
+    prns: list[str] = []
+    consts: list[str] = []
+    azs: list[float] = []
+    els: list[float] = []
+    cn0s: list[float] = []
+    clearances: list[float] = []
+    zones: list[str] = []
+
+    for rec in records or []:
+        sv = rec.get("snr_dbhz")
+        if sv is None:
+            continue
+        try:
+            cn0_v = float(sv)
+            az_v = float(rec.get("az_deg", 0.0)) % 360.0
+            el_v = float(rec.get("el_deg", 0.0))
+        except Exception:
+            continue
+        if not (math.isfinite(cn0_v) and 5.0 <= cn0_v <= 65.0 and math.isfinite(az_v) and math.isfinite(el_v)):
+            continue
+
+        hor_el = _horizon_at_azimuth(hor_arr, az_v)
+        clr = el_v - hor_el
+        if use_polar_sky_mask and polar_sky_mask is not None and clr > -5.0:
+            if not _is_polar_sky_clear(polar_sky_mask, az_v, el_v):
+                clr = min(clr, -6.0)
+
+        if clr > 5.0:
+            z_key = "clear_sky"
+        elif clr >= -5.0:
+            z_key = "edge_diffraction"
+        else:
+            z_key = "behind_obstacle"
+
+        prns.append(str(rec.get("prn") or ""))
+        consts.append(str(rec.get("constellation") or "GPS"))
+        azs.append(az_v)
+        els.append(el_v)
+        cn0s.append(cn0_v)
+        clearances.append(clr)
+        zones.append(z_key)
+
+    n_total = len(cn0s)
+    if n_total == 0:
+        return {
+            "has_cn0": False,
+            "count": 0,
+            "mean_cn0_all": None,
+            "median_cn0_all": None,
+            "weak_signal_pct": 0.0,
+            "strong_signal_pct": 0.0,
+            "zones": {},
+            "attenuation_edge_db": None,
+            "attenuation_behind_db": None,
+            "elevation_profile_df": pd.DataFrame(),
+            "azimuth_profile_df": pd.DataFrame(),
+            "constellation_df": pd.DataFrame(),
+            "scatter_points": {},
+        }
+
+    az_np = np.asarray(azs, dtype=np.float32)
+    el_np = np.asarray(els, dtype=np.float32)
+    cn0_np = np.asarray(cn0s, dtype=np.float32)
+    clr_np = np.asarray(clearances, dtype=np.float32)
+    zone_np = np.asarray(zones)
+    const_np = np.asarray(consts)
+
+    mean_all = round(float(np.mean(cn0_np)), 1)
+    median_all = round(float(np.median(cn0_np)), 1)
+    weak_pct = round(100.0 * float(np.mean(cn0_np < 32.0)), 1)
+    strong_pct = round(100.0 * float(np.mean(cn0_np >= 42.0)), 1)
+
+    zone_stats: dict[str, dict[str, Any]] = {}
+    for zk in ("clear_sky", "edge_diffraction", "behind_obstacle"):
+        m_z = zone_np == zk
+        cnt_z = int(np.sum(m_z))
+        if cnt_z > 0:
+            vals_z = cn0_np[m_z]
+            zone_stats[zk] = {
+                "count": cnt_z,
+                "mean_cn0": round(float(np.mean(vals_z)), 1),
+                "median_cn0": round(float(np.median(vals_z)), 1),
+                "weak_pct": round(100.0 * float(np.mean(vals_z < 32.0)), 1),
+            }
+        else:
+            zone_stats[zk] = {"count": 0, "mean_cn0": None, "median_cn0": None, "weak_pct": 0.0}
+
+    m_clear = zone_stats["clear_sky"]["mean_cn0"]
+    m_edge = zone_stats["edge_diffraction"]["mean_cn0"]
+    m_behind = zone_stats["behind_obstacle"]["mean_cn0"]
+    atten_edge = round(float(m_clear - m_edge), 1) if (m_clear is not None and m_edge is not None) else None
+    atten_behind = round(float(m_clear - m_behind), 1) if (m_clear is not None and m_behind is not None) else None
+
+    # Elevation-binned C/N0 profile (5° bins from 0° to 90°): Clear sky vs. Obstructed (Edge + Behind)
+    el_rows: list[dict[str, Any]] = []
+    for b_lo in range(0, 90, 5):
+        b_hi = b_lo + 5
+        in_bin = (el_np >= b_lo) & (el_np < b_hi if b_hi < 90 else el_np <= 90.0)
+        m_bc = in_bin & (zone_np == "clear_sky")
+        m_bo = in_bin & (zone_np != "clear_sky")
+        n_bc = int(np.sum(m_bc))
+        n_bo = int(np.sum(m_bo))
+        if n_bc == 0 and n_bo == 0:
+            continue
+        el_rows.append(
+            {
+                "el_bin_deg": float(b_lo + 2.5),
+                "clear_mean_cn0": round(float(np.mean(cn0_np[m_bc])), 1) if n_bc > 0 else np.nan,
+                "clear_n": n_bc,
+                "obstructed_mean_cn0": round(float(np.mean(cn0_np[m_bo])), 1) if n_bo > 0 else np.nan,
+                "obstructed_n": n_bo,
+            }
+        )
+    elevation_profile_df = pd.DataFrame(el_rows)
+
+    # Azimuthal C/N0 profile (15° sectors around 0°–360°) aligned with obstacle horizon height
+    az_rows: list[dict[str, Any]] = []
+    for a_lo in range(0, 360, 15):
+        a_hi = a_lo + 15
+        a_mid = float(a_lo + 7.5)
+        in_sec = (az_np >= a_lo) & (az_np < a_hi)
+        n_s = int(np.sum(in_sec))
+        hor_sec = float(np.mean([_horizon_at_azimuth(hor_arr, float(a_lo + k)) for k in range(15)]))
+        az_rows.append(
+            {
+                "az_center_deg": a_mid,
+                "az_label": f"{a_lo}°–{a_hi}°",
+                "mean_cn0": round(float(np.mean(cn0_np[in_sec])), 1) if n_s > 0 else np.nan,
+                "n_obs": n_s,
+                "horizon_el_deg": round(hor_sec, 1),
+            }
+        )
+    azimuth_profile_df = pd.DataFrame(az_rows)
+
+    # Per-constellation summary table
+    c_rows: list[dict[str, Any]] = []
+    for c_name in ("GPS", "GLONASS", "Galileo", "BeiDou"):
+        m_c = const_np == c_name
+        n_c = int(np.sum(m_c))
+        if n_c == 0:
+            continue
+        vals_c = cn0_np[m_c]
+        m_cc = m_c & (zone_np == "clear_sky")
+        m_cb = m_c & (zone_np == "behind_obstacle")
+        c_rows.append(
+            {
+                "Konstelacija": c_name,
+                "N opazovanj": n_c,
+                "Povp. C/N0 [dB-Hz]": round(float(np.mean(vals_c)), 1),
+                "Prosto nebo [dB-Hz]": round(float(np.mean(cn0_np[m_cc])), 1) if np.any(m_cc) else None,
+                "Za oviro [dB-Hz]": round(float(np.mean(cn0_np[m_cb])), 1) if np.any(m_cb) else None,
+                "Šibki <32 dB-Hz [%]": round(100.0 * float(np.mean(vals_c < 32.0)), 1),
+            }
+        )
+    constellation_df = pd.DataFrame(c_rows)
+
+    # Compact scatter payload (uniformly decimated if > max_scatter_points for 1 GB RAM safety)
+    if n_total > int(max_scatter_points):
+        sel_idx = np.linspace(0, n_total - 1, int(max_scatter_points)).round().astype(int)
+        sel_idx = np.unique(sel_idx)
+    else:
+        sel_idx = np.arange(n_total, dtype=int)
+
+    scatter_points = {
+        "prn": [prns[int(i)] for i in sel_idx],
+        "constellation": [consts[int(i)] for i in sel_idx],
+        "az_deg": az_np[sel_idx].tolist(),
+        "el_deg": el_np[sel_idx].tolist(),
+        "cn0_dbhz": cn0_np[sel_idx].tolist(),
+        "clearance_deg": np.round(clr_np[sel_idx], 1).tolist(),
+        "zone": [zones[int(i)] for i in sel_idx],
+    }
+
+    return {
+        "has_cn0": True,
+        "count": n_total,
+        "mean_cn0_all": mean_all,
+        "median_cn0_all": median_all,
+        "weak_signal_pct": weak_pct,
+        "strong_signal_pct": strong_pct,
+        "zones": zone_stats,
+        "attenuation_edge_db": atten_edge,
+        "attenuation_behind_db": atten_behind,
+        "elevation_profile_df": elevation_profile_df,
+        "azimuth_profile_df": azimuth_profile_df,
+        "constellation_df": constellation_df,
+        "scatter_points": scatter_points,
+    }
+

@@ -15399,6 +15399,288 @@ def _render_gnss_rinex_validation_tab(
     if not az_df.empty:
         st.dataframe(az_df, hide_index=True, width="stretch", height=320)
 
+    # ------------------------------------------------------------------
+    # RINEX Signal Strength (C/N0 / SNR) Analysis & Polar Skyplot
+    # ------------------------------------------------------------------
+    st.divider()
+    st.markdown(f"#### {t('rinex_cn0_title', lang=lang)}")
+    cn0_res = val_res_cur.get("cn0_analysis")
+    if cn0_res is None:
+        from rinex_validation import compute_cn0_analysis as _comp_cn0_fb
+
+        cn0_res = _comp_cn0_fb(val_res_cur.get("records") or [], val_res_cur.get("horizon_mask_deg") or [])
+
+    if not isinstance(cn0_res, dict) or not cn0_res.get("has_cn0"):
+        st.info(t("rinex_cn0_missing_info", lang=lang))
+    else:
+        z_map = cn0_res.get("zones") or {}
+        z_clear = z_map.get("clear_sky") or {}
+        z_edge = z_map.get("edge_diffraction") or {}
+        z_behind = z_map.get("behind_obstacle") or {}
+        att_edge = cn0_res.get("attenuation_edge_db")
+        att_behind = cn0_res.get("attenuation_behind_db")
+
+        ck1, ck2, ck3, ck4 = st.columns(4)
+        ck1.metric(
+            "Povprečni C/N0 (prosto nebo)" if lang == "sl" else "Mean C/N0 (Clear Sky)",
+            f"{z_clear['mean_cn0']:.1f} dB-Hz" if z_clear.get("mean_cn0") is not None else "—",
+            delta=f"n = {z_clear.get('count', 0)}" if z_clear.get("count") else None,
+            delta_color="off",
+        )
+        ck2.metric(
+            "Slabljenje ob robu ovir (ΔC/N0)" if lang == "sl" else "Obstacle-Edge Loss (ΔC/N0)",
+            f"-{att_edge:.1f} dB-Hz" if (att_edge is not None and att_edge >= 0) else (f"+{abs(att_edge):.1f} dB-Hz" if att_edge is not None else "—"),
+            delta=f"Rob: {z_edge['mean_cn0']:.1f} dB-Hz (n={z_edge.get('count', 0)})" if z_edge.get("mean_cn0") is not None else None,
+            delta_color="off",
+        )
+        ck3.metric(
+            "Povprečni C/N0 za ovirami (NLOS/krošnje)" if lang == "sl" else "Mean C/N0 Behind Obstacles",
+            f"{z_behind['mean_cn0']:.1f} dB-Hz" if z_behind.get("mean_cn0") is not None else "—",
+            delta=(f"Δ = -{att_behind:.1f} dB-Hz (n={z_behind.get('count', 0)})" if att_behind is not None else None),
+            delta_color="off",
+        )
+        ck4.metric(
+            "Delež šibkih signalov (< 32 dB-Hz)" if lang == "sl" else "Weak Signals (< 32 dB-Hz)",
+            f"{float(cn0_res.get('weak_signal_pct', 0.0)):.1f} %",
+            delta=f"Močni ≥42 dB-Hz: {float(cn0_res.get('strong_signal_pct', 0.0)):.1f} %"
+            if lang == "sl"
+            else f"Strong ≥42 dB-Hz: {float(cn0_res.get('strong_signal_pct', 0.0)):.1f}%",
+            delta_color="off",
+        )
+
+        # Constellation filter pills for C/N0 Polar Skyplot
+        sp_pts = cn0_res.get("scatter_points") or {}
+        avail_c_list = sorted(set(sp_pts.get("constellation") or []))
+        _all_lbl = "Vse konstelacije" if lang == "sl" else "All constellations"
+        cn0_const_filter = st.radio(
+            "Filter konstelacij za C/N0 Skyplot" if lang == "sl" else "Constellation filter for C/N0 Skyplot",
+            options=[_all_lbl] + [c for c in ("GPS", "GLONASS", "Galileo", "BeiDou") if c in avail_c_list],
+            horizontal=True,
+            label_visibility="collapsed",
+            key="ws5_rinex_cn0_const_filter",
+        )
+
+        # Interactive Polar C/N0 Skyplot Over 3D Obstacle Mask
+        fig_cn0_sky = go.Figure()
+        if hor_vals.size > 0:
+            az_h = np.linspace(0.0, 360.0, hor_vals.size, endpoint=False)
+            az_h_closed = np.append(az_h, 360.0)
+            r_h_closed = np.append(90.0 - hor_vals, 90.0 - hor_vals[0])
+            az_outer = np.concatenate([az_h_closed, az_h_closed[::-1]])
+            r_outer = np.concatenate([np.full_like(r_h_closed, 90.0), r_h_closed[::-1]])
+            fig_cn0_sky.add_trace(
+                go.Scatterpolar(
+                    r=r_outer,
+                    theta=az_outer,
+                    mode="lines",
+                    fill="toself",
+                    fillcolor="rgba(185, 28, 28, 0.24)",
+                    line=dict(color="rgba(185, 28, 28, 0.72)", width=1.4),
+                    name="3D maska ovir" if lang == "sl" else "3D Obstacle Mask",
+                    hoverinfo="skip",
+                )
+            )
+
+        # Cutoff ring
+        az_cut = np.linspace(0.0, 360.0, 181)
+        fig_cn0_sky.add_trace(
+            go.Scatterpolar(
+                r=np.full_like(az_cut, 90.0 - eff_cut_disp),
+                theta=az_cut,
+                mode="lines",
+                line=dict(color="#64748B", width=1.2, dash="dash"),
+                name=f"Cutoff ({eff_cut_disp:.0f}°)",
+                hoverinfo="skip",
+            )
+        )
+
+        z_lbl_map = (
+            {
+                "clear_sky": "Prosto nebo",
+                "edge_diffraction": "Rob ovire / difrakcija",
+                "behind_obstacle": "Za oviro (NLOS/krošnje)",
+            }
+            if lang == "sl"
+            else {
+                "clear_sky": "Clear sky",
+                "edge_diffraction": "Obstacle edge / diffraction",
+                "behind_obstacle": "Behind obstacle (NLOS/canopy)",
+            }
+        )
+        p_prns = sp_pts.get("prn") or []
+        p_consts = sp_pts.get("constellation") or []
+        p_az = sp_pts.get("az_deg") or []
+        p_el = sp_pts.get("el_deg") or []
+        p_cn0 = sp_pts.get("cn0_dbhz") or []
+        p_zones = sp_pts.get("zone") or []
+
+        f_r, f_t, f_c, f_htxt = [], [], [], []
+        for prn_i, cst_i, az_i, el_i, cn_i, zn_i in zip(p_prns, p_consts, p_az, p_el, p_cn0, p_zones):
+            if cn0_const_filter != _all_lbl and cst_i != cn0_const_filter:
+                continue
+            f_r.append(90.0 - float(el_i))
+            f_t.append(float(az_i))
+            f_c.append(float(cn_i))
+            f_htxt.append(
+                f"<b>{prn_i}</b> ({cst_i})<br>"
+                f"Azimut: {float(az_i):.1f}° · Elevacija: {float(el_i):.1f}°<br>"
+                f"<b>C/N0: {float(cn_i):.1f} dB-Hz</b><br>"
+                f"{z_lbl_map.get(zn_i, zn_i)}"
+            )
+
+        if f_r:
+            fig_cn0_sky.add_trace(
+                go.Scatterpolar(
+                    r=f_r,
+                    theta=f_t,
+                    mode="markers",
+                    marker=dict(
+                        size=5.5,
+                        color=f_c,
+                        colorscale="RdYlGn",
+                        cmin=24.0,
+                        cmax=50.0,
+                        colorbar=dict(title="C/N0 [dB-Hz]", thickness=14, len=0.78),
+                        opacity=0.88,
+                    ),
+                    text=f_htxt,
+                    hovertemplate="%{text}<extra></extra>",
+                    name="RINEX C/N0",
+                )
+            )
+        fig_cn0_sky.update_layout(
+            height=470,
+            margin=dict(l=30, r=30, t=36, b=30),
+            polar=dict(
+                bgcolor="#F8FAFC",
+                radialaxis=dict(
+                    range=[0, 90],
+                    tickvals=[0, 30, 60, 90],
+                    ticktext=["90°", "60°", "30°", "0°"],
+                    gridcolor="#CBD5E1",
+                ),
+                angularaxis=dict(direction="clockwise", rotation=90, gridcolor="#CBD5E1"),
+            ),
+            legend=dict(orientation="h", yanchor="bottom", y=1.04, xanchor="center", x=0.5),
+            paper_bgcolor="#FFFFFF",
+        )
+        st.plotly_chart(fig_cn0_sky, width="stretch", key="ws5_rinex_cn0_skyplot")
+
+        # 2 Side-by-Side Analytical Charts: Elevation Profile + Azimuth Profile
+        ch_l, ch_r = st.columns(2)
+        el_prof_df = cn0_res.get("elevation_profile_df")
+        az_prof_df = cn0_res.get("azimuth_profile_df")
+
+        with ch_l:
+            fig_el_cn0 = go.Figure()
+            if el_prof_df is not None and not el_prof_df.empty:
+                fig_el_cn0.add_trace(
+                    go.Scatter(
+                        x=el_prof_df["el_bin_deg"],
+                        y=el_prof_df["clear_mean_cn0"],
+                        mode="lines+markers",
+                        name="Prosto nebo" if lang == "sl" else "Clear sky",
+                        line=dict(color="#16A34A", width=2.4),
+                        marker=dict(size=6),
+                    )
+                )
+                fig_el_cn0.add_trace(
+                    go.Scatter(
+                        x=el_prof_df["el_bin_deg"],
+                        y=el_prof_df["obstructed_mean_cn0"],
+                        mode="lines+markers",
+                        name="Ob robu / za oviro" if lang == "sl" else "Edge / behind obstacle",
+                        line=dict(color="#DC2626", width=2.4),
+                        marker=dict(size=6, symbol="diamond"),
+                    )
+                )
+            fig_el_cn0.add_hline(
+                y=32.0,
+                line_dash="dash",
+                line_color="#D97706",
+                annotation_text="32 dB-Hz",
+                annotation_position="bottom right",
+            )
+            fig_el_cn0.update_layout(
+                title=dict(
+                    text="C/N0 v odvisnosti od elevacije (0°–90°)" if lang == "sl" else "C/N0 vs. Elevation Angle (0°–90°)",
+                    font=dict(size=13),
+                ),
+                height=340,
+                margin=dict(l=45, r=15, t=42, b=38),
+                xaxis=dict(title="Elevacija [°]" if lang == "sl" else "Elevation [°]", range=[0, 90], gridcolor="#E2E8F0"),
+                yaxis=dict(title="C/N0 [dB-Hz]", range=[20, 54], gridcolor="#E2E8F0"),
+                legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="center", x=0.5, font=dict(size=11)),
+                plot_bgcolor="#FFFFFF",
+                paper_bgcolor="#FFFFFF",
+            )
+            st.plotly_chart(fig_el_cn0, width="stretch", key="ws5_rinex_cn0_elev_chart")
+
+        with ch_r:
+            fig_az_cn0 = make_subplots(specs=[[{"secondary_y": True}]])
+            if az_prof_df is not None and not az_prof_df.empty:
+                fig_az_cn0.add_trace(
+                    go.Bar(
+                        x=az_prof_df["az_center_deg"],
+                        y=az_prof_df["horizon_el_deg"],
+                        name="Višina ovir [°]" if lang == "sl" else "Obstacle height [°]",
+                        marker_color="rgba(185, 28, 28, 0.28)",
+                        width=13.5,
+                    ),
+                    secondary_y=True,
+                )
+                fig_az_cn0.add_trace(
+                    go.Scatter(
+                        x=az_prof_df["az_center_deg"],
+                        y=az_prof_df["mean_cn0"],
+                        mode="lines+markers",
+                        name="Povp. C/N0 [dB-Hz]" if lang == "sl" else "Mean C/N0 [dB-Hz]",
+                        line=dict(color="#0284C7", width=2.5),
+                        marker=dict(size=6),
+                    ),
+                    secondary_y=False,
+                )
+            fig_az_cn0.update_layout(
+                title=dict(
+                    text="Azimutni profil C/N0 vs. višina ovir (0°–360°)" if lang == "sl" else "Azimuthal C/N0 vs. Obstacle Profile (0°–360°)",
+                    font=dict(size=13),
+                ),
+                height=340,
+                margin=dict(l=45, r=42, t=42, b=38),
+                xaxis=dict(
+                    title="Azimut [°]" if lang == "sl" else "Azimuth [°]",
+                    tickvals=[0, 90, 180, 270, 360],
+                    ticktext=["0° (N)", "90° (E)", "180° (S)", "270° (W)", "360°"],
+                    range=[0, 360],
+                    gridcolor="#E2E8F0",
+                ),
+                legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="center", x=0.5, font=dict(size=11)),
+                plot_bgcolor="#FFFFFF",
+                paper_bgcolor="#FFFFFF",
+            )
+            fig_az_cn0.update_yaxes(title_text="C/N0 [dB-Hz]", range=[20, 54], secondary_y=False, gridcolor="#E2E8F0")
+            fig_az_cn0.update_yaxes(title_text="Ovira [°]" if lang == "sl" else "Obstacle [°]", range=[0, 90], secondary_y=True, showgrid=False)
+            st.plotly_chart(fig_az_cn0, width="stretch", key="ws5_rinex_cn0_az_chart")
+
+        # Per-Constellation C/N0 Table + CSV Export
+        cn0_const_df = cn0_res.get("constellation_df")
+        if cn0_const_df is not None and not cn0_const_df.empty:
+            st.markdown(f"##### 🛰️ {'Jakost signala (C/N0) po konstelacijah' if lang == 'sl' else 'Signal Strength (C/N0) by Constellation'}")
+            st.dataframe(cn0_const_df, hide_index=True, width="stretch")
+            _cn0_csv_buf = io.StringIO()
+            cn0_const_df.to_csv(_cn0_csv_buf, index=False)
+            if az_prof_df is not None and not az_prof_df.empty:
+                _cn0_csv_buf.write("\n# Azimuthal Profile (15 deg)\n")
+                az_prof_df.to_csv(_cn0_csv_buf, index=False)
+            _base_fn_cn0 = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(rmeta.get("filename") or "rinex"))
+            st.download_button(
+                t("rinex_cn0_dl_csv_btn", lang=lang),
+                data=_cn0_csv_buf.getvalue().encode("utf-8-sig"),
+                file_name=f"RINEX_CN0_Analiza_{_base_fn_cn0}.csv",
+                mime="text/csv",
+                key="ws5_rinex_cn0_dl_csv",
+            )
+
     # Exports + AI Assistant Integration
     ex_c1, ex_c2, ex_c3 = st.columns([1.0, 1.0, 1.3])
     csv_bytes = per_sat_df.to_csv(index=False).encode("utf-8-sig") if not per_sat_df.empty else b""
