@@ -10977,6 +10977,126 @@ def _build_mp_combined_map(
     return m_res
 
 
+def _render_network_cad_export_bar(
+    *,
+    stations: list[dict[str, Any]],
+    edges: list[dict[str, Any]] | None = None,
+    target_polygon_latlon: list[list[float]] | None = None,
+    lang: str = "sl",
+    key_prefix: str = "net_cad_exp",
+    project_name: str = "GeoSat_Plan_Mreza",
+    show_ellipse_scale: bool = True,
+    show_zip: bool = True,
+) -> None:
+    """Render CAD (DXF D96/TM), Leica/Trimble CSV, KML 2.2, and 1-click ZIP export bar."""
+    if not stations:
+        return
+    try:
+        from network_export import (
+            build_controller_csv,
+            build_network_dxf,
+            build_network_export_zip,
+            build_network_kml,
+        )
+    except Exception:
+        return
+
+    st.markdown(f"#### {t('net_exp_title', lang=lang)}")
+    opt_c1, opt_c2 = st.columns([1.0, 1.0])
+    ell_scale_val = 500.0
+    if show_ellipse_scale:
+        with opt_c1:
+            ell_choice = st.selectbox(
+                t("net_exp_ell_scale", lang=lang),
+                options=["200×", "500×", "1000×"],
+                index=1,
+                key=f"{key_prefix}_ell_scale",
+            )
+            ell_scale_val = float(str(ell_choice).replace("×", "").strip())
+    with (opt_c2 if show_ellipse_scale else opt_c1):
+        delim_opts = [", (Leica/Trimble)", "; (Excel SI)"]
+        delim_choice = st.selectbox(
+            t("net_exp_csv_delim", lang=lang),
+            options=delim_opts,
+            index=0,
+            key=f"{key_prefix}_csv_delim",
+        )
+        delim = ";" if delim_choice.startswith(";") else ","
+
+    dxf_bytes = build_network_dxf(
+        stations,
+        edges=edges,
+        target_polygon_latlon=target_polygon_latlon,
+        ellipse_scale=ell_scale_val,
+        project_name=project_name,
+    )
+    csv_bytes = build_controller_csv(
+        stations,
+        target_polygon_latlon=target_polygon_latlon,
+        delimiter=delim,
+        include_object_corners=True,
+    )
+    kml_bytes = build_network_kml(
+        stations,
+        edges=edges,
+        target_polygon_latlon=target_polygon_latlon,
+        project_name=project_name,
+    )
+
+    if show_zip:
+        zip_bytes = build_network_export_zip(
+            stations,
+            edges=edges,
+            target_polygon_latlon=target_polygon_latlon,
+            ellipse_scale=ell_scale_val,
+            delimiter=delim,
+            project_name=project_name,
+        )
+        b1, b2, b3, b4 = st.columns(4)
+    else:
+        b1, b2, b3 = st.columns(3)
+        b4 = None
+
+    with b1:
+        st.download_button(
+            t("net_exp_btn_dxf", lang=lang),
+            data=dxf_bytes,
+            file_name=f"{project_name}_D96TM.dxf",
+            mime="application/dxf",
+            width="stretch",
+            key=f"{key_prefix}_dl_dxf",
+        )
+    with b2:
+        st.download_button(
+            t("net_exp_btn_csv", lang=lang),
+            data=csv_bytes,
+            file_name=f"{project_name}_kontroler_D96TM.csv",
+            mime="text/csv",
+            width="stretch",
+            key=f"{key_prefix}_dl_csv",
+        )
+    with b3:
+        st.download_button(
+            t("net_exp_btn_kml", lang=lang),
+            data=kml_bytes,
+            file_name=f"{project_name}_navigacija.kml",
+            mime="application/vnd.google-earth.kml+xml",
+            width="stretch",
+            key=f"{key_prefix}_dl_kml",
+        )
+    if show_zip and b4 is not None:
+        with b4:
+            st.download_button(
+                t("net_exp_btn_zip", lang=lang),
+                data=zip_bytes,
+                file_name=f"{project_name}_CAD_Teren.zip",
+                mime="application/zip",
+                type="primary",
+                width="stretch",
+                key=f"{key_prefix}_dl_zip",
+            )
+
+
 def _render_gnss_object_network_designer(
     g_lat_cur: float,
     g_lon_cur: float,
@@ -11600,6 +11720,18 @@ def _render_gnss_object_network_designer(
                 for e in edges_list
             ]
             st.dataframe(pd.DataFrame(ed_rows), hide_index=True, width="stretch")
+
+    # CAD (DXF D96/TM + Qxx ellipses), Leica/Trimble CSV, KML & 1-Click ZIP Export Bar
+    _render_network_cad_export_bar(
+        stations=sta_list,
+        edges=edges_list,
+        target_polygon_latlon=fp_res.get("polygon_latlon") if isinstance(fp_res, dict) else None,
+        lang=lang,
+        key_prefix="ws5_objnet_cad",
+        project_name="GeoSatPlan_Mreza_Qxx",
+        show_ellipse_scale=True,
+        show_zip=True,
+    )
 
     # Action Buttons: Load into Standard Multi-Point + CSV / JSON Export + AI Assistant
     ac1, ac2, ac3, ac4 = st.columns([1.45, 0.9, 0.9, 1.25])
@@ -12747,6 +12879,30 @@ def _render_ws_gnss_multipoint_mode(
         if synced_pts != pts:
             st.session_state["ws5_mp_points"] = synced_pts
             pts = synced_pts
+
+        # Quick CAD (.dxf), Controller (.csv), and Navigation (.kml) export for manual multi-point stations
+        _mp_res_exp = st.session_state.get("ws5_mp_result")
+        _mp_exp_stations = (
+            _mp_res_exp.get("stations")
+            if isinstance(_mp_res_exp, dict) and _mp_res_exp.get("stations")
+            else pts
+        )
+        _mp_exp_edges = (
+            _mp_res_exp.get("los_pairs")
+            if isinstance(_mp_res_exp, dict) and _mp_res_exp.get("los_pairs")
+            else None
+        )
+        _mp_exp_poly = st.session_state.get("ws5_mp_area_poly")
+        _render_network_cad_export_bar(
+            stations=list(_mp_exp_stations),
+            edges=list(_mp_exp_edges) if _mp_exp_edges else None,
+            target_polygon_latlon=list(_mp_exp_poly) if isinstance(_mp_exp_poly, list) and len(_mp_exp_poly) >= 3 else None,
+            lang=lang,
+            key_prefix="ws5_mp_cad",
+            project_name="GeoSatPlan_Vec_Tock",
+            show_ellipse_scale=False,
+            show_zip=False,
+        )
 
     # Analysis parameters + Run button
     mp_c1, mp_c2, mp_c3 = st.columns([1.2, 1.8, 1.5], vertical_alignment="bottom")

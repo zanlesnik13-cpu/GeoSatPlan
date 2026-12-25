@@ -26,6 +26,22 @@ Kronološki pregled razvoja geodetske spletne platforme **GeoSat Plan**, urejen 
 
 ---
 
+## [2026-12-25] — Izvoz geodetske mreže za CAD (`DXF` v `D96/TM` z elipsami `Qxx`), kontrolerje (`Leica/Trimble CSV`), `KML 2.2` in `.zip` paket
+
+### Dodano (`Added`)
+- **Nov modul `network_export.py` (čisti Python brez dodatnih zunanjih odvisnosti, 1 GB RAM varno):**
+  - `build_network_dxf(...)`: generator **ASCII DXF R12 (`AC1009`)** v metričnih koordinatah **`D96/TM (EPSG:3794)`** (združljiv z AutoCAD, BricsCAD, Civil 3D in QGIS) s tabelo 7 CAD slojev (`OBJEKT_TLORIS`, `TOCKE_GNSS`, `TOCKE_TAHIMETER`, `VIZURE_VIDNE`, `VIZURE_KROSNJE`, `ELIPSE_POGRESKOV`, `NAPISI`), 36-ogliščnimi povečanimi $Q_{xx}$ elipsami pogreškov (`200× / 500× / 1000×`) z osmi ter napisi.
+  - `build_controller_csv(...)`: `UTF-8 BOM` CSV za **Leica Captivate**, **Trimble Access** in **Excel** (`D96/TM` + `WGS84`, kode `GNSS`/`TAH`/`OBJ`, parametri elips $Q_{xx}$ in `SVF`, izbirno ločilo `,` ali `;`).
+  - `build_network_kml(...)`: veljaven **KML 2.2** (`WGS84`) z urejenimi mapami (`Stojišča GNSS (G)`, `Stojišča tahimeter (M)`, `Objekt izmere`, `Optične vizure`).
+  - `build_network_export_zip(...)`: 1-klik `.zip` paket z `mreza_D96TM.dxf`, `tocke_kontroler_D96TM.csv`, `mreza_navigacija.kml` in `README_IZVOZ.txt`.
+- **Integracija v Delovni prostor 4 → `Več točk / Območje izmere` (`app.py`, `i18n.py`):**
+  - Nova izvozna vrstica **`📐 Izvoz geodetske mreže za CAD in teren (D96/TM)`** v načinu **`Avtomatska mreža okoli objekta (Qxx)`** (4 gumbi: `.dxf`, `.csv`, `.kml`, `.zip` + izbirnika merila elips in ločila CSV) ter hitri izvoz `.dxf` / `.csv` / `.kml` v ročnem večtočkovnem načinu (ko je vnesena vsaj 1 točka).
+
+### Prizadeti moduli (`Modules`)
+- `network_export.py`, `app.py`, `i18n.py`, `README.md`, `CHANGELOG.md`
+
+---
+
 ## [2026-12-25] — Terenski pogoji: mreža `SIGNAL` (GURS), živi `NOAA Kp` indeks, vreme `Open-Meteo` in geodetski `Go/No-Go` panel
 
 ### Dodano (`Added`)
