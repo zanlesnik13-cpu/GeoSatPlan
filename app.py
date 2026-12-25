@@ -15710,6 +15710,13 @@ def _render_gnss_rinex_validation_tab(
     # --- Render Validation Results ---
     val_res_cur: dict[str, Any] | None = st.session_state.get("ws5_rinex_val_result")
     if not isinstance(val_res_cur, dict) or val_res_cur.get("overall") is None:
+        _render_station_benchmark_panel(
+            station_lat=station_lat,
+            station_lon=station_lon,
+            val_res_cur=None,
+            lang=lang,
+            key_prefix="ws5_bench_pre",
+        )
         return
 
     ov = val_res_cur["overall"]
@@ -16902,6 +16909,295 @@ def _render_gnss_rinex_validation_tab(
     except Exception as _rep_err:
         st.caption(f"Elaborat ni na voljo: {_rep_err}")
 
+    _render_station_benchmark_panel(
+        station_lat=float(rmeta.get("lat") or station_lat),
+        station_lon=float(rmeta.get("lon") or station_lon),
+        val_res_cur=val_res_cur,
+        lang=lang,
+        key_prefix="ws5_bench_post",
+    )
+
+
+def _load_user_station_benchmarks() -> list[dict[str, Any]]:
+    """Load persisted multi-station benchmarks for logged-in user (max 12 lightweight dicts)."""
+    auth_u = st.session_state.get("auth_user")
+    uname = str(auth_u.get("username") or "").strip() if isinstance(auth_u, dict) else ""
+    if not uname:
+        return []
+    try:
+        from auth_store import get_user_dir
+
+        fpath = get_user_dir(uname) / "station_benchmarks.json"
+        if fpath.exists():
+            data = json.loads(fpath.read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                return [x for x in data if isinstance(x, dict)][:12]
+    except Exception:
+        pass
+    return []
+
+
+def _save_user_station_benchmarks(records: list[dict[str, Any]]) -> None:
+    """Persist lightweight multi-station benchmarks (< 2 KB/station) for logged-in user."""
+    auth_u = st.session_state.get("auth_user")
+    uname = str(auth_u.get("username") or "").strip() if isinstance(auth_u, dict) else ""
+    if not uname:
+        return
+    try:
+        from auth_store import get_user_dir
+
+        udir = get_user_dir(uname)
+        udir.mkdir(parents=True, exist_ok=True)
+        fpath = udir / "station_benchmarks.json"
+        fpath.write_text(json.dumps(records[:12], ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def _render_station_benchmark_panel(
+    *,
+    station_lat: float,
+    station_lon: float,
+    val_res_cur: dict[str, Any] | None,
+    lang: str = "sl",
+    key_prefix: str = "ws5_bench",
+) -> None:
+    """Render Multi-Station Comparative Benchmark table, grouped Plotly chart, JSON persistence & CSV/LaTeX export."""
+    try:
+        from rinex_validation import (
+            build_benchmark_csv,
+            build_benchmark_latex,
+            extract_station_benchmark_record,
+        )
+    except Exception:
+        return
+
+    # Initialize session_state bench once per user login
+    auth_u = st.session_state.get("auth_user")
+    uname_now = str(auth_u.get("username") or "").strip() if isinstance(auth_u, dict) else ""
+    if "station_benchmark_list" not in st.session_state or st.session_state.get("_bench_loaded_user") != uname_now:
+        loaded = _load_user_station_benchmarks()
+        if loaded or "station_benchmark_list" not in st.session_state:
+            st.session_state["station_benchmark_list"] = loaded
+        st.session_state["_bench_loaded_user"] = uname_now
+
+    bench_list: list[dict[str, Any]] = list(st.session_state.get("station_benchmark_list") or [])
+
+    st.markdown("---")
+    st.markdown(f"#### {t('bench_title', lang=lang)}")
+
+    gnss_cur = st.session_state.get("ws5_gnss_result") if isinstance(st.session_state.get("ws5_gnss_result"), dict) else None
+    g_sum = (gnss_cur.get("summary") or {}) if gnss_cur else {}
+    def_lbl = f"Stojišče {len(bench_list) + 1}" if lang == "sl" else f"Station {len(bench_list) + 1}"
+    if isinstance(val_res_cur, dict):
+        _mk_nm = str((val_res_cur.get("rinex_meta") or {}).get("marker_name") or "").strip()
+        if _mk_nm:
+            def_lbl = _mk_nm
+    elif st.session_state.get("gnss_location_name"):
+        def_lbl = str(st.session_state["gnss_location_name"]).split(",")[0].strip()[:40] or def_lbl
+
+    add_c1, add_c2 = st.columns([2.1, 1.3], vertical_alignment="bottom")
+    with add_c1:
+        lbl_in = st.text_input(
+            t("bench_label_input", lang=lang),
+            value=def_lbl,
+            key=f"{key_prefix}_lbl_input",
+        )
+    with add_c2:
+        add_disabled = len(bench_list) >= 12
+        if st.button(
+            t("bench_add_btn", lang=lang),
+            type="secondary",
+            width="stretch",
+            disabled=add_disabled,
+            key=f"{key_prefix}_add_btn",
+        ):
+            svf_v = g_sum.get("svf_pct")
+            mean_obs_deg = None
+            hor_src = (
+                val_res_cur.get("horizon_mask_deg")
+                if isinstance(val_res_cur, dict) and val_res_cur.get("horizon_mask_deg") is not None
+                else (gnss_cur.get("combined_phys_mask") if gnss_cur else None)
+            )
+            if hor_src is not None:
+                h_a = np.asarray(hor_src, dtype=np.float64)
+                if h_a.size > 0:
+                    mean_obs_deg = float(np.mean(h_a))
+                    if svf_v is None:
+                        svf_v = float(np.mean(np.cos(np.deg2rad(np.clip(h_a, 0.0, 90.0))) ** 2) * 100.0)
+            pdop_v = (
+                (val_res_cur.get("mean_rinex_pdop") or val_res_cur.get("mean_pred_pdop"))
+                if isinstance(val_res_cur, dict)
+                else g_sum.get("mean_pdop_real")
+            )
+            cut_v = (
+                val_res_cur.get("elev_mask_deg")
+                if isinstance(val_res_cur, dict)
+                else (gnss_cur.get("cutoff_deg") if gnss_cur else st.session_state.get("ws5_cutoff", 10.0))
+            )
+            rec_new = extract_station_benchmark_record(
+                label=lbl_in,
+                lat=station_lat,
+                lon=station_lon,
+                svf_pct=svf_v,
+                mean_obst_deg=mean_obs_deg,
+                mean_pdop=pdop_v,
+                val_result=val_res_cur,
+                cutoff_deg=cut_v,
+            )
+            bench_list.append(rec_new)
+            st.session_state["station_benchmark_list"] = bench_list[:12]
+            _save_user_station_benchmarks(st.session_state["station_benchmark_list"])
+            st.rerun()
+
+    if add_disabled:
+        st.caption(
+            "ℹ️ Dosežena je omejitev 12 stojišč v primerjalni tabeli — odstranite staro stojišče za dodajanje novega."
+            if lang == "sl"
+            else "ℹ️ Maximum of 12 benchmark stations reached — remove an older entry to add a new one."
+        )
+
+    if not bench_list:
+        st.info(t("bench_empty_hint", lang=lang))
+    else:
+        disp_rows = [
+            {
+                ("Stojišče" if lang == "sl" else "Station"): r.get("label", ""),
+                "SVF [%]": r.get("svf_pct"),
+                ("Povp. ovire [°]" if lang == "sl" else "Mean Obst. [°]"): r.get("mean_obst_deg"),
+                "PDOP": r.get("mean_pdop"),
+                ("Točnost [%]" if lang == "sl" else "Accuracy [%]"): r.get("accuracy_pct"),
+                "F1 [%]": r.get("f1_pct"),
+                "C/N0 [dB-Hz]": r.get("mean_cn0_clear_db"),
+                "MP1 RMS [m]": r.get("mp1_rms_all_m"),
+                "MP1 ovire [m]": r.get("mp1_rms_obst_m"),
+                "Cutoff [°]": r.get("cutoff_deg"),
+            }
+            for r in bench_list
+        ]
+        st.dataframe(pd.DataFrame(disp_rows), hide_index=True, width="stretch")
+
+        # Grouped multi-metric Plotly comparison chart when >= 2 stations are saved
+        if len(bench_list) >= 2:
+            from plotly.subplots import make_subplots as _mk_sp_b
+
+            labels_b = [str(r.get("label", f"S{i+1}")) for i, r in enumerate(bench_list)]
+            fig_b = _mk_sp_b(
+                rows=1,
+                cols=4,
+                subplot_titles=(
+                    "SVF [%]",
+                    "F1 [%]",
+                    "Povp. C/N0 [dB-Hz]" if lang == "sl" else "Mean C/N0 [dB-Hz]",
+                    "MP1 RMS [m]",
+                ),
+                horizontal_spacing=0.07,
+            )
+            fig_b.add_trace(
+                go.Bar(x=labels_b, y=[r.get("svf_pct") or 0.0 for r in bench_list], marker_color="#0F766E", name="SVF [%]"),
+                row=1,
+                col=1,
+            )
+            fig_b.add_trace(
+                go.Bar(x=labels_b, y=[r.get("f1_pct") or 0.0 for r in bench_list], marker_color="#16A34A", name="F1 [%]"),
+                row=1,
+                col=2,
+            )
+            fig_b.add_trace(
+                go.Bar(x=labels_b, y=[r.get("mean_cn0_clear_db") or 0.0 for r in bench_list], marker_color="#0284C7", name="C/N0"),
+                row=1,
+                col=3,
+            )
+            fig_b.add_trace(
+                go.Bar(x=labels_b, y=[r.get("mp1_rms_all_m") or 0.0 for r in bench_list], marker_color="#EA580C", name="MP1 [m]"),
+                row=1,
+                col=4,
+            )
+            fig_b.update_layout(
+                height=310,
+                margin=dict(l=30, r=16, t=40, b=52),
+                showlegend=False,
+                plot_bgcolor="#FFFFFF",
+                paper_bgcolor="#FFFFFF",
+            )
+            fig_b.update_yaxes(range=[0, 105], row=1, col=1)
+            fig_b.update_yaxes(range=[0, 105], row=1, col=2)
+            st.plotly_chart(fig_b, width="stretch", config=PLOTLY_TOUCH_SAFE_CONFIG, key=f"{key_prefix}_plotly")
+
+        # Export buttons (CSV + LaTeX) + Row management
+        b_csv = build_benchmark_csv(bench_list)
+        b_tex = build_benchmark_latex(bench_list)
+        e1, e2, e3 = st.columns([1.2, 1.2, 1.0])
+        with e1:
+            st.download_button(
+                t("bench_dl_csv", lang=lang),
+                data=b_csv,
+                file_name="GeoSatPlan_Primerjava_Stojisc.csv",
+                mime="text/csv",
+                width="stretch",
+                key=f"{key_prefix}_dl_csv",
+            )
+        with e2:
+            st.download_button(
+                t("bench_dl_tex", lang=lang),
+                data=b_tex.encode("utf-8"),
+                file_name="GeoSatPlan_Primerjava_Stojisc.tex",
+                mime="application/x-tex",
+                width="stretch",
+                key=f"{key_prefix}_dl_tex",
+            )
+        with e3:
+            st.download_button(
+                "💾 Shrani (.json)" if lang == "sl" else "💾 Save (.json)",
+                data=json.dumps(bench_list, ensure_ascii=False, indent=2).encode("utf-8"),
+                file_name="GeoSatPlan_Primerjava_Stojisc.json",
+                mime="application/json",
+                width="stretch",
+                key=f"{key_prefix}_dl_json",
+            )
+
+        with st.expander(t("bench_latex_exp", lang=lang), expanded=False):
+            st.code(b_tex, language="latex")
+
+        m1, m2, m3 = st.columns([1.8, 1.0, 1.0], vertical_alignment="bottom")
+        with m1:
+            rm_opts = [f"{i + 1}. {r.get('label', '')}" for i, r in enumerate(bench_list)]
+            rm_sel = st.selectbox(
+                "Odstrani stojišče" if lang == "sl" else "Remove station",
+                options=rm_opts,
+                key=f"{key_prefix}_rm_sel",
+            )
+        with m2:
+            if st.button("➖ Odstrani izbrano" if lang == "sl" else "➖ Remove Selected", width="stretch", key=f"{key_prefix}_rm_btn"):
+                rm_idx = rm_opts.index(rm_sel)
+                bench_list.pop(rm_idx)
+                st.session_state["station_benchmark_list"] = bench_list
+                _save_user_station_benchmarks(bench_list)
+                st.rerun()
+        with m3:
+            if st.button("🗑️ Počisti vse" if lang == "sl" else "🗑️ Clear All", width="stretch", key=f"{key_prefix}_clr_btn"):
+                st.session_state["station_benchmark_list"] = []
+                _save_user_station_benchmarks([])
+                st.rerun()
+
+    # Optional JSON import for guests / portability across sessions
+    with st.expander("📂 Uvozi shranjeno primerjavo (.json)" if lang == "sl" else "📂 Import Saved Benchmark (.json)", expanded=False):
+        imp_f = st.file_uploader(
+            "Izberite datoteko GeoSatPlan_Primerjava_Stojisc.json" if lang == "sl" else "Select benchmark JSON file",
+            type=["json"],
+            key=f"{key_prefix}_imp_json",
+        )
+        if imp_f is not None:
+            try:
+                loaded_j = json.loads(imp_f.getvalue().decode("utf-8"))
+                if isinstance(loaded_j, list):
+                    valid_j = [x for x in loaded_j if isinstance(x, dict) and x.get("label")][:12]
+                    if valid_j and st.button("✅ Potrdi uvoz primerjave" if lang == "sl" else "✅ Confirm Import", key=f"{key_prefix}_imp_confirm"):
+                        st.session_state["station_benchmark_list"] = valid_j
+                        _save_user_station_benchmarks(valid_j)
+                        st.rerun()
+            except Exception as _imp_err:
+                st.warning(f"Neveljavna JSON datoteka: {_imp_err}")
 
 
 @st.fragment

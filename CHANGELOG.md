@@ -26,6 +26,21 @@ Kronološki pregled razvoja geodetske spletne platforme **GeoSat Plan**, urejen 
 
 ---
 
+## [2026-12-25] — Primerjalna analiza več stojišč (`Multi-Station Benchmark`) z grupiranim Plotly grafom ter `CSV` / `LaTeX (booktabs)` izvozom
+
+### Dodano (`Added`)
+- **Primerjalni zapisi in izvozniki za poglavje rezultatov (`rinex_validation.py`):**
+  - `extract_station_benchmark_record(...)`: lahki povzetek posameznega GNSS/RINEX stojišča (`< 1 KB`: `SVF`, povprečna višina ovir, `PDOP`, `Točnost`, `F1`, `C/N0 prosto nebo`, slabljenje ob robu, delež šibkih signalov, `MP1 RMS skupno / ob ovirah`, `Cutoff`, časovni žig).
+  - `build_benchmark_csv(records)` (`UTF-8 BOM`) in `build_benchmark_latex(records, caption=...)` (čista tabela `booktabs` z odebeljeno najboljšo vrstico `\textbf{...}` in oznako `—` za manjkajoče opcijske metrike).
+- **Panel **`📊 Primerjalna analiza več stojišč (za poglavje rezultatov)`** v Delovnem prostoru 4 → Zavihek 4 (`app.py`, `i18n.py`):**
+  - Shranjevanje do `12` scenarijev (npr. *Odprto polje*, *Park / gozd*, *Mestni kanjon*) v `st.session_state["station_benchmark_list"]` s samodejno trajno hrambo po uporabniku (`data/users/<username>/station_benchmarks.json`) ter uvozom/izvozom `.json` za goste.
+  - Interaktivni 4-stolpčni primerjalni Plotly graf (`SVF [%]`, `F1 [%]`, `Povp. C/N0 [dB-Hz]`, `MP1 RMS [m]`) pri `≥ 2` stojiščih, upravljanje vrstic (odstrani izbrano / počisti vse), gumbi za prenos **`.csv`**, **`.tex`**, **`.json`** in predogled LaTeX kode za kopiranje v Overleaf.
+
+### Prizadeti moduli (`Modules`)
+- `rinex_validation.py`, `app.py`, `i18n.py`, `README.md`, `CHANGELOG.md`
+
+---
+
 ## [2026-12-25] — Dvofrekvenčna analiza kodne večpotnosti RINEX (`MP1`) s polarnim `|MP1|` Skyplotom in detekcijo zdrsov faze
 
 ### Dodano (`Added`)

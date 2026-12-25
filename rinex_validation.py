@@ -2232,4 +2232,197 @@ def compute_multipath_analysis(
     }
 
 
+# ---------------------------------------------------------------------------
+# 8. Multi-Station Comparative Benchmark (CSV & LaTeX booktabs Exporters)
+# ---------------------------------------------------------------------------
+def _clean_opt_float(val: Any, ndigits: int = 2) -> float | None:
+    if val is None:
+        return None
+    try:
+        f = float(val)
+        return round(f, ndigits) if math.isfinite(f) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def extract_station_benchmark_record(
+    *,
+    label: str,
+    lat: float | None,
+    lon: float | None,
+    svf_pct: float | None,
+    mean_obst_deg: float | None,
+    mean_pdop: float | None,
+    val_result: dict[str, Any] | None = None,
+    cutoff_deg: float | None = None,
+) -> dict[str, Any]:
+    """Build a lightweight (< 1 KB) flat JSON-safe benchmark snapshot for one GNSS/RINEX station."""
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    clean_lbl = str(label or "Stojišče").strip()[:64] or "Stojišče"
+    rec_id = f"st_{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S%f')[:18]}"
+
+    accuracy_pct = None
+    f1_pct = None
+    mean_cn0_clear_db = None
+    attenuation_edge_db = None
+    weak_cn0_pct = None
+    mp1_rms_all_m = None
+    mp1_rms_obst_m = None
+    eff_cutoff = _clean_opt_float(cutoff_deg, 1)
+    eff_pdop = _clean_opt_float(mean_pdop, 2)
+
+    if isinstance(val_result, dict):
+        ov = val_result.get("overall") or {}
+        accuracy_pct = _clean_opt_float(ov.get("accuracy_pct"), 1)
+        f1_pct = _clean_opt_float(ov.get("f1_pct"), 1)
+        if eff_cutoff is None:
+            eff_cutoff = _clean_opt_float(val_result.get("elev_mask_deg"), 1)
+        if eff_pdop is None:
+            eff_pdop = _clean_opt_float(val_result.get("mean_rinex_pdop") or val_result.get("mean_pred_pdop"), 2)
+
+        cn0 = val_result.get("cn0_analysis")
+        if isinstance(cn0, dict) and cn0.get("has_cn0"):
+            z_clr = (cn0.get("zones") or {}).get("clear_sky") or {}
+            mean_cn0_clear_db = _clean_opt_float(z_clr.get("mean_cn0") or cn0.get("mean_cn0_all"), 1)
+            attenuation_edge_db = _clean_opt_float(cn0.get("attenuation_edge_db"), 1)
+            weak_cn0_pct = _clean_opt_float(cn0.get("weak_signal_pct"), 1)
+
+        mp1 = val_result.get("multipath_analysis")
+        if isinstance(mp1, dict) and mp1.get("has_multipath"):
+            mp1_rms_all_m = _clean_opt_float(mp1.get("mp1_rms_all_m"), 3)
+            mp1_rms_obst_m = _clean_opt_float(mp1.get("mp1_rms_obstacle_m"), 3)
+
+    return {
+        "id": rec_id,
+        "label": clean_lbl,
+        "lat": _clean_opt_float(lat, 6),
+        "lon": _clean_opt_float(lon, 6),
+        "svf_pct": _clean_opt_float(svf_pct, 1),
+        "mean_obst_deg": _clean_opt_float(mean_obst_deg, 1),
+        "mean_pdop": eff_pdop,
+        "accuracy_pct": accuracy_pct,
+        "f1_pct": f1_pct,
+        "mean_cn0_clear_db": mean_cn0_clear_db,
+        "attenuation_edge_db": attenuation_edge_db,
+        "weak_cn0_pct": weak_cn0_pct,
+        "mp1_rms_all_m": mp1_rms_all_m,
+        "mp1_rms_obst_m": mp1_rms_obst_m,
+        "cutoff_deg": eff_cutoff,
+        "timestamp": now_iso,
+    }
+
+
+_BENCHMARK_CSV_COLS = [
+    "label",
+    "lat",
+    "lon",
+    "svf_pct",
+    "mean_obst_deg",
+    "mean_pdop",
+    "accuracy_pct",
+    "f1_pct",
+    "mean_cn0_clear_db",
+    "attenuation_edge_db",
+    "weak_cn0_pct",
+    "mp1_rms_all_m",
+    "mp1_rms_obst_m",
+    "cutoff_deg",
+    "timestamp",
+]
+
+
+def build_benchmark_csv(records: Sequence[dict[str, Any]]) -> bytes:
+    """Export multi-station benchmark records as UTF-8-BOM CSV."""
+    rows = [
+        {c: (r.get(c) if r.get(c) is not None else "") for c in _BENCHMARK_CSV_COLS}
+        for r in (records or [])
+        if isinstance(r, dict)
+    ]
+    df = pd.DataFrame(rows, columns=_BENCHMARK_CSV_COLS)
+    return df.to_csv(index=False).encode("utf-8-sig")
+
+
+def _escape_latex_text(text: str) -> str:
+    rep = {
+        "\\": r"\textbackslash{}",
+        "&": r"\&",
+        "%": r"\%",
+        "$": r"\$",
+        "#": r"\#",
+        "_": r"\_",
+        "{": r"\{",
+        "}": r"\}",
+    }
+    out = str(text)
+    for k, v in rep.items():
+        out = out.replace(k, v)
+    return out
+
+
+def build_benchmark_latex(
+    records: Sequence[dict[str, Any]],
+    *,
+    caption: str = "Primerjalna analiza GNSS kakovosti, validacije RINEX, jakosti signala ($C/N_0$) in večpotnosti ($\\text{MP}_1$) na več stojiščih.",
+    label: str = "tab:station_benchmark",
+) -> str:
+    """Generate a thesis-ready LaTeX booktabs comparative table across multiple stations."""
+    recs = [r for r in (records or []) if isinstance(r, dict)]
+    if not recs:
+        return ""
+
+    # Identify best station by highest F1 (fallback: highest SVF) for subtle bold emphasis
+    best_idx: int | None = None
+    f1_cands = [(i, float(r["f1_pct"])) for i, r in enumerate(recs) if r.get("f1_pct") is not None]
+    if f1_cands:
+        best_idx = max(f1_cands, key=lambda x: x[1])[0]
+    else:
+        svf_cands = [(i, float(r["svf_pct"])) for i, r in enumerate(recs) if r.get("svf_pct") is not None]
+        if svf_cands:
+            best_idx = max(svf_cands, key=lambda x: x[1])[0]
+
+    def _fmt(val: Any, fmt: str, bold: bool = False) -> str:
+        if val is None or (isinstance(val, float) and not math.isfinite(val)):
+            return "—"
+        s = fmt.format(val)
+        return f"\\textbf{{{s}}}" if bold else s
+
+    lines = [
+        r"\begin{table}[htbp]",
+        r"\centering",
+        r"\small",
+        f"\\caption{{{caption}}}",
+        f"\\label{{{label}}}",
+        r"\begin{tabular}{l r r r r r r r r}",
+        r"\toprule",
+        r"Stojišče & SVF [\%] & Ovire [$^\circ$] & PDOP & Točnost [\%] & $F_1$ [\%] & $C/N_0$ [dB-Hz] & $\text{MP}_1$ [m] & $\text{MP}_{1,\text{ov}}$ [m] \\",
+        r"\midrule",
+    ]
+    for idx, r in enumerate(recs):
+        is_best = (best_idx is not None) and (idx == best_idx)
+        lbl_tex = _escape_latex_text(str(r.get("label") or f"Stojišče {idx + 1}"))
+        if is_best:
+            lbl_tex = f"\\textbf{{{lbl_tex}}}"
+        row_cells = [
+            lbl_tex,
+            _fmt(r.get("svf_pct"), "{:.1f}", bold=is_best),
+            _fmt(r.get("mean_obst_deg"), "{:.1f}", bold=is_best),
+            _fmt(r.get("mean_pdop"), "{:.2f}", bold=is_best),
+            _fmt(r.get("accuracy_pct"), "{:.1f}", bold=is_best),
+            _fmt(r.get("f1_pct"), "{:.1f}", bold=is_best),
+            _fmt(r.get("mean_cn0_clear_db"), "{:.1f}", bold=is_best),
+            _fmt(r.get("mp1_rms_all_m"), "{:.2f}", bold=is_best),
+            _fmt(r.get("mp1_rms_obst_m"), "{:.2f}", bold=is_best),
+        ]
+        lines.append(" & ".join(row_cells) + r" \\")
+    lines.extend(
+        [
+            r"\bottomrule",
+            r"\end{tabular}",
+            r"\end{table}",
+        ]
+    )
+    return "\n".join(lines) + "\n"
+
+
+
 
