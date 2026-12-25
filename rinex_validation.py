@@ -163,6 +163,138 @@ def _pick_preferred_snr_index(obs_types: list[str]) -> list[int]:
     return picked
 
 
+_C_LIGHT_MPS = 299_792_458.0
+
+# Carrier frequencies [Hz] by (constellation_char, rinex_band_digit)
+_GNSS_BAND_FREQ_HZ: dict[tuple[str, str], float] = {
+    ("G", "1"): 1575.42e6,
+    ("G", "2"): 1227.60e6,
+    ("G", "5"): 1176.45e6,
+    ("E", "1"): 1575.42e6,
+    ("E", "5"): 1176.45e6,
+    ("E", "7"): 1207.14e6,
+    ("E", "8"): 1191.795e6,
+    ("E", "6"): 1278.75e6,
+    ("C", "2"): 1561.098e6,
+    ("C", "1"): 1575.42e6,
+    ("C", "7"): 1207.14e6,
+    ("C", "5"): 1176.45e6,
+    ("C", "6"): 1268.52e6,
+    ("R", "1"): 1602.0e6,   # Nominal G1
+    ("R", "2"): 1246.0e6,   # Nominal G2
+    ("R", "3"): 1202.025e6,
+}
+
+# Preferred (P1_codes, L1_codes, L2_codes) per constellation for RINEX 3/4
+_MP1_PREFS_V3: dict[str, list[tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]]] = {
+    "G": [
+        (("C1C", "C1W", "C1X", "C1P", "C1S", "C1L"), ("L1C", "L1W", "L1X", "L1P", "L1S", "L1L"), ("L2W", "L2X", "L2C", "L2S", "L2L", "L2P", "L2D", "L5X", "L5Q", "L5I")),
+    ],
+    "E": [
+        (("C1X", "C1C", "C1B", "C1A", "C1Z"), ("L1X", "L1C", "L1B", "L1A", "L1Z"), ("L5X", "L5Q", "L5I", "L7X", "L7Q", "L7I", "L8X", "L8Q", "L6X")),
+    ],
+    "C": [
+        (("C2I", "C2X", "C2Q"), ("L2I", "L2X", "L2Q"), ("L7I", "L7X", "L7Q", "L6I", "L6X", "L5X", "L5P")),
+        (("C1X", "C1P", "C1D"), ("L1X", "L1P", "L1D"), ("L5X", "L5P", "L7I", "L7X", "L6I")),
+    ],
+    "R": [
+        (("C1C", "C1P"), ("L1C", "L1P"), ("L2C", "L2P", "L3X", "L3Q", "L3I")),
+    ],
+}
+
+
+def _pick_mp1_triplet_v3(sys_ch: str, obs_types: list[str]) -> tuple[int, int, int, float, float] | None:
+    """Select (idx_p1, idx_l1, idx_l2, f1_hz, f2_hz) for RINEX 3/4 constellation or None if single-frequency."""
+    if not obs_types or sys_ch not in _MP1_PREFS_V3:
+        return None
+    idx_map = {code.upper(): i for i, code in enumerate(obs_types)}
+    for p1_opts, l1_opts, l2_opts in _MP1_PREFS_V3[sys_ch]:
+        i_p1 = next((idx_map[c] for c in p1_opts if c in idx_map), None)
+        i_l1 = next((idx_map[c] for c in l1_opts if c in idx_map), None)
+        i_l2 = next((idx_map[c] for c in l2_opts if c in idx_map), None)
+        if i_p1 is not None and i_l1 is not None and i_l2 is not None:
+            b1 = obs_types[i_l1][1:2]
+            b2 = obs_types[i_l2][1:2]
+            f1 = _GNSS_BAND_FREQ_HZ.get((sys_ch, b1))
+            f2 = _GNSS_BAND_FREQ_HZ.get((sys_ch, b2))
+            if f1 and f2 and abs(f1 - f2) > 1e6:
+                return (i_p1, i_l1, i_l2, f1, f2)
+    return None
+
+
+def _pick_mp1_triplet_v2(obs_types: list[str]) -> tuple[int, int, int] | None:
+    """Select (idx_p1, idx_l1, idx_l2) for RINEX 2 or None if single-frequency."""
+    if not obs_types:
+        return None
+    idx_map = {code.upper(): i for i, code in enumerate(obs_types)}
+    i_p1 = idx_map.get("C1") if "C1" in idx_map else idx_map.get("P1")
+    i_l1 = idx_map.get("L1")
+    i_l2 = idx_map.get("L2")
+    if i_p1 is not None and i_l1 is not None and i_l2 is not None:
+        return (i_p1, i_l1, i_l2)
+    return None
+
+
+def _compute_raw_mp1_m(p1: float, l1_cyc: float, l2_cyc: float, f1_hz: float, f2_hz: float) -> float | None:
+    """Compute standard TEQC code-minus-carrier multipath linear combination MP1 [m]."""
+    if not (math.isfinite(p1) and math.isfinite(l1_cyc) and math.isfinite(l2_cyc)):
+        return None
+    if p1 < 1.0e6 or p1 > 5.0e7 or abs(l1_cyc) < 1.0 or abs(l2_cyc) < 1.0:
+        return None
+    alpha = (f1_hz / f2_hz) ** 2
+    if abs(alpha - 1.0) < 1e-6:
+        return None
+    phi1 = (_C_LIGHT_MPS / f1_hz) * l1_cyc
+    phi2 = (_C_LIGHT_MPS / f2_hz) * l2_cyc
+    mp1 = p1 - phi1 - (2.0 / (alpha - 1.0)) * (phi1 - phi2)
+    return float(mp1) if math.isfinite(mp1) else None
+
+
+def _detrend_mp1_arcs(
+    raw_mp1_by_prn: dict[str, list[tuple[int, datetime, float]]],
+    eff_step_s: float = 30.0,
+    max_gap_s: float = 60.0,
+    slip_jump_m: float = 5.0,
+    min_arc_epochs: int = 5,
+) -> dict[tuple[int, str], float]:
+    """Split per-satellite MP1 time series into continuous arcs and remove per-arc mean ambiguity."""
+    eff_gap_s = max(float(max_gap_s), 1.5 * float(eff_step_s))
+    detrended: dict[tuple[int, str], float] = {}
+
+    for prn, series in raw_mp1_by_prn.items():
+        if len(series) < min_arc_epochs:
+            continue
+        arcs: list[list[tuple[int, float]]] = []
+        cur_arc: list[tuple[int, float]] = [(series[0][0], series[0][2])]
+        prev_dt = series[0][1]
+        prev_val = series[0][2]
+
+        for ep_i, dt_ep, val in series[1:]:
+            dt_gap = (dt_ep - prev_dt).total_seconds()
+            if dt_gap > eff_gap_s or dt_gap < 0.0 or abs(val - prev_val) > slip_jump_m:
+                if len(cur_arc) >= min_arc_epochs:
+                    arcs.append(cur_arc)
+                cur_arc = [(ep_i, val)]
+            else:
+                cur_arc.append((ep_i, val))
+            prev_dt = dt_ep
+            prev_val = val
+
+        if len(cur_arc) >= min_arc_epochs:
+            arcs.append(cur_arc)
+
+        for arc in arcs:
+            vals_a = np.asarray([v for _, v in arc], dtype=np.float64)
+            mean_a = float(np.mean(vals_a))
+            for ep_i, v in arc:
+                dv = float(v - mean_a)
+                if math.isfinite(dv) and abs(dv) <= 15.0:
+                    detrended[(ep_i, prn)] = round(dv, 4)
+
+    return detrended
+
+
+
 def _normalize_prn(raw_sat: str, default_sys: str = "G") -> str | None:
     """Normalize a 3-char RINEX satellite ID (e.g. 'G 1', ' 5', 'E07', 'C21') -> 'G01'/'E07'/'C21'."""
     s = raw_sat.strip().upper()
@@ -324,6 +456,8 @@ def parse_rinex_obs(
     is_v3 = float(header["version"]) >= 3.0
     snr_indices_v2 = _pick_preferred_snr_index(obs_types_v2)
     snr_indices_v3 = {sys_k: _pick_preferred_snr_index(codes) for sys_k, codes in obs_types_v3.items()}
+    mp1_triplet_v2 = _pick_mp1_triplet_v2(obs_types_v2)
+    mp1_triplets_v3 = {sys_k: _pick_mp1_triplet_v3(sys_k, codes) for sys_k, codes in obs_types_v3.items()}
     default_sys = header["sat_system"] if header["sat_system"] in CONST_PREFIX_TO_NAME else "G"
 
     # Estimate stride for high-rate files so we stay fast & memory-safe
@@ -339,7 +473,7 @@ def parse_rinex_obs(
         if est_epochs > max_epochs:
             stride = max(1, int(math.ceil(est_epochs / float(max_epochs))))
 
-    raw_epochs: list[tuple[datetime, set[str], dict[str, float]]] = []
+    raw_epochs: list[tuple[datetime, set[str], dict[str, float], dict[str, float]]] = []
     epoch_counter = 0
 
     if is_v3:
@@ -381,6 +515,7 @@ def parse_rinex_obs(
 
             obs_sats: set[str] = set()
             ep_snr: dict[str, float] = {}
+            ep_mp1: dict[str, float] = {}
             for _ in range(max(0, n_sats)):
                 sline = text_stream.readline()
                 if not sline:
@@ -409,8 +544,18 @@ def parse_rinex_obs(
                     if sv is not None and 5.0 <= sv <= 65.0:
                         ep_snr[prn] = round(sv, 1)
                         break
+                trip = mp1_triplets_v3.get(sys_ch)
+                if trip is not None:
+                    i_p1, i_l1, i_l2, f1_hz, f2_hz = trip
+                    v_p1 = _parse_float_field(data_part[i_p1 * 16 : i_p1 * 16 + 14])
+                    v_l1 = _parse_float_field(data_part[i_l1 * 16 : i_l1 * 16 + 14])
+                    v_l2 = _parse_float_field(data_part[i_l2 * 16 : i_l2 * 16 + 14])
+                    if v_p1 is not None and v_l1 is not None and v_l2 is not None:
+                        mp_raw = _compute_raw_mp1_m(v_p1, v_l1, v_l2, f1_hz, f2_hz)
+                        if mp_raw is not None:
+                            ep_mp1[prn] = mp_raw
 
-            raw_epochs.append((dt_ep, obs_sats, ep_snr))
+            raw_epochs.append((dt_ep, obs_sats, ep_snr, ep_mp1))
     else:
         # --- RINEX 2.xx Epoch Loop ---
         n_obs_v2 = max(1, len(obs_types_v2))
@@ -468,6 +613,7 @@ def parse_rinex_obs(
 
             obs_sats = set()
             ep_snr = {}
+            ep_mp1 = {}
             for prn in prn_list:
                 sat_lines = [text_stream.readline() for _ in range(lines_per_sat)]
                 if prn is None:
@@ -485,8 +631,19 @@ def parse_rinex_obs(
                     if snr_i < len(vals) and vals[snr_i] is not None and 5.0 <= float(vals[snr_i]) <= 65.0:
                         ep_snr[prn] = round(float(vals[snr_i]), 1)
                         break
+                if mp1_triplet_v2 is not None:
+                    i_p1, i_l1, i_l2 = mp1_triplet_v2
+                    if max(i_p1, i_l1, i_l2) < len(vals):
+                        v_p1, v_l1, v_l2 = vals[i_p1], vals[i_l1], vals[i_l2]
+                        if v_p1 is not None and v_l1 is not None and v_l2 is not None:
+                            sys_c2 = prn[0]
+                            f1_v2 = _GNSS_BAND_FREQ_HZ.get((sys_c2, "1"), 1575.42e6)
+                            f2_v2 = _GNSS_BAND_FREQ_HZ.get((sys_c2, "2"), 1227.60e6)
+                            mp_raw = _compute_raw_mp1_m(float(v_p1), float(v_l1), float(v_l2), f1_v2, f2_v2)
+                            if mp_raw is not None:
+                                ep_mp1[prn] = mp_raw
 
-            raw_epochs.append((dt_ep, obs_sats, ep_snr))
+            raw_epochs.append((dt_ep, obs_sats, ep_snr, ep_mp1))
 
     if not raw_epochs:
         raise ValueError(f"V RINEX datoteki '{eff_name}' ni bilo najdenih veljavnih opazovalnih epoh.")
@@ -500,10 +657,11 @@ def parse_rinex_obs(
     epoch_times_utc: list[datetime] = []
     observed_sats_by_epoch: dict[int, set[str]] = {}
     snr_by_sat_epoch: dict[tuple[int, str], float] = {}
+    raw_mp1_by_prn: dict[str, list[tuple[int, datetime, float]]] = {}
     unique_sats_set: set[str] = set()
     const_set: set[str] = set()
 
-    for ep_i, (dt_ep, s_set, snr_d) in enumerate(raw_epochs):
+    for ep_i, (dt_ep, s_set, snr_d, mp1_d) in enumerate(raw_epochs):
         epoch_times_utc.append(dt_ep)
         observed_sats_by_epoch[ep_i] = s_set
         unique_sats_set.update(s_set)
@@ -512,6 +670,8 @@ def parse_rinex_obs(
                 const_set.add(CONST_PREFIX_TO_NAME[prn[0]])
         for prn, sv in snr_d.items():
             snr_by_sat_epoch[(ep_i, prn)] = sv
+        for prn, mv in mp1_d.items():
+            raw_mp1_by_prn.setdefault(prn, []).append((ep_i, dt_ep, mv))
 
     # Compute WGS84 & D96/TM from APPROX POSITION XYZ
     lat_deg: float | None = None
@@ -539,6 +699,7 @@ def parse_rinex_obs(
     else:
         eff_step_s = float(header["interval_s"] or 30.0)
 
+    mp1_by_sat_epoch = _detrend_mp1_arcs(raw_mp1_by_prn, eff_step_s=eff_step_s)
     ordered_consts = [c for c in ("GPS", "GLONASS", "Galileo", "BeiDou") if c in const_set]
 
     return {
@@ -558,6 +719,8 @@ def parse_rinex_obs(
         "observed_sats_by_epoch": observed_sats_by_epoch,
         "snr_by_sat_epoch": snr_by_sat_epoch,
         "has_cn0": bool(len(snr_by_sat_epoch) > 0),
+        "mp1_by_sat_epoch": mp1_by_sat_epoch,
+        "has_multipath": bool(len(mp1_by_sat_epoch) > 0),
         "observed_constellations": ordered_consts,
         "unique_sats": sorted(unique_sats_set),
     }
@@ -1049,6 +1212,7 @@ def compare_prediction_with_rinex(
     epoch_times_utc: list[datetime] = list(rinex_data["epoch_times_utc"])
     obs_by_ep: dict[int, set[str]] = rinex_data["observed_sats_by_epoch"]
     snr_map: dict[tuple[int, str], float] = rinex_data.get("snr_by_sat_epoch") or {}
+    mp1_map: dict[tuple[int, str], float] = rinex_data.get("mp1_by_sat_epoch") or {}
     sat_az_el: dict[int, dict[str, tuple[float, float]]] = orbits_data["sat_az_el"]
     active_consts = set(rinex_data.get("observed_constellations") or ["GPS", "GLONASS", "Galileo", "BeiDou"])
     missing_consts = set(orbits_data.get("missing_constellations") or [])
@@ -1189,6 +1353,7 @@ def compare_prediction_with_rinex(
             az_counts[az_sector_names[sec_i]][c_idx] += 1
 
             snr_v = snr_map.get((ep_i, prn))
+            mp1_v = mp1_map.get((ep_i, prn))
             records.append(
                 {
                     "epoch_idx": ep_i,
@@ -1201,6 +1366,7 @@ def compare_prediction_with_rinex(
                     "horizon_deg": round(hor_el, 1),
                     "state": state,
                     "snr_dbhz": snr_v,
+                    "mp1_m": mp1_v,
                 }
             )
 
@@ -1333,6 +1499,10 @@ def compare_prediction_with_rinex(
         polar_sky_mask=polar_sky_mask,
         use_polar_sky_mask=use_polar_sky_mask,
     )
+    multipath_analysis = compute_multipath_analysis(
+        records,
+        hor_arr,
+    )
 
     return {
         "overall": overall,
@@ -1352,6 +1522,8 @@ def compare_prediction_with_rinex(
         },
         "cn0_analysis": cn0_analysis,
         "has_cn0": bool(cn0_analysis.get("has_cn0", False)),
+        "multipath_analysis": multipath_analysis,
+        "has_multipath": bool(multipath_analysis.get("has_multipath", False)),
         "count_rmse": count_rmse,
         "count_mae": count_mae,
         "count_bias": count_bias,
@@ -1866,5 +2038,198 @@ def build_sensitivity_latex(
         ]
     )
     return "\n".join(lines) + "\n"
+
+
+# ---------------------------------------------------------------------------
+# 7. Dual-Frequency Code Multipath (MP1) Analysis Engine
+# ---------------------------------------------------------------------------
+def compute_multipath_analysis(
+    records: Sequence[dict[str, Any]],
+    horizon_mask_deg: Sequence[float] | np.ndarray,
+    *,
+    max_scatter_points: int = 12000,
+) -> dict[str, Any]:
+    """Compute dual-frequency MP1 multipath RMS across 3 obstacle zones, elevation/azimuth profiles & constellations."""
+    hor_arr = np.asarray(horizon_mask_deg, dtype=np.float64) if horizon_mask_deg is not None else np.zeros(72, dtype=np.float64)
+
+    az_l: list[float] = []
+    el_l: list[float] = []
+    mp_l: list[float] = []
+    clr_l: list[float] = []
+    zones: list[str] = []
+    prns: list[str] = []
+    consts: list[str] = []
+
+    for rec in records or []:
+        if not isinstance(rec, dict):
+            continue
+        mv = rec.get("mp1_m")
+        if mv is None:
+            continue
+        try:
+            mv_f = float(mv)
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(mv_f) or abs(mv_f) > 15.0:
+            continue
+
+        az_d = float(rec.get("az_deg", 0.0)) % 360.0
+        el_d = float(rec.get("el_deg", 0.0))
+        hor_d = float(rec["horizon_deg"]) if rec.get("horizon_deg") is not None else _horizon_at_azimuth(hor_arr, az_d)
+        clr = el_d - hor_d
+        if clr > 5.0:
+            z_k = "clear_sky"
+        elif clr >= -5.0:
+            z_k = "edge_diffraction"
+        else:
+            z_k = "behind_obstacle"
+
+        az_l.append(az_d)
+        el_l.append(el_d)
+        mp_l.append(mv_f)
+        clr_l.append(clr)
+        zones.append(z_k)
+        prns.append(str(rec.get("prn") or ""))
+        consts.append(str(rec.get("constellation") or ""))
+
+    if not mp_l:
+        return {
+            "has_multipath": False,
+            "count": 0,
+            "mp1_rms_all_m": None,
+            "mp1_p95_m": None,
+            "high_mp_pct": 0.0,
+            "mp1_rms_clear_m": None,
+            "mp1_rms_edge_m": None,
+            "mp1_rms_behind_m": None,
+            "mp1_rms_obstacle_m": None,
+            "zones": {},
+            "elevation_profile_df": pd.DataFrame(),
+            "azimuth_profile_df": pd.DataFrame(),
+            "constellation_df": pd.DataFrame(),
+            "scatter_points": {},
+        }
+
+    az_np = np.asarray(az_l, dtype=np.float32)
+    el_np = np.asarray(el_l, dtype=np.float32)
+    mp_np = np.asarray(mp_l, dtype=np.float32)
+    abs_np = np.abs(mp_np)
+    clr_np = np.asarray(clr_l, dtype=np.float32)
+    zone_np = np.asarray(zones)
+    const_np = np.asarray(consts)
+    n_total = int(mp_np.size)
+
+    def _rms(arr: np.ndarray) -> float | None:
+        return round(float(np.sqrt(np.mean(arr.astype(np.float64) ** 2))), 3) if arr.size > 0 else None
+
+    mp1_rms_all = _rms(mp_np)
+    mp1_p95 = round(float(np.percentile(abs_np, 95)), 3)
+    high_mp_pct = round(100.0 * float(np.mean(abs_np > 0.50)), 1)
+
+    zone_stats: dict[str, dict[str, Any]] = {}
+    for zk in ("clear_sky", "edge_diffraction", "behind_obstacle"):
+        m_z = zone_np == zk
+        vals_z = mp_np[m_z]
+        zone_stats[zk] = {
+            "count": int(vals_z.size),
+            "rms_m": _rms(vals_z),
+            "p95_m": round(float(np.percentile(np.abs(vals_z), 95)), 3) if vals_z.size else None,
+            "high_mp_pct": round(100.0 * float(np.mean(np.abs(vals_z) > 0.50)), 1) if vals_z.size else None,
+        }
+
+    m_obst = zone_np != "clear_sky"
+    mp1_rms_clear = zone_stats["clear_sky"]["rms_m"]
+    mp1_rms_edge = zone_stats["edge_diffraction"]["rms_m"]
+    mp1_rms_behind = zone_stats["behind_obstacle"]["rms_m"]
+    mp1_rms_obstacle = _rms(mp_np[m_obst])
+
+    # Elevation-binned MP1 RMS (5° bins, 0°–90°)
+    el_rows: list[dict[str, Any]] = []
+    for b0 in range(0, 90, 5):
+        m_b = (el_np >= b0) & (el_np < b0 + 5)
+        if np.any(m_b):
+            vb = mp_np[m_b]
+            el_rows.append(
+                {
+                    "el_center_deg": b0 + 2.5,
+                    "mp1_rms_m": _rms(vb),
+                    "count": int(vb.size),
+                }
+            )
+    elevation_profile_df = pd.DataFrame(el_rows)
+
+    # Azimuthal MP1 RMS profile (15° sectors, 0°–360°)
+    az_rows: list[dict[str, Any]] = []
+    for a0 in range(0, 360, 15):
+        a_mid = a0 + 7.5
+        m_a = (az_np >= a0) & (az_np < a0 + 15)
+        hor_mid = _horizon_at_azimuth(hor_arr, a_mid) if hor_arr.size else 0.0
+        va = mp_np[m_a]
+        az_rows.append(
+            {
+                "az_center_deg": a_mid,
+                "mp1_rms_m": _rms(va),
+                "horizon_el_deg": round(float(hor_mid), 1),
+                "count": int(va.size),
+            }
+        )
+    azimuth_profile_df = pd.DataFrame(az_rows)
+
+    # Per-constellation table
+    c_rows: list[dict[str, Any]] = []
+    for c_name in ("GPS", "GLONASS", "Galileo", "BeiDou"):
+        m_c = const_np == c_name
+        n_c = int(np.sum(m_c))
+        if n_c == 0:
+            continue
+        vc = mp_np[m_c]
+        m_cc = m_c & (zone_np == "clear_sky")
+        m_co = m_c & (zone_np != "clear_sky")
+        c_rows.append(
+            {
+                "Konstelacija": c_name,
+                "N opazovanj": n_c,
+                "MP1 RMS [m]": _rms(vc),
+                "Prosto nebo [m]": _rms(mp_np[m_cc]),
+                "Ob/za oviro [m]": _rms(mp_np[m_co]),
+                ">0.5 m [%]": round(100.0 * float(np.mean(np.abs(vc) > 0.50)), 1),
+            }
+        )
+    constellation_df = pd.DataFrame(c_rows)
+
+    # Compact decimated scatter payload (<= 12,000 points)
+    if n_total > int(max_scatter_points):
+        sel_idx = np.unique(np.linspace(0, n_total - 1, int(max_scatter_points)).round().astype(int))
+    else:
+        sel_idx = np.arange(n_total, dtype=int)
+
+    scatter_points = {
+        "prn": [prns[int(i)] for i in sel_idx],
+        "constellation": [consts[int(i)] for i in sel_idx],
+        "az_deg": az_np[sel_idx].tolist(),
+        "el_deg": el_np[sel_idx].tolist(),
+        "mp1_m": np.round(mp_np[sel_idx], 3).tolist(),
+        "mp1_abs_m": np.round(abs_np[sel_idx], 3).tolist(),
+        "clearance_deg": np.round(clr_np[sel_idx], 1).tolist(),
+        "zone": [zones[int(i)] for i in sel_idx],
+    }
+
+    return {
+        "has_multipath": True,
+        "count": n_total,
+        "mp1_rms_all_m": mp1_rms_all,
+        "mp1_p95_m": mp1_p95,
+        "high_mp_pct": high_mp_pct,
+        "mp1_rms_clear_m": mp1_rms_clear,
+        "mp1_rms_edge_m": mp1_rms_edge,
+        "mp1_rms_behind_m": mp1_rms_behind,
+        "mp1_rms_obstacle_m": mp1_rms_obstacle,
+        "zones": zone_stats,
+        "elevation_profile_df": elevation_profile_df,
+        "azimuth_profile_df": azimuth_profile_df,
+        "constellation_df": constellation_df,
+        "scatter_points": scatter_points,
+    }
+
 
 

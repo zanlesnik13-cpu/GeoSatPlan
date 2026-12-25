@@ -16581,6 +16581,202 @@ def _render_gnss_rinex_validation_tab(
     except Exception as _sens_err:
         st.caption(f"Analiza občutljivosti ni na voljo: {_sens_err}")
 
+    # ------------------------------------------------------------------
+    # Dual-Frequency RINEX Code Multipath (MP1) Analysis & Polar Skyplot
+    # ------------------------------------------------------------------
+    st.markdown("---")
+    st.markdown(f"#### {t('rinex_mp1_title', lang=lang)}")
+    mp1_res = val_res_cur.get("multipath_analysis")
+    if not isinstance(mp1_res, dict):
+        try:
+            from rinex_validation import compute_multipath_analysis as _comp_mp1_fb
+
+            mp1_res = _comp_mp1_fb(val_res_cur.get("records") or [], val_res_cur.get("horizon_mask_deg") or [])
+        except Exception:
+            mp1_res = {"has_multipath": False}
+
+    if not mp1_res.get("has_multipath"):
+        st.info(t("rinex_mp1_missing_info", lang=lang))
+    else:
+        mk_mp1, mk_mp2, mk_mp3, mk_mp4 = st.columns(4)
+        rms_all = mp1_res.get("mp1_rms_all_m")
+        rms_clr = mp1_res.get("mp1_rms_clear_m")
+        rms_obs = mp1_res.get("mp1_rms_obstacle_m")
+        hi_pct = float(mp1_res.get("high_mp_pct", 0.0) or 0.0)
+        p95_m = mp1_res.get("mp1_p95_m")
+
+        mk_mp1.metric(
+            "MP1 RMS (skupno) [m]" if lang == "sl" else "MP1 RMS (Overall) [m]",
+            f"{rms_all:.2f} m" if rms_all is not None else "—",
+            f"P95: {p95_m:.2f} m" if p95_m is not None else None,
+        )
+        mk_mp2.metric(
+            "MP1 RMS (prosto nebo) [m]" if lang == "sl" else "MP1 RMS (Clear Sky) [m]",
+            f"{rms_clr:.2f} m" if rms_clr is not None else "—",
+        )
+        mk_mp3.metric(
+            "MP1 RMS (ob/za ovirami) [m]" if lang == "sl" else "MP1 RMS (Edge/Behind) [m]",
+            f"{rms_obs:.2f} m" if rms_obs is not None else "—",
+        )
+        mk_mp4.metric(
+            "Visoka večpotnost (>0,5 m)" if lang == "sl" else "High Multipath (>0.5 m)",
+            f"{hi_pct:.1f} %",
+            f"n = {mp1_res.get('count', 0):,}",
+        )
+
+        # Polar |MP1| Skyplot (YlOrRd 0.0–1.5 m) over 3D Obstacle Mask
+        sp_mp = mp1_res.get("scatter_points") or {}
+        if sp_mp.get("az_deg"):
+            fig_mp_sky = go.Figure()
+            hor_m_mp = np.asarray(val_res_cur.get("horizon_mask_deg") or [], dtype=np.float64)
+            if hor_m_mp.size > 0:
+                n_hm = int(hor_m_mp.size)
+                az_hm = np.linspace(0.0, 360.0, n_hm, endpoint=False)
+                r_hm = 90.0 - np.clip(hor_m_mp, 0.0, 90.0)
+                fig_mp_sky.add_trace(
+                    go.Scatterpolar(
+                        r=np.append(r_hm, r_hm[0]),
+                        theta=np.append(az_hm, az_hm[0]),
+                        mode="lines",
+                        line=dict(color="#991B1B", width=2.2),
+                        name="3D maska ovir" if lang == "sl" else "3D Obstacle Mask",
+                    )
+                )
+            cutoff_mp = float(val_res_cur.get("elev_mask_deg", 10.0))
+            if cutoff_mp > 0.0:
+                az_c_ring = np.linspace(0.0, 360.0, 73)
+                fig_mp_sky.add_trace(
+                    go.Scatterpolar(
+                        r=np.full_like(az_c_ring, 90.0 - cutoff_mp),
+                        theta=az_c_ring,
+                        mode="lines",
+                        line=dict(color="#64748B", width=1.4, dash="dot"),
+                        name=f"Cutoff {cutoff_mp:.0f}°",
+                    )
+                )
+
+            r_pts_mp = [max(0.0, 90.0 - float(e)) for e in sp_mp["el_deg"]]
+            hov_mp = [
+                f"<b>{p}</b> ({c})<br>AZ: {a:.1f}° · EL: {e:.1f}°<br>MP1: {mv:+.3f} m (|MP1| = {am:.3f} m)"
+                for p, c, a, e, mv, am in zip(
+                    sp_mp["prn"],
+                    sp_mp["constellation"],
+                    sp_mp["az_deg"],
+                    sp_mp["el_deg"],
+                    sp_mp["mp1_m"],
+                    sp_mp["mp1_abs_m"],
+                )
+            ]
+            fig_mp_sky.add_trace(
+                go.Scatterpolar(
+                    r=r_pts_mp,
+                    theta=sp_mp["az_deg"],
+                    mode="markers",
+                    marker=dict(
+                        size=4.5,
+                        color=sp_mp["mp1_abs_m"],
+                        colorscale="YlOrRd",
+                        cmin=0.0,
+                        cmax=1.5,
+                        opacity=0.82,
+                        colorbar=dict(title="|MP1| [m]", thickness=14, len=0.75),
+                    ),
+                    text=hov_mp,
+                    hoverinfo="text",
+                    name="|MP1| [m]",
+                )
+            )
+            fig_mp_sky.update_layout(
+                title=dict(
+                    text="Polarni |MP1| Skyplot čez 3D masko ovir (0,0–1,5 m)" if lang == "sl" else "Polar |MP1| Skyplot Over 3D Obstacle Mask (0.0–1.5 m)",
+                    font=dict(size=13.5),
+                ),
+                height=440,
+                margin=dict(l=30, r=30, t=44, b=28),
+                polar=dict(
+                    angularaxis=dict(direction="clockwise", rotation=90, tickvals=[0, 45, 90, 135, 180, 225, 270, 315], ticktext=["N", "NE", "E", "SE", "S", "SW", "W", "NW"]),
+                    radialaxis=dict(range=[0, 90], tickvals=[0, 30, 60, 90], ticktext=["90°", "60°", "30°", "0°"]),
+                    bgcolor="#FFFFFF",
+                ),
+                legend=dict(orientation="h", yanchor="bottom", y=-0.12, xanchor="center", x=0.5, font=dict(size=11)),
+                paper_bgcolor="#FFFFFF",
+            )
+            st.plotly_chart(fig_mp_sky, width="stretch", config=PLOTLY_TOUCH_SAFE_CONFIG, key="ws5_rinex_mp1_skyplot")
+
+        # Azimuthal MP1 RMS vs Obstacle Height + Per-Constellation Table
+        mp_az_df = mp1_res.get("azimuth_profile_df")
+        mp_const_df = mp1_res.get("constellation_df")
+        mp_c1, mp_c2 = st.columns([1.25, 1.0])
+        with mp_c1:
+            if mp_az_df is not None and not mp_az_df.empty:
+                from plotly.subplots import make_subplots as _mk_sp_mp1
+
+                fig_mp_az = _mk_sp_mp1(specs=[[{"secondary_y": True}]])
+                fig_mp_az.add_trace(
+                    go.Bar(
+                        x=mp_az_df["az_center_deg"],
+                        y=mp_az_df["horizon_el_deg"],
+                        name="Višina ovir [°]" if lang == "sl" else "Obstacle height [°]",
+                        marker_color="rgba(185, 28, 28, 0.25)",
+                        width=13.5,
+                    ),
+                    secondary_y=True,
+                )
+                fig_mp_az.add_trace(
+                    go.Scatter(
+                        x=mp_az_df["az_center_deg"],
+                        y=mp_az_df["mp1_rms_m"],
+                        mode="lines+markers",
+                        name="MP1 RMS [m]",
+                        line=dict(color="#EA580C", width=2.5),
+                        marker=dict(size=6),
+                    ),
+                    secondary_y=False,
+                )
+                fig_mp_az.update_layout(
+                    title=dict(
+                        text="Azimutni profil MP1 RMS vs. višina ovir (0°–360°)" if lang == "sl" else "Azimuthal MP1 RMS vs. Obstacle Height (0°–360°)",
+                        font=dict(size=13),
+                    ),
+                    height=330,
+                    margin=dict(l=45, r=42, t=40, b=36),
+                    xaxis=dict(
+                        title="Azimut [°]" if lang == "sl" else "Azimuth [°]",
+                        tickvals=[0, 90, 180, 270, 360],
+                        ticktext=["0° (N)", "90° (E)", "180° (S)", "270° (W)", "360°"],
+                        range=[0, 360],
+                        gridcolor="#E2E8F0",
+                    ),
+                    legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="center", x=0.5, font=dict(size=11)),
+                    plot_bgcolor="#FFFFFF",
+                    paper_bgcolor="#FFFFFF",
+                )
+                fig_mp_az.update_yaxes(title_text="MP1 RMS [m]", secondary_y=False, gridcolor="#E2E8F0")
+                fig_mp_az.update_yaxes(title_text="Ovira [°]" if lang == "sl" else "Obstacle [°]", range=[0, 90], secondary_y=True, showgrid=False)
+                st.plotly_chart(fig_mp_az, width="stretch", config=PLOTLY_TOUCH_SAFE_CONFIG, key="ws5_rinex_mp1_az_chart")
+        with mp_c2:
+            if mp_const_df is not None and not mp_const_df.empty:
+                st.markdown(
+                    f"##### 🛰️ {'Večpotnost MP1 po konstelacijah' if lang == 'sl' else 'MP1 Multipath by Constellation'}"
+                )
+                st.dataframe(mp_const_df, hide_index=True, width="stretch")
+
+            _mp_csv_buf = io.StringIO()
+            if mp_const_df is not None and not mp_const_df.empty:
+                mp_const_df.to_csv(_mp_csv_buf, index=False)
+            if mp_az_df is not None and not mp_az_df.empty:
+                _mp_csv_buf.write("\n# Azimuthal MP1 Profile (15 deg)\n")
+                mp_az_df.to_csv(_mp_csv_buf, index=False)
+            _base_fn_mp1 = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(rmeta.get("filename") or "rinex"))
+            st.download_button(
+                t("rinex_mp1_dl_csv", lang=lang),
+                data=_mp_csv_buf.getvalue().encode("utf-8-sig"),
+                file_name=f"RINEX_MP1_Multipath_{_base_fn_mp1}.csv",
+                mime="text/csv",
+                width="stretch",
+                key="ws5_rinex_mp1_dl_csv",
+            )
+
     # Exports + AI Assistant Integration
     ex_c1, ex_c2, ex_c3 = st.columns([1.0, 1.0, 1.3])
     csv_bytes = per_sat_df.to_csv(index=False).encode("utf-8-sig") if not per_sat_df.empty else b""

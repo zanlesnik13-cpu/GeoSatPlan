@@ -26,6 +26,22 @@ Kronološki pregled razvoja geodetske spletne platforme **GeoSat Plan**, urejen 
 
 ---
 
+## [2026-12-25] — Dvofrekvenčna analiza kodne večpotnosti RINEX (`MP1`) s polarnim `|MP1|` Skyplotom in detekcijo zdrsov faze
+
+### Dodano (`Added`)
+- **Enoprehodna dvofrekvenčna ekstrakcija `MP1` in statistika večpotnosti (`rinex_validation.py`):**
+  - Izbor dvofrekvenčnih trojic `(P1, L1, L2/L5)` po konstelacijah v glavi RINEX 3/4 (`G: C1C/L1C/L2W..`, `E: C1X/L1X/L5X/L7X`, `C: C2I/L2I/L7I`, `R: C1C/L1C/L2C/L2P`) in RINEX 2 (`C1/P1, L1, L2`) neposredno v obstoječem enoprehodnem pretočnem parserju (`parse_rinex_obs`), z natančnimi nosilnimi frekvencami (`GPS/Galileo/BeiDou/GLONASS`) in standardno TEQC kombinacijo $\text{MP}_1 = P_1 - \Phi_1 - \frac{2}{\alpha - 1}(\Phi_1 - \Phi_2)$.
+  - Samodejno deljenje na zvezne sledilne loke (`_detrend_mp1_arcs`: prelom ob časovni vrzeli `> 60 s` ali zdrsu faze `|ΔMP1| > 5,0 m`, minimalno `≥ 5` epoh na lok) z odstranitvijo srednje vrednosti loka (izničenje neznanih faznih dvoumnosti) in varnim prehodom (`has_multipath = False`) za enofrekvenčne RINEX datoteke.
+  - Nova funkcija `compute_multipath_analysis(...)`: skupni `MP1 RMS`, `P95`, delež visoke večpotnosti (`> 0,5 m`), 3-conska analiza (`Prosto nebo`, `Rob ovire`, `Za oviro`), `5°` elevacijski in `15°` azimutni profil, tabela po konstelacijah ter redčenje točk (`≤ 12.000`).
+- **Vizualizacija v Delovnem prostoru 4 → Zavihek 4 (`app.py`, `i18n.py`):**
+  - Nov razdelek **`📡 Analiza večpotnosti signala (Multipath MP1)`** s 4 KPI kazalniki, interaktivnim **polarnim `|MP1|` Skyplotom** (`YlOrRd`, `0,0–1,5 m`) nad 3D masko ovir, dvoosnim azimutnim grafom `MP1 RMS vs. višina ovir`, tabelo po konstelacijah ter izvozom **`📥 Prenesi MP1 analizo (.csv)`**.
+- **Geodetski elaborat (`report_generator.py`):** samodejno vključen razdelek **`Analiza večpotnosti (MP1)`** v HTML (tisk/PDF) in Markdown izvoz.
+
+### Prizadeti moduli (`Modules`)
+- `rinex_validation.py`, `app.py`, `report_generator.py`, `i18n.py`, `README.md`, `CHANGELOG.md`
+
+---
+
 ## [2026-12-25] — Spremljanje morja (`SST`, valovanje, tokovi, `Sentinel-3`, `SMOS/SMAP`) in onesnaženosti zraka (`Sentinel-5P TROPOMI` + `CAMS Europe`)
 
 ### Dodano (`Added`)

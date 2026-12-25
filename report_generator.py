@@ -514,6 +514,28 @@ def build_geodetic_elaborat_html(context: dict[str, Any], *, lang: str = "sl") -
             )
             parts.append(f'<div class="callout">{_esc(interp_cn0)}</div>')
 
+        # Dual-Frequency Code Multipath (MP1) subsection (when L2/L5 phase is present)
+        mp1_res = rinex_val.get("multipath_analysis")
+        if isinstance(mp1_res, dict) and mp1_res.get("has_multipath"):
+            parts.append(
+                f'<h3>{"Analiza večpotnosti (MP1)" if lang == "sl" else "Code Multipath Analysis (MP1)"}</h3>'
+            )
+            parts.append(
+                '<div class="kpi-row">'
+                f'<div class="kpi-card"><div class="kpi-label">{"MP1 RMS skupno" if lang == "sl" else "MP1 RMS Overall"}</div><div class="kpi-val">{_fmt_num(mp1_res.get("mp1_rms_all_m"), "{:.2f}")} m</div><div class="kpi-sub">P95 = {_fmt_num(mp1_res.get("mp1_p95_m"), "{:.2f}")} m</div></div>'
+                f'<div class="kpi-card"><div class="kpi-label">{"MP1 prosto nebo" if lang == "sl" else "MP1 Clear Sky"}</div><div class="kpi-val">{_fmt_num(mp1_res.get("mp1_rms_clear_m"), "{:.2f}")} m</div><div class="kpi-sub">n = {(mp1_res.get("zones") or {}).get("clear_sky", {}).get("count", 0)}</div></div>'
+                f'<div class="kpi-card"><div class="kpi-label">{"MP1 ob/za ovirami" if lang == "sl" else "MP1 Edge/Behind"}</div><div class="kpi-val">{_fmt_num(mp1_res.get("mp1_rms_obstacle_m"), "{:.2f}")} m</div><div class="kpi-sub">Rob: {_fmt_num(mp1_res.get("mp1_rms_edge_m"), "{:.2f}")} m</div></div>'
+                f'<div class="kpi-card"><div class="kpi-label">{"Visoka >0,5 m" if lang == "sl" else "High >0.5 m"}</div><div class="kpi-val">{float(mp1_res.get("high_mp_pct", 0.0)):.1f} %</div><div class="kpi-sub">n = {mp1_res.get("count", 0)}</div></div>'
+                "</div>"
+            )
+            mp_cdf = mp1_res.get("constellation_df")
+            if mp_cdf is not None and not getattr(mp_cdf, "empty", True):
+                m_cols = list(mp_cdf.columns)
+                parts.append("<table><thead><tr>" + "".join(f"<th>{_esc(c)}</th>" for c in m_cols) + "</tr></thead><tbody>")
+                for _, mrow in mp_cdf.iterrows():
+                    parts.append("<tr>" + "".join(f"<td>{_esc('—' if mrow[c] is None or (isinstance(mrow[c], float) and not math.isfinite(mrow[c])) else mrow[c])}</td>" for c in m_cols) + "</tr>")
+                parts.append("</tbody></table>")
+
     # Optional Elevation Cutoff Sensitivity Analysis (5°–30°)
     sens_res = context.get("cutoff_sensitivity") if isinstance(context.get("cutoff_sensitivity"), dict) else None
     if sens_res and sens_res.get("ok") and sens_res.get("rows"):
@@ -722,6 +744,19 @@ def build_geodetic_elaborat_md(context: dict[str, Any], *, lang: str = "sl") -> 
                     f"- **Rob ovire / difrakcija:** {_fmt_num(z_edg.get('mean_cn0'), '{:.1f}')} dB-Hz (Δ = -{_fmt_num(cn0_res.get('attenuation_edge_db'), '{:.1f}')} dB-Hz)",
                     f"- **Za oviro (NLOS/krošnje):** {_fmt_num(z_beh.get('mean_cn0'), '{:.1f}')} dB-Hz (Δ = -{_fmt_num(cn0_res.get('attenuation_behind_db'), '{:.1f}')} dB-Hz)",
                     f"- **Delež šibkih signalov (<32 dB-Hz):** {float(cn0_res.get('weak_signal_pct', 0.0)):.1f} %",
+                    "",
+                ]
+            )
+
+        mp1_res = rinex_val.get("multipath_analysis")
+        if isinstance(mp1_res, dict) and mp1_res.get("has_multipath"):
+            lines.extend(
+                [
+                    "### Analiza večpotnosti (MP1)" if lang == "sl" else "### Code Multipath Analysis (MP1)",
+                    f"- **MP1 RMS (skupno):** {_fmt_num(mp1_res.get('mp1_rms_all_m'), '{:.2f}')} m (P95 = {_fmt_num(mp1_res.get('mp1_p95_m'), '{:.2f}')} m, n = {mp1_res.get('count', 0)})",
+                    f"- **MP1 RMS (prosto nebo):** {_fmt_num(mp1_res.get('mp1_rms_clear_m'), '{:.2f}')} m",
+                    f"- **MP1 RMS (ob/za ovirami):** {_fmt_num(mp1_res.get('mp1_rms_obstacle_m'), '{:.2f}')} m (rob: {_fmt_num(mp1_res.get('mp1_rms_edge_m'), '{:.2f}')} m, za oviro: {_fmt_num(mp1_res.get('mp1_rms_behind_m'), '{:.2f}')} m)",
+                    f"- **Delež visoke večpotnosti (>0,5 m):** {float(mp1_res.get('high_mp_pct', 0.0)):.1f} %",
                     "",
                 ]
             )
