@@ -26,6 +26,22 @@ Kronološki pregled razvoja geodetske spletne platforme **GeoSat Plan**, urejen 
 
 ---
 
+## [2026-12-28] — Popravki Terenskega AR SkyView (kvaternionski SLERP, 2D BFS maska, 2-nivojski 360° zenitni zajem, ločena AR slika in drsnik Animacije)
+
+### Popravljeno (`Fixed`)
+- **Popolna odprava zasuka v zenitu (`components/ar_skyview/index.html`):** Eulerjevo glajenje zamenjano z eksaktnim enotskim kvaternionom W3C (`q_dev = q_z(α) · q_x(β) · q_y(γ) · q_z(-screenAngle)`), zamrznitvijo iOS magnetnega odmika pri naklonu `pitch_deg >= 40°` (krožni filter `0,03`), neposrednim Android True-North kvaternionom in polkrožno varno interpolacijo `slerp(q_smooth, q_world, 0.25)` ter strogimi 3D vektorskimi projekcijami brez Eulerjevih bližnjic.
+- **Odprava navpičnega rdečega pasu na živi maski ovir (`components/ar_skyview/index.html`):** naivni stolpčni pregled od vrha zamenjan z **2D BFS poplavljanjem povezanega neba** (ocena neba iz 75.–95. percentila zgornjih 55 % kadra, sejanje iz zgornjih 35 %, 3-px morfološko zapiranje in 5-px medianino glajenje rumene linije horizonta).
+- **Ločena `AR slika` vs. `Čista slika` in resničen `SVF` v galeriji (`components/ar_skyview/index.html`, `ar_skyview.py`):** tako posamezni zajem (`📸`) kot vsi sektorji vodenega 360° zajema zdaj shranijo ločeni `_clean.jpg` (čista kamera) in `_ar.jpg` (kamera + maska ovir + sateliti + tirnice + telemetrija) ter dejansko izmerjeni `ar_svf_pct` (z nadomestnim prekrivalom prek `sky_photo.py` za starejše pakete).
+- **Vidnost drsnika `▶ Animacija` in gumb `✕` za zapiranje 360° vrstice (`components/ar_skyview/index.html`):** dodan gumb `✕` za zaprtje vodenega 360° načina ter čisto zlaganje drsnika animacije (`bottom: 112px`, `z-index: 18`) nad 360° vrstico, tako da je časovni drsnik vedno viden.
+
+### Izboljšano (`Changed / Improved`)
+- **2-nivojski polni zenitni 360° zajem (`components/ar_skyview/index.html`, `sky_photo.py`, `ar_skyview.py`):** za objektiv `1×` dodanih **12 tarč** (8 na horizontu `28°` + 4 zgornje `66°`), za `0,5×` **7 tarč** (6 na horizontu `35°` + 1 zenitna `82°`, s poskusom preklopa na fizični ultra-širokokotni objektiv prek `zoom` / `enumerateDevices()`), zgodnje sestavljanje že po horizontu ter polna 3D projekcija in mehko zlivanje zgornjih posnetkov (`el = 55°..90°`) v `stitch_multi_sky_photos(..., photo_pitch_overrides=...)` brez prazne luknje v zenitu.
+
+### Prizadeti moduli (`Modules`)
+- `components/ar_skyview/index.html`, `ar_skyview.py`, `sky_photo.py`, `CHANGELOG.md`
+
+---
+
 ## [2026-12-25] — Dinamični izvoznik celotnega GNSS geodetskega elaborata v nativni A4 PDF (`pdf_elaborat.py`)
 
 ### Dodano (`Added`)

@@ -1964,6 +1964,7 @@ def stitch_multi_sky_photos(
     custom_hfov_deg: float | None = None,
     custom_vfov_deg: float | None = None,
     photo_azimuth_overrides: dict[int, float] | None = None,
+    photo_pitch_overrides: dict[int, float] | None = None,
     enabled_indices: Sequence[int] | None = None,
     filenames: Sequence[str] | None = None,
 ) -> dict[str, Any]:
@@ -1974,11 +1975,12 @@ def stitch_multi_sky_photos(
     - EXIF GPS averaging across all uploaded photos (rejecting > 50 m outliers).
     - Automatic EXIF focal-length FOV detection (supports 0.5x ultra-wide ~13–16 mm eq. and 1x wide ~24–28 mm eq.)
       plus manual lens preset / custom FOV override.
-    - Per-photo manual azimuth overrides (`photo_azimuth_overrides`) and enable/disable toggles (`enabled_indices`).
+    - Per-photo manual azimuth & pitch overrides (`photo_azimuth_overrides`, `photo_pitch_overrides`) and
+      2-tier upper-sky / zenith dome feather blending (`el = 55°..90°`).
     - True 2D visual overlap matching (horizontal azimuth + vertical pitch alignment) with automatic left-to-right
       ordering (handles forward, reverse, and shuffled photo uploads cleanly).
-    - Rectilinear-to-cylindrical projection (`tan(d_az)`, `tan(el - pitch) / cos(d_az)`) for wide/ultra-wide lenses,
-      upper-sky brightness equalization, smooth cosine feather blending, and narrow seam-spike filtering.
+    - Exact 3D pinhole-to-spherical projection, upper-sky brightness equalization, smooth cosine feather blending,
+      and narrow seam-spike filtering.
     - Returns `photo_orientations` list for rendering camera FOV wedges on the GNSS location map and editing azimuths.
     """
     if not photo_bytes_list:
@@ -2004,6 +2006,16 @@ def stitch_multi_sky_photos(
                 va = float(v_az)
                 if 0 <= ki < n_total and math.isfinite(va):
                     az_ovr_map[ki] = va % 360.0
+            except Exception:
+                continue
+    pitch_ovr_map: dict[int, float] = {}
+    if photo_pitch_overrides:
+        for k_i, v_p in photo_pitch_overrides.items():
+            try:
+                ki = int(k_i)
+                vp = float(v_p)
+                if 0 <= ki < n_total and math.isfinite(vp):
+                    pitch_ovr_map[ki] = float(np.clip(vp, 0.0, 89.5))
             except Exception:
                 continue
 
@@ -2438,22 +2450,29 @@ def stitch_multi_sky_photos(
     az_cols = np.arange(pano_w, dtype=np.float32) * (360.0 / float(pano_w))  # 0 -> 360
     covered_az_360 = np.zeros(360, dtype=bool)
 
-    for im_k, az_k, dy_k_deg, gain_k, hf_k, vf_k in zip(imgs, final_az_list, dy_deg_list, gains, hfovs, vfovs):
+    for idx_k, (im_k, az_k, dy_k_deg, gain_k, hf_k, vf_k) in enumerate(
+        zip(imgs, final_az_list, dy_deg_list, gains, hfovs, vfovs)
+    ):
+        oi_k = orig_indices[idx_k]
         h_k, w_k = int(im_k.shape[0]), int(im_k.shape[1])
-        pitch_k = pitch + float(dy_k_deg)
+        if oi_k in pitch_ovr_map:
+            pitch_k = float(pitch_ovr_map[oi_k])
+        else:
+            pitch_k = pitch + float(dy_k_deg)
+        is_upper_tier = pitch_k >= 48.0
         half_hf = 0.5 * float(hf_k)
         half_vf = 0.5 * float(vf_k)
         tan_hx = math.tan(math.radians(min(82.0, half_hf)))
         tan_hy = math.tan(math.radians(min(78.0, half_vf)))
 
         d_az = ((az_cols - float(az_k) + 180.0) % 360.0) - 180.0
-        # At high elevation, an upward-tilted camera spans wider in azimuth than half_hf
-        az_search = min(88.0, half_hf * 1.45)
+        # Near zenith (pitch >= 48°), a single photo spans up to all 360° in azimuth!
+        az_search = 180.0 if is_upper_tier else min(88.0, half_hf * 1.45)
         col_idx = np.nonzero(np.abs(d_az) <= az_search)[0]
         if col_idx.size == 0:
             continue
 
-        el_top_k = min(89.5, pitch_k + half_vf * 1.25)
+        el_top_k = min(90.0, pitch_k + half_vf * (1.45 if is_upper_tier else 1.25))
         el_bot_k = max(0.0, pitch_k - half_vf * 1.25)
         row_idx = np.nonzero((el_rows >= el_bot_k) & (el_rows <= el_top_k))[0]
         if row_idx.size == 0:
@@ -2483,9 +2502,13 @@ def stitch_multi_sky_photos(
         if not np.any(in_frame):
             continue
 
-        # Mark observed azimuths truthfully
-        col_has_px = np.any(in_frame, axis=0)
-        covered_az_360[np.floor(az_cols[col_idx[col_has_px]]).astype(np.int32) % 360] = True
+        # Mark observed azimuths truthfully (horizon ring defines horizon coverage)
+        if not is_upper_tier:
+            col_has_px = np.any(in_frame, axis=0)
+            covered_az_360[np.floor(az_cols[col_idx[col_has_px]]).astype(np.int32) % 360] = True
+        elif not np.any(covered_az_360):
+            col_has_px = np.any(in_frame, axis=0)
+            covered_az_360[np.floor(az_cols[col_idx[col_has_px]]).astype(np.int32) % 360] = True
 
         src_x = np.clip(u_2d, 0.0, 1.0) * float(w_k - 1)
         src_y = np.clip(v_2d, 0.0, 1.0) * float(h_k - 1)
@@ -2493,9 +2516,12 @@ def stitch_multi_sky_photos(
         if abs(gain_k - 1.0) > 1e-3:
             sampled = np.clip(sampled * float(gain_k), 0.0, 255.0)
 
-        # Smooth cosine feathering ramp horizontally AND gently at top/bottom frame border
+        # Smooth cosine feathering ramp horizontally AND at top/bottom frame border (extra-soft for upper-sky overlap)
         w_horiz = np.clip(0.5 * (1.0 - np.cos(2.0 * math.pi * np.clip(u_2d, 0.0, 1.0))), 0.03, 1.0)
-        w_vert = np.clip(np.minimum(v_2d, 1.0 - v_2d) / 0.06, 0.15, 1.0)
+        if is_upper_tier:
+            w_vert = np.clip(0.5 * (1.0 - np.cos(2.0 * math.pi * np.clip(v_2d, 0.0, 1.0))), 0.05, 1.0)
+        else:
+            w_vert = np.clip(np.minimum(v_2d, 1.0 - v_2d) / 0.06, 0.15, 1.0)
         w_2d = np.where(in_frame, w_horiz * w_vert, 0.0).astype(np.float32)
 
         sub_rgb = accum_rgb[np.ix_(row_idx, col_idx)]

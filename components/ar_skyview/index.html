@@ -213,18 +213,20 @@
     display: none;
     align-items: center;
     gap: 7px;
-    background: rgba(15, 23, 42, 0.88);
+    background: rgba(15, 23, 42, 0.92);
     backdrop-filter: blur(10px);
     -webkit-backdrop-filter: blur(10px);
-    border: 1px solid rgba(56, 189, 248, 0.55);
+    border: 1px solid rgba(56, 189, 248, 0.65);
     border-radius: 12px;
     padding: 4px 8px;
-    z-index: 17;
+    z-index: 18;
     font-size: 11.5px;
     font-weight: 700;
     color: #e0f2fe;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
   }
   .anim-bar.show { display: flex; }
+  .anim-bar.above-guided { bottom: 112px; }
   .anim-bar input[type="range"] {
     flex: 1;
     min-width: 70px;
@@ -248,13 +250,13 @@
     display: none;
     align-items: center;
     justify-content: space-between;
-    gap: 6px;
-    background: rgba(15, 23, 42, 0.88);
+    gap: 5px;
+    background: rgba(15, 23, 42, 0.90);
     backdrop-filter: blur(10px);
     -webkit-backdrop-filter: blur(10px);
     border: 1px solid rgba(34, 211, 238, 0.60);
     border-radius: 12px;
-    padding: 4px 8px;
+    padding: 4px 7px;
     z-index: 17;
     font-size: 11.5px;
     font-weight: 700;
@@ -568,9 +570,10 @@
 
   <!-- Single-Line Full-Width Guided 360° Action Strip -->
   <div class="guided-bar" id="guided-bar">
-    <span class="guided-count-badge" id="guided-progress">0/8</span>
+    <span class="guided-count-badge" id="guided-progress">0/12</span>
     <button type="button" class="g-btn" id="btn-guided-undo" disabled>↩ Nazaj</button>
     <button type="button" class="g-btn finish-btn" id="btn-guided-finish" disabled>✅ Sestavi 360° masko</button>
+    <button type="button" class="g-btn" id="btn-guided-close" title="Zapri 360°">✕</button>
   </div>
 
   <!-- Clean Well-Spaced 5-Button Bottom Action Bar -->
@@ -666,6 +669,84 @@
     return { f, r, u };
   }
 
+  // ---------------------------------------------------------------------------
+  // Unit Quaternion Algebra & Hemisphere-Safe SLERP (Zero Zenith Twisting!)
+  // ---------------------------------------------------------------------------
+  function quatNorm(q) {
+    const len = Math.hypot(q[0], q[1], q[2], q[3]);
+    if (len < 1e-9) return [1, 0, 0, 0];
+    return [q[0] / len, q[1] / len, q[2] / len, q[3] / len];
+  }
+  function quatMul(a, b) {
+    return [
+      a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3],
+      a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2],
+      a[0] * b[2] - a[1] * b[3] + a[2] * b[0] + a[3] * b[1],
+      a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0],
+    ];
+  }
+  function quatZ(deg) {
+    const h = 0.5 * deg * D2R;
+    return [Math.cos(h), 0, 0, Math.sin(h)];
+  }
+  function quatX(deg) {
+    const h = 0.5 * deg * D2R;
+    return [Math.cos(h), Math.sin(h), 0, 0];
+  }
+  function quatY(deg) {
+    const h = 0.5 * deg * D2R;
+    return [Math.cos(h), 0, Math.sin(h), 0];
+  }
+  function slerp(q1, q2, t) {
+    let dot = q1[0] * q2[0] + q1[1] * q2[1] + q1[2] * q2[2] + q1[3] * q2[3];
+    let b0 = q2[0], b1 = q2[1], b2 = q2[2], b3 = q2[3];
+    // Always take shortest 3D arc on S^3 (prevent hemisphere flip!)
+    if (dot < 0) {
+      dot = -dot;
+      b0 = -b0; b1 = -b1; b2 = -b2; b3 = -b3;
+    }
+    if (dot > 0.9995) {
+      return quatNorm([
+        q1[0] + t * (b0 - q1[0]),
+        q1[1] + t * (b1 - q1[1]),
+        q1[2] + t * (b2 - q1[2]),
+        q1[3] + t * (b3 - q1[3]),
+      ]);
+    }
+    const theta0 = Math.acos(Math.max(-1, Math.min(1, dot)));
+    const sinT0 = Math.sin(theta0);
+    const w1 = Math.sin((1 - t) * theta0) / sinT0;
+    const w2 = Math.sin(t * theta0) / sinT0;
+    return quatNorm([
+      w1 * q1[0] + w2 * b0,
+      w1 * q1[1] + w2 * b1,
+      w1 * q1[2] + w2 * b2,
+      w1 * q1[3] + w2 * b3,
+    ]);
+  }
+  function quatToBasis(q) {
+    const w = q[0], x = q[1], y = q[2], z = q[3];
+    // Column 0: R * [1, 0, 0] -> screen right
+    const r = [
+      1 - 2 * (y * y + z * z),
+      2 * (x * y + w * z),
+      2 * (x * z - w * y),
+    ];
+    // Column 1: R * [0, 1, 0] -> screen up
+    const u = [
+      2 * (x * y - w * z),
+      1 - 2 * (x * x + z * z),
+      2 * (y * z + w * x),
+    ];
+    // -Column 2: R * [0, 0, -1] -> rear camera look vector
+    const f = [
+      -2 * (x * z + w * y),
+      -2 * (y * z - w * x),
+      -(1 - 2 * (x * x + y * y)),
+    ];
+    return { f: vecNorm(f), r: vecNorm(r), u: vecNorm(u) };
+  }
+
   let state = {
     lang: "sl",
     lat: 46.0569,
@@ -683,7 +764,9 @@
     azimuth_deg: 180.0,
     pitch_deg: 35.0,
     manualAzOffset: 0.0,
-    // 3D ENU camera basis vectors (f_world, r_world, u_world)
+    // Unit quaternion + 3D ENU camera basis vectors (f_world, r_world, u_world)
+    qSmooth: [1, 0, 0, 0],
+    quatInitialized: false,
     camF: [0, -0.819, 0.574],
     camR: [-1, 0, 0],
     camU: [0, 0.574, 0.819],
@@ -694,6 +777,7 @@
     iosNorthOffsetInit: false,
     // Modes & controls
     cameraActive: false,
+    activeCameraDeviceId: null,
     sensorModeEnabled: true,
     sensorReceiving: false,
     sensorListenersBound: false,
@@ -748,6 +832,7 @@
   const guidedProgress = document.getElementById("guided-progress");
   const btnGuidedUndo = document.getElementById("btn-guided-undo");
   const btnGuidedFinish = document.getElementById("btn-guided-finish");
+  const btnGuidedClose = document.getElementById("btn-guided-close");
 
   const animBar = document.getElementById("anim-bar");
   const btnAnimPlay = document.getElementById("btn-anim-play");
@@ -845,8 +930,10 @@
     btnSettings.classList.toggle("active-accent", !!state.drawerOpen);
     lbSettings.textContent = tr("Več", "More");
 
-    // Floating Animation Bar (hidden if Settings Drawer or Guided 360° bar is open)
-    animBar.classList.toggle("show", !!state.animBarOpen && !state.drawerOpen && !state.guided360Active);
+    // Floating Animation Bar: ALWAYS visible when open (stacks cleanly above Guided 360° bar!)
+    const showAnim = !!state.animBarOpen && !state.drawerOpen;
+    animBar.classList.toggle("show", showAnim);
+    animBar.classList.toggle("above-guided", showAnim && !!state.guided360Active);
     btnAnimPlay.textContent = state.timeAnimRunning ? tr("⏸ Pavza", "⏸ Pause") : tr("▶ Igraj", "▶ Play");
     btnAnimLive.textContent = tr("🔴 V živo", "🔴 Live");
     animClockEl.textContent = formatClock(state.animClockMin);
@@ -855,15 +942,24 @@
     guidedPill.classList.toggle("show", !!state.guided360Active);
     guidedBar.classList.toggle("show", !!state.guided360Active && !state.drawerOpen);
     if (state.guided360Active) {
-      const nTot = state.guidedTargets.length || 6;
+      const nTot = state.guidedTargets.length || 12;
+      const nHor = state.guidedTargets.filter((t) => t.tier !== "upper").length || 8;
       const nCap = state.guidedTargets.filter((t) => t.captured).length;
+      const nHorCap = state.guidedTargets.filter((t) => t.tier !== "upper" && t.captured).length;
       guidedProgress.textContent = `${nCap}/${nTot}`;
       btnGuidedUndo.textContent = tr("↩ Nazaj", "↩ Undo");
       btnGuidedUndo.disabled = state.guidedHistory.length === 0;
-      btnGuidedFinish.textContent = tr("✅ Sestavi 360° masko", "✅ Build 360° mask");
+      if (nCap >= nTot && nTot > 0) {
+        btnGuidedFinish.textContent = tr("✅ Sestavi 360° masko", "✅ Build 360° mask");
+      } else if (nHorCap >= nHor) {
+        btnGuidedFinish.textContent = tr(`✅ ${nCap}/${nTot} — dodaj vrh ali sestavi`, `✅ ${nCap}/${nTot} — add zenith or build`);
+      } else {
+        btnGuidedFinish.textContent = tr("✅ Sestavi 360° masko", "✅ Build 360° mask");
+      }
       btnGuidedFinish.disabled = nCap < 3;
       btnGuidedFinish.classList.toggle("ready", nCap >= 3 && nCap < nTot);
       btnGuidedFinish.classList.toggle("complete", nCap >= nTot && nTot > 0);
+      if (btnGuidedClose) btnGuidedClose.title = tr("Zapri 360° način", "Close 360° mode");
     }
 
     // Settings Drawer
@@ -1036,7 +1132,8 @@
     }
   }
 
-  // Real-time sky-vs-obstacle segmentation on 160x120 offscreen canvas (every 120 ms)
+  // Real-time 2D BFS connected-sky segmentation on 160x120 offscreen canvas (every 120 ms)
+  // Eliminates vertical red curtain artifacts caused by single twigs/cloud edges at y = 0!
   function computeLiveObstacleMask() {
     drawBackgroundOnly(sampleCtx, MASK_W, MASK_H, true);
     const img = sampleCtx.getImageData(0, 0, MASK_W, MASK_H).data;
@@ -1057,9 +1154,11 @@
       }
     }
 
-    const topLimitY = Math.floor(MASK_H * 0.35);
-    const topCandidates = [];
-    for (let y = 0; y < topLimitY; y++) {
+    // 1. Estimate adaptive sky brightness & neutral/blue chroma from 75th-95th percentile
+    //    of low-gradient, non-foliage, non-terracotta pixels in upper 55% of frame.
+    const upper55Y = Math.floor(MASK_H * 0.55);
+    const skySampleIdx = [];
+    for (let y = 0; y < upper55Y; y++) {
       const row = y * MASK_W;
       for (let x = 0; x < MASK_W; x++) {
         const idx = row + x;
@@ -1067,59 +1166,64 @@
         const r = img[p], g = img[p + 1], b = img[p + 2];
         const l = lum[idx];
         const gm = grad[idx];
-        const isGreen = g > r + 8 && g > b + 8;
-        const isWarmRoof = r > b + 18 && r > g + 6;
-        if (!isGreen && !isWarmRoof && gm < 38 && l >= 72) {
-          topCandidates.push(idx);
+        const isFoliage = g > r + 10 && g > b + 8;
+        const isTerracotta = r > b + 20 && r > g + 8;
+        if (!isFoliage && !isTerracotta && gm < 36 && l >= 66) {
+          skySampleIdx.push(idx);
         }
       }
     }
 
-    const minTopSky = Math.floor(MASK_W * topLimitY * 0.03);
-    const rawSky = new Uint8Array(nPx);
-
-    if (topCandidates.length < minTopSky) {
+    const minSkySamples = Math.floor(MASK_W * upper55Y * 0.025);
+    if (skySampleIdx.length < minSkySamples) {
       obstacleMask.fill(1);
       horizonRow.fill(0);
       state.live_ar_svf_pct = 0.0;
     } else {
-      topCandidates.sort((a, b) => lum[b] - lum[a]);
-      const keepN = Math.max(12, Math.floor(topCandidates.length * 0.5));
+      // Sort ascending by luminance to pick 75th-95th percentile (handles overcast & blue sky!)
+      skySampleIdx.sort((a, b) => lum[a] - lum[b]);
+      const p75 = Math.floor(skySampleIdx.length * 0.75);
+      const p95 = Math.max(p75 + 1, Math.floor(skySampleIdx.length * 0.95));
       let sL = 0, sR = 0, sG = 0, sB = 0;
-      for (let k = 0; k < keepN; k++) {
-        const idx = topCandidates[k];
+      const cnt = p95 - p75;
+      for (let k = p75; k < p95; k++) {
+        const idx = skySampleIdx[k];
         const p = idx * 4;
         sL += lum[idx];
         sR += img[p];
         sG += img[p + 1];
         sB += img[p + 2];
       }
-      const skyL = sL / keepN;
-      const skyR = sR / keepN;
-      const skyG = sG / keepN;
-      const skyB = sB / keepN;
+      const skyL = sL / cnt;
+      const skyR = sR / cnt;
+      const skyG = sG / cnt;
+      const skyB = sB / cnt;
 
       const sens = Number(state.maskSensitivity) || 0.0;
-      const skyLThresh = Math.max(55, skyL - 44 + sens * 26);
-      const gradThresh = Math.max(16, 44 - sens * 14);
-      const chromaTol = Math.max(55, 138 - sens * 34);
+      const skyLThresh = Math.max(52, skyL - 48 + sens * 26);
+      const gradThresh = Math.max(18, 46 - sens * 14);
+      const chromaTol = Math.max(58, 146 - sens * 34);
 
+      const rawSky = new Uint8Array(nPx);
       for (let i = 0, p = 0; i < nPx; i++, p += 4) {
         const r = img[p], g = img[p + 1], b = img[p + 2];
         if (lum[i] < skyLThresh) continue;
         if (grad[i] > gradThresh) continue;
-        if (r > b + 18 && r > g + 6) continue;
-        if (g > r + 8 && g > b + 8) continue;
+        if (r > b + 20 && r > g + 8) continue;
+        if (g > r + 10 && g > b + 8) continue;
         const dCol = Math.abs(r - skyR) + Math.abs(g - skyG) + Math.abs(b - skyB);
         if (dCol <= chromaTol) {
           rawSky[i] = 1;
         }
       }
 
+      // 2. Seed 2D BFS from ALL valid sky pixels in the top 35% of the frame
+      //    (isolated dark twigs/clouds at y=0 NEVER block a column!)
       const connectedSky = new Uint8Array(nPx);
       const queue = new Int32Array(nPx);
       let qHead = 0, qTail = 0;
-      for (let y = 0; y < 3; y++) {
+      const seedLimitY = Math.floor(MASK_H * 0.35);
+      for (let y = 0; y < seedLimitY; y++) {
         const row = y * MASK_W;
         for (let x = 0; x < MASK_W; x++) {
           const idx = row + x;
@@ -1129,6 +1233,8 @@
           }
         }
       }
+
+      // 3. 4-connected 2D BFS flood fill
       while (qHead < qTail) {
         const cur = queue[qHead++];
         const cx = cur % MASK_W;
@@ -1151,27 +1257,63 @@
         }
       }
 
-      let openSkyCount = 0;
-      for (let x = 0; x < MASK_W; x++) {
-        let hitY = MASK_H;
-        let darkRun = 0;
-        for (let y = 0; y < MASK_H; y++) {
-          if (connectedSky[y * MASK_W + x]) {
-            darkRun = 0;
-          } else {
-            darkRun++;
-            if (darkRun >= 3) {
-              hitY = y - darkRun + 1;
-              break;
+      // 4. Fast 3-pixel morphological closing on connectedSky (dilate 3x3 -> erode 3x3)
+      const dilated = new Uint8Array(nPx);
+      for (let y = 0; y < MASK_H; y++) {
+        const y0 = Math.max(0, y - 1), y1 = Math.min(MASK_H - 1, y + 1);
+        for (let x = 0; x < MASK_W; x++) {
+          const x0 = Math.max(0, x - 1), x1 = Math.min(MASK_W - 1, x + 1);
+          let any = 0;
+          for (let yy = y0; yy <= y1 && !any; yy++) {
+            const rr = yy * MASK_W;
+            for (let xx = x0; xx <= x1; xx++) {
+              if (connectedSky[rr + xx]) { any = 1; break; }
             }
           }
+          dilated[y * MASK_W + x] = any;
         }
-        horizonRow[x] = hitY;
-        for (let y = 0; y < MASK_H; y++) {
-          const isObs = y >= hitY || !connectedSky[y * MASK_W + x] ? 1 : 0;
-          obstacleMask[y * MASK_W + x] = isObs;
+      }
+      const closedSky = new Uint8Array(nPx);
+      let openSkyCount = 0;
+      for (let y = 0; y < MASK_H; y++) {
+        const y0 = Math.max(0, y - 1), y1 = Math.min(MASK_H - 1, y + 1);
+        for (let x = 0; x < MASK_W; x++) {
+          const x0 = Math.max(0, x - 1), x1 = Math.min(MASK_W - 1, x + 1);
+          let all = 1;
+          for (let yy = y0; yy <= y1 && all; yy++) {
+            const rr = yy * MASK_W;
+            for (let xx = x0; xx <= x1; xx++) {
+              if (!dilated[rr + xx]) { all = 0; break; }
+            }
+          }
+          const idx = y * MASK_W + x;
+          closedSky[idx] = all;
+          const isObs = all ? 0 : 1;
+          obstacleMask[idx] = isObs;
           if (!isObs) openSkyCount++;
         }
+      }
+
+      // 5. Extract smooth horizon boundary (lowest connected sky row per column + 5-px median filter)
+      const rawHor = new Int16Array(MASK_W);
+      for (let x = 0; x < MASK_W; x++) {
+        let lastSkyY = -1;
+        for (let y = MASK_H - 1; y >= 0; y--) {
+          if (closedSky[y * MASK_W + x]) {
+            lastSkyY = y;
+            break;
+          }
+        }
+        rawHor[x] = lastSkyY < 0 ? 0 : (lastSkyY >= MASK_H - 2 ? MASK_H : lastSkyY + 1);
+      }
+      const win = [0, 0, 0, 0, 0];
+      for (let x = 0; x < MASK_W; x++) {
+        for (let k = -2; k <= 2; k++) {
+          const xi = Math.max(0, Math.min(MASK_W - 1, x + k));
+          win[k + 2] = rawHor[xi];
+        }
+        win.sort((a, b) => a - b);
+        horizonRow[x] = win[2];
       }
       state.live_ar_svf_pct = Math.round((1000 * openSkyCount) / nPx) / 10;
     }
@@ -1417,19 +1559,68 @@
 
   function initGuidedTargets() {
     const isUltraWide = Number(state.hfov_deg || 68) >= 85;
-    const azList = isUltraWide
-      ? [0, 60, 120, 180, 240, 300]
-      : [0, 45, 90, 135, 180, 225, 270, 315];
-    const targetPitch = isUltraWide ? 36.0 : 32.0;
-    state.guidedTargets = azList.map((az, idx) => ({
-      sector_idx: idx,
-      az_deg: az,
-      pitch_deg: targetPitch,
-      captured: false,
-      jpg_b64: null,
-      actual_az: az,
-      actual_pitch: targetPitch,
-    }));
+    const targets = [];
+    let idx = 0;
+    if (isUltraWide) {
+      // 0.5x ultra-wide (~104°): 6 horizon targets (35°) + 1 zenith target (82°) = 7 targets
+      for (const az of [0, 60, 120, 180, 240, 300]) {
+        targets.push({
+          sector_idx: idx++,
+          tier: "horizon",
+          az_deg: az,
+          pitch_deg: 35.0,
+          captured: false,
+          clean_jpg_b64: null,
+          ar_jpg_b64: null,
+          ar_svf_pct: 100.0,
+          actual_az: az,
+          actual_pitch: 35.0,
+        });
+      }
+      targets.push({
+        sector_idx: idx++,
+        tier: "upper",
+        az_deg: 0,
+        pitch_deg: 82.0,
+        captured: false,
+        clean_jpg_b64: null,
+        ar_jpg_b64: null,
+        ar_svf_pct: 100.0,
+        actual_az: 0,
+        actual_pitch: 82.0,
+      });
+    } else {
+      // 1x standard (~68°): 8 horizon targets (28°) + 4 upper-sky targets (66°) = 12 targets
+      for (const az of [0, 45, 90, 135, 180, 225, 270, 315]) {
+        targets.push({
+          sector_idx: idx++,
+          tier: "horizon",
+          az_deg: az,
+          pitch_deg: 28.0,
+          captured: false,
+          clean_jpg_b64: null,
+          ar_jpg_b64: null,
+          ar_svf_pct: 100.0,
+          actual_az: az,
+          actual_pitch: 28.0,
+        });
+      }
+      for (const az of [0, 90, 180, 270]) {
+        targets.push({
+          sector_idx: idx++,
+          tier: "upper",
+          az_deg: az,
+          pitch_deg: 66.0,
+          captured: false,
+          clean_jpg_b64: null,
+          ar_jpg_b64: null,
+          ar_svf_pct: 100.0,
+          actual_az: az,
+          actual_pitch: 66.0,
+        });
+      }
+    }
+    state.guidedTargets = targets;
     state.guidedHistory = [];
     state.guidedLockIdx = -1;
     state.guidedLockStartMs = 0;
@@ -1447,16 +1638,20 @@
 
     for (const t of state.guidedTargets) {
       const pt = projectToScreen(t.az_deg, t.pitch_deg, viewW, viewH, basis);
-      const dAz = deltaAz(t.az_deg, dispAz);
-      const dEl = t.pitch_deg - dispEl;
-      const angDist = Math.hypot(dAz, dEl);
+      // Strict 3D unit-vector angular distance & camera-plane offsets (ZERO Euler zenith degeneracy!)
+      const vT = azElToENU(t.az_deg, t.pitch_deg);
+      const dotF = Math.max(-1, Math.min(1, vecDot(vT, basis.f)));
+      const angDist = Math.acos(dotF) * R2D;
+      const rightProj = vecDot(vT, basis.r);
+      const upProj = vecDot(vT, basis.u);
 
       if (!t.captured && angDist < nearestDist) {
         nearestDist = angDist;
-        nearest = { t, dAz, dEl };
+        nearest = { t, angDist, rightProj, upProj };
       }
 
-      const isAligned = !t.captured && Math.abs(dAz) <= 9.0 && Math.abs(dEl) <= 8.0;
+      const alignTol = t.tier === "upper" ? 11.5 : 9.5;
+      const isAligned = !t.captured && angDist <= alignTol;
       if (isAligned && !lockedTarget) lockedTarget = t;
 
       if (!pt) continue;
@@ -1464,25 +1659,26 @@
       if (t.captured) {
         targetCtx.save();
         targetCtx.beginPath();
-        targetCtx.arc(pt.x, pt.y, 20, 0, Math.PI * 2);
+        targetCtx.arc(pt.x, pt.y, 19, 0, Math.PI * 2);
         targetCtx.fillStyle = "rgba(22, 163, 74, 0.85)";
         targetCtx.fill();
         targetCtx.lineWidth = 2.2;
         targetCtx.strokeStyle = "#dcfce7";
         targetCtx.stroke();
         targetCtx.fillStyle = "#ffffff";
-        targetCtx.font = "bold 17px sans-serif";
+        targetCtx.font = "bold 16px sans-serif";
         targetCtx.textAlign = "center";
         targetCtx.textBaseline = "middle";
         targetCtx.fillText("✓", pt.x, pt.y + 1);
         targetCtx.restore();
       } else {
         targetCtx.save();
-        const ringCol = isAligned ? "#22c55e" : "#22d3ee";
+        const isUpper = t.tier === "upper";
+        const ringCol = isAligned ? "#22c55e" : (isUpper ? "#c084fc" : "#22d3ee");
         targetCtx.shadowColor = ringCol;
         targetCtx.shadowBlur = isAligned ? 16 : 10;
         targetCtx.beginPath();
-        targetCtx.arc(pt.x, pt.y, 26, 0, Math.PI * 2);
+        targetCtx.arc(pt.x, pt.y, 25, 0, Math.PI * 2);
         targetCtx.lineWidth = isAligned ? 3.5 : 2.5;
         targetCtx.strokeStyle = ringCol;
         targetCtx.stroke();
@@ -1493,16 +1689,17 @@
         targetCtx.fillStyle = ringCol;
         targetCtx.fill();
 
-        targetCtx.fillStyle = "#ecfeff";
-        targetCtx.font = "bold 11px sans-serif";
+        targetCtx.fillStyle = isUpper ? "#f3e8ff" : "#ecfeff";
+        targetCtx.font = "bold 10.5px sans-serif";
         targetCtx.textAlign = "center";
         targetCtx.textBaseline = "top";
-        targetCtx.fillText(`#${t.sector_idx + 1} (${t.az_deg}°)`, pt.x, pt.y + 30);
+        const tag = isUpper ? (t.pitch_deg >= 80 ? "Z 90°" : `↑${t.az_deg}°`) : `#${t.sector_idx + 1} (${t.az_deg}°)`;
+        targetCtx.fillText(tag, pt.x, pt.y + 29);
 
         if (isAligned && state.guidedLockIdx === t.sector_idx && state.guidedLockStartMs > 0) {
           const prog = Math.min(1.0, (nowMs - state.guidedLockStartMs) / 900.0);
           targetCtx.beginPath();
-          targetCtx.arc(pt.x, pt.y, 32, -Math.PI / 2, -Math.PI / 2 + prog * Math.PI * 2);
+          targetCtx.arc(pt.x, pt.y, 31, -Math.PI / 2, -Math.PI / 2 + prog * Math.PI * 2);
           targetCtx.lineWidth = 4;
           targetCtx.strokeStyle = "#4ade80";
           targetCtx.stroke();
@@ -1534,16 +1731,15 @@
       guidedPill.textContent = tr("🎯 Poravnano! Držite mirno ...", "🎯 Aligned! Hold steady...");
     } else {
       guidedPill.classList.remove("locked");
-      const absAz = Math.abs(nearest.dAz);
-      const absEl = Math.abs(nearest.dEl);
-      if (absAz >= absEl) {
-        guidedPill.textContent = nearest.dAz < 0
-          ? tr(`◀ Obrni levo (${Math.round(absAz)}°)`, `◀ Turn left (${Math.round(absAz)}°)`)
-          : tr(`▶ Obrni desno (${Math.round(absAz)}°)`, `▶ Turn right (${Math.round(absAz)}°)`);
+      const degRem = Math.round(nearest.angDist);
+      if (Math.abs(nearest.rightProj) >= Math.abs(nearest.upProj)) {
+        guidedPill.textContent = nearest.rightProj < 0
+          ? tr(`◀ Obrni levo (${degRem}°)`, `◀ Turn left (${degRem}°)`)
+          : tr(`▶ Obrni desno (${degRem}°)`, `▶ Turn right (${degRem}°)`);
       } else {
-        guidedPill.textContent = nearest.dEl > 0
-          ? tr(`▲ Dvigni telefon (${Math.round(absEl)}°)`, `▲ Tilt up (${Math.round(absEl)}°)`)
-          : tr(`▼ Spusti telefon (${Math.round(absEl)}°)`, `▼ Tilt down (${Math.round(absEl)}°)`);
+        guidedPill.textContent = nearest.upProj > 0
+          ? tr(`▲ Dvigni telefon (${degRem}°)`, `▲ Tilt up (${degRem}°)`)
+          : tr(`▼ Spusti telefon (${degRem}°)`, `▼ Tilt down (${degRem}°)`);
       }
     }
   }
@@ -1557,26 +1753,48 @@
     const t = state.guidedTargets.find((x) => x.sector_idx === sectorIdx);
     if (!t || t.captured) return;
 
+    // Refresh live obstacle mask & real SVF at the exact shutter instant
+    if (state.maskEnabled) {
+      computeLiveObstacleMask();
+    }
+
     const rect = rootEl.getBoundingClientRect();
     const srcW = Math.max(320, Math.round(rect.width));
     const srcH = Math.max(240, Math.round(rect.height));
-    const maxW = 960;
+    const maxW = 800;
     const scale = Math.min(1, maxW / srcW);
     const outW = Math.max(320, Math.round(srcW * scale));
     const outH = Math.max(240, Math.round(srcH * scale));
+    const tsIso = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
 
+    // 1. Clean raw camera JPEG (for sky_photo.py 360° stitching)
     const offClean = document.createElement("canvas");
     offClean.width = outW;
     offClean.height = outH;
     renderFrameToContext(offClean.getContext("2d"), outW, outH, true, false);
-    const jpgB64 = offClean.toDataURL("image/jpeg", 0.80).split(",")[1];
+    const cleanB64 = offClean.toDataURL("image/jpeg", 0.78).split(",")[1];
+
+    // 2. Distinct AR overlay JPEG (camera + red/yellow mask + satellites + orbit arcs + telemetry)
+    const offAr = document.createElement("canvas");
+    offAr.width = outW;
+    offAr.height = outH;
+    const arCtx = offAr.getContext("2d");
+    renderFrameToContext(arCtx, outW, outH, true, true);
+    burnTelemetryWatermark(arCtx, outW, outH, tsIso);
+    const arB64 = offAr.toDataURL("image/jpeg", 0.78).split(",")[1];
 
     const basis = getActiveCameraBasis();
-    const effAz = normAz(Math.atan2(basis.f[0], basis.f[1]) * R2D);
+    const horizLen = Math.hypot(basis.f[0], basis.f[1]);
+    const effAz = horizLen >= 0.12
+      ? normAz(Math.atan2(basis.f[0], basis.f[1]) * R2D)
+      : normAz(Math.atan2(-basis.u[0], -basis.u[1]) * R2D);
     const effEl = Math.asin(Math.max(-1, Math.min(1, basis.f[2]))) * R2D;
+    const realSvf = Math.round(Number(state.maskEnabled ? state.live_ar_svf_pct : state.ar_svf_pct) * 10) / 10;
 
     t.captured = true;
-    t.jpg_b64 = jpgB64;
+    t.clean_jpg_b64 = cleanB64;
+    t.ar_jpg_b64 = arB64;
+    t.ar_svf_pct = realSvf;
     t.actual_az = Math.round(effAz * 10) / 10;
     t.actual_pitch = Math.round(effEl * 10) / 10;
     state.guidedHistory.push(sectorIdx);
@@ -1584,7 +1802,7 @@
     triggerFlash();
     const nTot = state.guidedTargets.length;
     const nCap = state.guidedTargets.filter((x) => x.captured).length;
-    showToast(tr(`✅ Sektor #${sectorIdx + 1} zajet (${nCap}/${nTot})`, `✅ Sector #${sectorIdx + 1} captured (${nCap}/${nTot})`), false);
+    showToast(tr(`✅ Sektor #${sectorIdx + 1} zajet (${nCap}/${nTot}) · SVF ${realSvf.toFixed(0)}%`, `✅ Sector #${sectorIdx + 1} captured (${nCap}/${nTot}) · SVF ${realSvf.toFixed(0)}%`), false);
     updateLabels();
 
     if (nCap >= nTot) {
@@ -1600,7 +1818,7 @@
       clearTimeout(state.guidedAutoSubmitTimer);
       state.guidedAutoSubmitTimer = null;
     }
-    const captured = state.guidedTargets.filter((t) => t.captured && t.jpg_b64);
+    const captured = state.guidedTargets.filter((t) => t.captured && t.clean_jpg_b64);
     if (captured.length < 3) {
       showToast(tr("Zajemite vsaj 3 sektorje za sestavo 360° maske.", "Capture at least 3 sectors first."), true);
       return;
@@ -1619,9 +1837,13 @@
       hfov_deg: Math.round(Number(state.hfov_deg) * 10) / 10,
       captures: captured.map((t) => ({
         sector_idx: t.sector_idx,
+        tier: t.tier || "horizon",
         azimuth_deg: t.actual_az,
         pitch_deg: t.actual_pitch,
-        jpg_b64: t.jpg_b64,
+        ar_svf_pct: t.ar_svf_pct,
+        jpg_b64: t.clean_jpg_b64,
+        clean_jpg_b64: t.clean_jpg_b64,
+        ar_jpg_b64: t.ar_jpg_b64,
       })),
     });
   }
@@ -1664,54 +1886,27 @@
 
   // ---------------------------------------------------------------------------
   // Cross-Platform Android (deviceorientationabsolute) + iOS (webkitCompassHeading)
-  // W3C Z-X'-Y'' 3D Rotation Matrix + Smooth 3D ENU Vector Filtering
+  // Exact W3C Z-X'-Y'' Unit Quaternion + pitch < 40° iOS North Freeze + Hemisphere-Safe SLERP
   // ---------------------------------------------------------------------------
-  function computeCameraBasisFromDeviceOrientation(alphaDeg, betaDeg, gammaDeg, webkitHeading, webkitAccuracy) {
-    const a = alphaDeg * D2R;
-    const b = betaDeg * D2R;
-    const g = gammaDeg * D2R;
-    const cA = Math.cos(a), sA = Math.sin(a);
-    const cB = Math.cos(b), sB = Math.sin(b);
-    const cG = Math.cos(g), sG = Math.sin(g);
-
-    const m00 = cA * cG - sA * sB * sG;
-    const m10 = sA * cG + cA * sB * sG;
-    const m20 = -cB * sG;
-
-    const m01 = -sA * cB;
-    const m11 = cA * cB;
-    const m21 = sB;
-
-    const m02 = cA * sG + sA * sB * cG;
-    const m12 = sA * sG - cA * sB * cG;
-    const m22 = cB * cG;
-
+  function computeWorldQuaternionFromDeviceOrientation(alphaDeg, betaDeg, gammaDeg, webkitHeading, webkitAccuracy) {
     const scrDeg = getScreenOrientationAngle();
-    const sr = scrDeg * D2R;
-    const cS = Math.cos(sr);
-    const sS = Math.sin(sr);
-
-    // Full 3D camera basis directly from W3C Z-X'-Y'' rotation matrix R (rotated by screen.orientation.angle):
-    //   f_world = R * [0, 0, -1],  r_world = R * [1, 0, 0],  u_world = R * [0, 1, 0]
-    let f_world = [-m02, -m12, -m22];
-    let r_world = [
-      m00 * cS - m01 * sS,
-      m10 * cS - m11 * sS,
-      m20 * cS - m21 * sS,
-    ];
-    let u_world = [
-      m00 * sS + m01 * cS,
-      m10 * sS + m11 * cS,
-      m20 * sS + m21 * cS,
-    ];
+    // Exact intrinsic Z-X'-Y'' quaternion compensated by screen.orientation.angle:
+    //   q_dev = q_z(alpha) * q_x(beta) * q_y(gamma) * q_z(-screenAngle)
+    const q_dev = quatNorm(
+      quatMul(
+        quatMul(quatMul(quatZ(alphaDeg), quatX(betaDeg)), quatY(gammaDeg)),
+        quatZ(-scrDeg)
+      )
+    );
 
     // iOS Safari gyro-stabilized North fusion (iosNorthOffset):
-    // FREEZE magnetic offset updates whenever pitch > 50° so zenith compass noise NEVER twists the 3D gyro basis!
+    // Update ONLY when pitch_deg < 40° (freeze strictly whenever pitch_deg >= 40°!)
     if (typeof webkitHeading === "number" && !isNaN(webkitHeading)) {
-      const pitchDeg = Math.asin(Math.max(-1, Math.min(1, f_world[2]))) * R2D;
+      const devBasis = quatToBasis(q_dev);
+      const pitchDeg = Math.asin(Math.max(-1, Math.min(1, devBasis.f[2]))) * R2D;
       const accOk = typeof webkitAccuracy !== "number" || isNaN(webkitAccuracy) || webkitAccuracy < 50;
-      if (pitchDeg <= 50.0 && pitchDeg >= -45.0 && accOk) {
-        const gyroAz = normAz(Math.atan2(f_world[0], f_world[1]) * R2D);
+      if (pitchDeg < 40.0 && pitchDeg >= -45.0 && accOk) {
+        const gyroAz = normAz(Math.atan2(devBasis.f[0], devBasis.f[1]) * R2D);
         const magHeading = normAz(webkitHeading + scrDeg);
         const targetOffset = deltaAz(magHeading, gyroAz);
         if (!state.iosNorthOffsetInit) {
@@ -1719,21 +1914,17 @@
           state.iosNorthOffsetInit = true;
         } else {
           state.iosNorthOffset = deltaAz(
-            state.iosNorthOffset + deltaAz(targetOffset, state.iosNorthOffset) * 0.04,
+            state.iosNorthOffset + deltaAz(targetOffset, state.iosNorthOffset) * 0.03,
             0
           );
         }
       }
-      f_world = rotateClockwiseZ(f_world, state.iosNorthOffset);
-      r_world = rotateClockwiseZ(r_world, state.iosNorthOffset);
-      u_world = rotateClockwiseZ(u_world, state.iosNorthOffset);
+      // Clockwise heading offset in ENU = CCW rotation around World +Z by -iosNorthOffset
+      return quatNorm(quatMul(quatZ(-state.iosNorthOffset), q_dev));
     }
 
-    return {
-      f: vecNorm(f_world),
-      r: vecNorm(r_world),
-      u: vecNorm(u_world),
-    };
+    // Android True North (deviceorientationabsolute): q_world = q_dev directly
+    return q_dev;
   }
 
   function handleOrientation(ev, isAbsoluteEvent) {
@@ -1751,7 +1942,7 @@
     }
 
     const gamma = typeof ev.gamma === "number" && !isNaN(ev.gamma) ? ev.gamma : 0;
-    const next = computeCameraBasisFromDeviceOrientation(
+    const qWorld = computeWorldQuaternionFromDeviceOrientation(
       ev.alpha,
       ev.beta,
       gamma,
@@ -1759,35 +1950,26 @@
       ev.webkitCompassAccuracy
     );
 
-    if (!state.sensorReceiving || !state.basisInitialized) {
+    if (!state.sensorReceiving || !state.quatInitialized) {
       state.sensorReceiving = true;
+      state.quatInitialized = true;
       state.basisInitialized = true;
-      state.camF = next.f;
-      state.camR = next.r;
-      state.camU = next.u;
+      state.qSmooth = qWorld;
       if (state.sensorFallbackTimer) {
         clearTimeout(state.sensorFallbackTimer);
         state.sensorFallbackTimer = null;
       }
       updateLabels();
     } else {
-      // Smooth (f_world, u_world) directly in 3D Cartesian space and re-orthonormalize via cross(f, u) (NEVER WorldUp!)
-      const fBlend = vecNorm([
-        0.75 * state.camF[0] + 0.25 * next.f[0],
-        0.75 * state.camF[1] + 0.25 * next.f[1],
-        0.75 * state.camF[2] + 0.25 * next.f[2],
-      ]);
-      const uBlend = vecNorm([
-        0.75 * state.camU[0] + 0.25 * next.u[0],
-        0.75 * state.camU[1] + 0.25 * next.u[1],
-        0.75 * state.camU[2] + 0.25 * next.u[2],
-      ]);
-      const rOrtho = vecNorm(vecCross(fBlend, uBlend));
-      const uOrtho = vecNorm(vecCross(rOrtho, fBlend));
-      state.camF = fBlend;
-      state.camR = rOrtho;
-      state.camU = uOrtho;
+      // Hemisphere-safe Quaternion SLERP (shortest 3D arc, ZERO zenith twisting or flips!)
+      state.qSmooth = slerp(state.qSmooth, qWorld, 0.25);
     }
+
+    // Derive orthonormal camera basis strictly from qSmooth
+    const b = quatToBasis(state.qSmooth);
+    state.camF = b.f;
+    state.camR = b.r;
+    state.camU = b.u;
 
     // Stable azimuth readout even near +90° zenith (fall back to -u_world horizontal projection when looking straight up)
     const horizLen = Math.hypot(state.camF[0], state.camF[1]);
@@ -1840,6 +2022,56 @@
     }
   }
 
+  // Attempt to switch physical rear lens when 0.5x ultra-wide is selected (if browser exposes it)
+  async function tryApplyUltraWideCamera(preferUltraWide) {
+    if (!navigator.mediaDevices) return false;
+    try {
+      // 1. Try optical zoom constraint if active track supports zoom < 1.0
+      if (videoEl.srcObject) {
+        const vTrack = videoEl.srcObject.getVideoTracks()[0];
+        if (vTrack && typeof vTrack.getCapabilities === "function") {
+          const caps = vTrack.getCapabilities();
+          if (caps && caps.zoom && typeof caps.zoom.min === "number") {
+            const targetZoom = preferUltraWide ? Math.max(caps.zoom.min, 0.5) : Math.max(caps.zoom.min, Math.min(caps.zoom.max || 1, 1.0));
+            if (preferUltraWide && caps.zoom.min < 0.95) {
+              await vTrack.applyConstraints({ advanced: [{ zoom: targetZoom }] });
+              return true;
+            } else if (!preferUltraWide) {
+              await vTrack.applyConstraints({ advanced: [{ zoom: targetZoom }] });
+              return true;
+            }
+          }
+        }
+      }
+      // 2. Try enumerateDevices() to pick physical ultra-wide rear lens (gracefully ignored if locked)
+      if (preferUltraWide && typeof navigator.mediaDevices.enumerateDevices === "function") {
+        const devs = await navigator.mediaDevices.enumerateDevices();
+        const uw = devs.find(
+          (d) =>
+            d.kind === "videoinput" &&
+            /ultra|0\.5|wide/i.test(d.label || "") &&
+            !/front|user|selfie/i.test(d.label || "")
+        );
+        if (uw && uw.deviceId && uw.deviceId !== state.activeCameraDeviceId) {
+          const stream = await navigator.mediaDevices.getUserMedia({
+            video: { deviceId: { exact: uw.deviceId }, width: { ideal: 1280 }, height: { ideal: 720 } },
+            audio: false,
+          });
+          if (videoEl.srcObject) videoEl.srcObject.getTracks().forEach((t) => t.stop());
+          videoEl.srcObject = stream;
+          await videoEl.play();
+          state.activeCameraDeviceId = uw.deviceId;
+          state.cameraActive = true;
+          lastMaskRunMs = 0;
+          return true;
+        }
+      }
+    } catch (e) {
+      // Safari / mobile browser may lock physical lens switching — keep standard stream gracefully
+    }
+    return false;
+  }
+
   // Camera start/stop helper (reused by both Camera button and Guided 360° auto-start!)
   async function startCameraStream() {
     if (state.cameraActive) return true;
@@ -1856,6 +2088,9 @@
       videoEl.style.display = "none";
       state.cameraActive = true;
       lastMaskRunMs = 0;
+      if (Number(state.hfov_deg || 68) >= 85) {
+        await tryApplyUltraWideCamera(true);
+      }
       updateLabels();
       return true;
     } catch (err) {
@@ -1924,6 +2159,7 @@
     }
     state.sensorModeEnabled = true;
     state.basisInitialized = false;
+    state.quatInitialized = false;
     await enableOrientationSensors(true);
     if (!state.sensorReceiving) {
       showToast(tr("🧭 Čakam na senzorje (ali uporabite ročno vlečenje).", "🧭 Waiting for sensors (or drag manually)."), false);
@@ -1945,15 +2181,21 @@
     }
   });
 
+  function closeGuided360Mode() {
+    state.guided360Active = false;
+    state.guidedLockIdx = -1;
+    state.guidedLockStartMs = 0;
+    if (state.guidedAutoSubmitTimer) {
+      clearTimeout(state.guidedAutoSubmitTimer);
+      state.guidedAutoSubmitTimer = null;
+    }
+    updateLabels();
+  }
+
   // Bottom 2: Guided 360° Toggle (REQUIRES & AUTO-STARTS Camera + Sensors!)
   btnGuided360.addEventListener("click", async () => {
     if (state.guided360Active) {
-      state.guided360Active = false;
-      if (state.guidedAutoSubmitTimer) {
-        clearTimeout(state.guidedAutoSubmitTimer);
-        state.guidedAutoSubmitTimer = null;
-      }
-      updateLabels();
+      closeGuided360Mode();
       return;
     }
     // Auto-start rear camera & sensors before allowing 360° capture
@@ -1966,7 +2208,6 @@
       }
     }
     setDrawerOpen(false);
-    state.animBarOpen = false;
     state.guided360Active = true;
     initGuidedTargets();
     const nTot = state.guidedTargets.length;
@@ -1984,16 +2225,26 @@
     const t = state.guidedTargets.find((x) => x.sector_idx === lastIdx);
     if (t) {
       t.captured = false;
-      t.jpg_b64 = null;
+      t.clean_jpg_b64 = null;
+      t.ar_jpg_b64 = null;
     }
     updateLabels();
     showToast(tr(`↩ Sektor #${lastIdx + 1} razveljavljen.`, `↩ Sector #${lastIdx + 1} undone.`), false);
   });
 
   btnGuidedFinish.addEventListener("click", submitGuided360Batch);
+  if (btnGuidedClose) {
+    btnGuidedClose.addEventListener("click", () => {
+      closeGuided360Mode();
+      showToast(tr("360° način zaprt.", "360° mode closed."), false);
+    });
+  }
 
   // Bottom 3: Center Shutter Button
   function captureSnapshots() {
+    if (state.maskEnabled) {
+      computeLiveObstacleMask();
+    }
     const rect = rootEl.getBoundingClientRect();
     const srcW = Math.max(320, Math.round(rect.width));
     const srcH = Math.max(240, Math.round(rect.height));
@@ -2019,12 +2270,15 @@
     const arB64 = offAr.toDataURL("image/jpeg", 0.82).split(",")[1];
 
     const basis = getActiveCameraBasis();
-    const effAz = normAz(Math.atan2(basis.f[0], basis.f[1]) * R2D);
+    const horizLen = Math.hypot(basis.f[0], basis.f[1]);
+    const effAz = horizLen >= 0.12
+      ? normAz(Math.atan2(basis.f[0], basis.f[1]) * R2D)
+      : normAz(Math.atan2(-basis.u[0], -basis.u[1]) * R2D);
     const effEl = Math.asin(Math.max(-1, Math.min(1, basis.f[2]))) * R2D;
     const svfOut = state.maskEnabled ? state.live_ar_svf_pct : state.ar_svf_pct;
 
     triggerFlash();
-    showToast(tr("✅ Shranjeno v projekt!", "✅ Saved to project!"), false);
+    showToast(tr(`✅ Shranjeno v projekt! (SVF ${Number(svfOut).toFixed(0)}%)`, `✅ Saved to project! (SVF ${Number(svfOut).toFixed(0)}%)`), false);
 
     setComponentValue({
       event: "capture_photo",
@@ -2052,13 +2306,12 @@
         return;
       }
       const basis = getActiveCameraBasis();
-      const dispAz = normAz(Math.atan2(basis.f[0], basis.f[1]) * R2D);
-      const dispEl = Math.asin(Math.max(-1, Math.min(1, basis.f[2]))) * R2D;
       let best = null;
       let bestD = 1e9;
       for (const t of state.guidedTargets) {
         if (t.captured) continue;
-        const d = Math.hypot(deltaAz(t.az_deg, dispAz), t.pitch_deg - dispEl);
+        const vT = azElToENU(t.az_deg, t.pitch_deg);
+        const d = Math.acos(Math.max(-1, Math.min(1, vecDot(vT, basis.f)))) * R2D;
         if (d < bestD) { bestD = d; best = t; }
       }
       if (best) captureGuidedSector(best.sector_idx);
@@ -2125,17 +2378,21 @@
     valNorthOffset.textContent = "0°";
     showToast(tr("↺ Poravnava severa ponastavljena (0°).", "↺ North alignment reset (0°)."), false);
   });
-  btnLens1x.addEventListener("click", () => {
+  btnLens1x.addEventListener("click", async () => {
     state.hfov_deg = 68.0;
     state._lensUserChanged = true;
+    if (state.cameraActive) await tryApplyUltraWideCamera(false);
+    if (state.guided360Active && state.guidedHistory.length === 0) initGuidedTargets();
     updateLabels();
-    showToast(tr("Objektiv: 1× (68° HFOV)", "Lens: 1× (68° HFOV)"), false);
+    showToast(tr("Objektiv: 1× (68° HFOV, 12 tarč 360°)", "Lens: 1× (68° HFOV, 12 targets 360°)"), false);
   });
-  btnLens05x.addEventListener("click", () => {
+  btnLens05x.addEventListener("click", async () => {
     state.hfov_deg = 104.0;
     state._lensUserChanged = true;
+    if (state.cameraActive) await tryApplyUltraWideCamera(true);
+    if (state.guided360Active && state.guidedHistory.length === 0) initGuidedTargets();
     updateLabels();
-    showToast(tr("Objektiv: 0.5× ultra-širokokotni (104° HFOV)", "Lens: 0.5× ultra-wide (104° HFOV)"), false);
+    showToast(tr("Objektiv: 0.5× ultra-širokokotni (104° HFOV, 7 tarč 360°)", "Lens: 0.5× ultra-wide (104° HFOV, 7 targets 360°)"), false);
   });
   btnGps.addEventListener("click", () => {
     if (!navigator.geolocation) {

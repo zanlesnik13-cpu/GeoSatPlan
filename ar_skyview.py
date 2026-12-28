@@ -455,11 +455,14 @@ def process_guided_360_capture_batch(
 
     photo_bytes_list: list[bytes] = []
     az_overrides: dict[int, float] = {}
+    pitch_overrides: dict[int, float] = {}
     exif_overrides: list[dict[str, Any]] = []
     filenames: list[str] = []
     pitches: list[float] = []
+    horizon_pitches: list[float] = []
     capture_ids: list[str] = []
     photos_for_office: list[dict[str, Any]] = []
+    sector_records_pending: list[dict[str, Any]] = []
 
     target_dir: Path | None = None
     if user_dir is not None:
@@ -469,52 +472,35 @@ def process_guided_360_capture_batch(
     for idx, item in enumerate(raw_captures):
         if not isinstance(item, dict):
             continue
-        jpg_bytes = _decode_b64_jpeg(item.get("jpg_b64") or item.get("clean_jpg_b64"))
+        clean_b64_raw = item.get("clean_jpg_b64") or item.get("jpg_b64") or ""
+        ar_b64_raw = item.get("ar_jpg_b64") or ""
+        jpg_bytes = _decode_b64_jpeg(clean_b64_raw)
         if not jpg_bytes:
             continue
+        ar_jpg_bytes = _decode_b64_jpeg(ar_b64_raw) if ar_b64_raw else b""
 
         sec_idx = int(item.get("sector_idx", idx))
         az_val = float(item.get("azimuth_deg", (idx * 360.0) / max(1, len(raw_captures)))) % 360.0
-        pitch_val = max(0.0, min(85.0, float(item.get("pitch_deg", 34.0))))
+        pitch_val = max(0.0, min(89.0, float(item.get("pitch_deg", 32.0))))
+        raw_svf = item.get("ar_svf_pct")
+        svf_val: float | None = None
+        if raw_svf is not None:
+            try:
+                svf_f = float(raw_svf)
+                if svf_f == svf_f:
+                    svf_val = round(max(0.0, min(100.0, svf_f)), 1)
+            except (TypeError, ValueError):
+                svf_val = None
+
         cid = _sanitize_id(f"{batch_id}_s{sec_idx + 1}")
         fname = f"{cid}_clean.jpg"
-        note_str = f"360° #{sec_idx + 1} (AZ {az_val:.0f}°)"
-
-        # Persist individual capture (either to explicit user_dir, logged-in user folder, or guest_store)
-        single_payload = {
-            "capture_id": cid,
-            "timestamp_utc": ts_iso,
-            "planned_date": planned_date,
-            "sim_time_min": sim_time_min,
-            "lat": lat,
-            "lon": lon,
-            "azimuth_deg": round(az_val, 1),
-            "pitch_deg": round(pitch_val, 1),
-            "hfov_deg": round(hfov_deg, 1),
-            "ar_svf_pct": 100.0,
-            "clean_jpg_b64": item.get("jpg_b64") or item.get("clean_jpg_b64") or "",
-            "ar_jpg_b64": item.get("jpg_b64") or item.get("clean_jpg_b64") or "",
-        }
-        if target_dir is not None:
-            meta = _build_capture_metadata(single_payload, note=note_str)
-            (target_dir / f"{cid}_clean.jpg").write_bytes(jpg_bytes)
-            (target_dir / f"{cid}.json").write_text(
-                json.dumps(meta, ensure_ascii=False, indent=2),
-                encoding="utf-8",
-            )
-        else:
-            save_field_capture(
-                single_payload,
-                username=username,
-                guest_store=guest_store,
-                note=note_str,
-                base_users_dir=base_users_dir,
-                sync_github=sync_github,
-            )
+        tier_lbl = "↑" if (str(item.get("tier") or "") == "upper" or pitch_val > 50.0) else ""
+        note_str = f"360° #{sec_idx + 1} {tier_lbl}(AZ {az_val:.0f}°, EL {pitch_val:.0f}°)".strip()
 
         out_i = len(photo_bytes_list)
         photo_bytes_list.append(jpg_bytes)
         az_overrides[out_i] = round(az_val, 1)
+        pitch_overrides[out_i] = round(pitch_val, 1)
         exif_overrides.append(
             {
                 "has_gps": True,
@@ -526,7 +512,22 @@ def process_guided_360_capture_batch(
         )
         filenames.append(fname)
         pitches.append(pitch_val)
+        if pitch_val <= 50.0:
+            horizon_pitches.append(pitch_val)
         capture_ids.append(cid)
+        sector_records_pending.append(
+            {
+                "cid": cid,
+                "note_str": note_str,
+                "az_val": round(az_val, 1),
+                "pitch_val": round(pitch_val, 1),
+                "svf_val": svf_val,
+                "clean_bytes": jpg_bytes,
+                "ar_bytes": ar_jpg_bytes,
+                "clean_b64": clean_b64_raw,
+                "ar_b64": ar_b64_raw,
+            }
+        )
         photos_for_office.append(
             {
                 "capture_id": cid,
@@ -544,10 +545,10 @@ def process_guided_360_capture_batch(
     if len(photo_bytes_list) < 3:
         return {"ok": False, "message": "Premalo veljavnih JPEG slik za sestavo 360° maske."}
 
-    pitches_sorted = sorted(pitches)
-    median_pitch = float(pitches_sorted[len(pitches_sorted) // 2])
+    pitches_ref = sorted(horizon_pitches) if horizon_pitches else sorted(pitches)
+    median_pitch = float(pitches_ref[len(pitches_ref) // 2])
 
-    from sky_photo import stitch_multi_sky_photos
+    from sky_photo import segment_sky_and_obstacles, stitch_multi_sky_photos
 
     stitch_res = stitch_multi_sky_photos(
         photo_bytes_list,
@@ -556,9 +557,71 @@ def process_guided_360_capture_batch(
         lens_preset="custom",
         custom_hfov_deg=hfov_deg,
         photo_azimuth_overrides=az_overrides,
+        photo_pitch_overrides=pitch_overrides,
         exif_overrides=exif_overrides,
         filenames=filenames,
     )
+    stitch_svf_fallback = round(float(stitch_res.get("svf_pct", 0.0)), 1)
+
+    # Persist individual captures with DISTINCT clean + AR overlay JPEGs and real measured SVF
+    for rec_p in sector_records_pending:
+        cid = rec_p["cid"]
+        clean_b = rec_p["clean_bytes"]
+        ar_b = rec_p["ar_bytes"]
+        eff_svf = rec_p["svf_val"] if rec_p["svf_val"] is not None else stitch_svf_fallback
+
+        # If an older client batch lacked a distinct ar_jpg_b64, synthesize an obstacle overlay JPEG
+        # rather than silently duplicating the raw clean image!
+        if not ar_b or ar_b == clean_b:
+            try:
+                seg_fb = segment_sky_and_obstacles(
+                    clean_b,
+                    photo_mode="standard_phone",
+                    sensitivity=float(sensitivity),
+                    hfov_deg=hfov_deg,
+                    pitch_deg=rec_p["pitch_val"],
+                    out_size=480,
+                )
+                ov_fb = seg_fb.get("overlay_jpeg_bytes") or b""
+                if ov_fb:
+                    ar_b = ov_fb
+                if rec_p["svf_val"] is None and seg_fb.get("svf_pct") is not None:
+                    eff_svf = round(float(seg_fb["svf_pct"]), 1)
+            except Exception:
+                if not ar_b:
+                    ar_b = clean_b
+
+        single_payload = {
+            "capture_id": cid,
+            "timestamp_utc": ts_iso,
+            "planned_date": planned_date,
+            "sim_time_min": sim_time_min,
+            "lat": lat,
+            "lon": lon,
+            "azimuth_deg": rec_p["az_val"],
+            "pitch_deg": rec_p["pitch_val"],
+            "hfov_deg": round(hfov_deg, 1),
+            "ar_svf_pct": eff_svf,
+            "clean_bytes": clean_b,
+            "ar_bytes": ar_b,
+        }
+        if target_dir is not None:
+            meta = _build_capture_metadata(single_payload, note=rec_p["note_str"])
+            (target_dir / f"{cid}_clean.jpg").write_bytes(clean_b)
+            (target_dir / f"{cid}_ar.jpg").write_bytes(ar_b)
+            (target_dir / f"{cid}.json").write_text(
+                json.dumps(meta, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+        else:
+            save_field_capture(
+                single_payload,
+                username=username,
+                guest_store=guest_store,
+                note=rec_p["note_str"],
+                base_users_dir=base_users_dir,
+                sync_github=sync_github,
+            )
 
     hor_raw = stitch_res.get("horizon_deg")
     horizon_list = [round(float(x), 1) for x in hor_raw] if hor_raw is not None else [0.0] * 360
