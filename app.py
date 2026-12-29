@@ -16,11 +16,13 @@ import hashlib
 import html
 import importlib
 import inspect
+import io
 import json
 import math
 import os
 import re
 import sys
+import time
 import unicodedata
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable, Sequence
@@ -9676,7 +9678,7 @@ def _render_cartography_fragment(
     eff_lon = float(center_lon if center_lon is not None else st.session_state.get("map_lon", 14.5058))
     if eff_bbox is None:
         _r_def = max(500.0, float(st.session_state.get("map_radius_m", 2000)))
-        eff_bbox, _ = create_bbox_from_center(eff_lat, eff_lon, _r_def)
+        eff_bbox, _ = bbox_from_point_wgs84(eff_lat, eff_lon, _r_def)
 
     eff_loc_lbl = str(st.session_state.get("active_location_label") or f"{eff_lat:.4f}°, {eff_lon:.4f}°")
 
@@ -12070,7 +12072,7 @@ def _render_gnss_object_network_designer(
                 f"(object area {fp_res['area_m2']} m², coverage {qs['object_coverage_pct']}%, mean/max mp = {qs['mean_mp_mm']}/{qs['max_mp_mm']} mm, "
                 f"DOF f={qs['degrees_of_freedom']}, connected={qs['is_connected']}, total station {qs['tachymeter_preset']}, stations: {sta_brief})."
             )
-            st.session_state["_ws_pending_switch"] = WS_AI
+            st.session_state["pending_workspace"] = "ws_ai"
             st.rerun()
 
     # 1-Click Qxx Geodetski elaborat (.html printable to PDF + .md)
@@ -18451,7 +18453,7 @@ def _render_ai_chat_turn(
                                         raise RuntimeError(t("ai_map_no_layer_clarify"))
                                     _sess_bbox_m = st.session_state.get("search_bbox_4326")
                                     if not _sess_bbox_m:
-                                        _sess_bbox_m, _ = create_bbox_from_center(
+                                        _sess_bbox_m, _ = bbox_from_point_wgs84(
                                             float(st.session_state.get("map_lat", 46.0569)),
                                             float(st.session_state.get("map_lon", 14.5058)),
                                             max(500.0, float(st.session_state.get("map_radius_m", 2000))),
@@ -28462,9 +28464,9 @@ def main() -> None:
                         lat=float(g_lat_cur),
                         lon=float(g_lon_cur),
                         svf_pct=float(_photo_sky_res_run.get("svf_pct", 100.0)),
-                        elev_mask_deg=float(gnss_elev_mask),
-                        planned_date=str(gnss_obs_date),
-                        constellations=list(gnss_consts_sel),
+                        elev_mask_deg=float(gnss_cutoff),
+                        planned_date=str(gnss_date),
+                        constellations=list(gnss_consts or GNSS_CONSTELLATIONS),
                         lang=lang,
                     )
 

@@ -1490,6 +1490,7 @@ def process_lidar_pointcloud(
     del xs_all, ys_all, zs_all, cls_all
 
     # Row 0 = north (max_N), Col 0 = west (min_E) — strictly aligned with OSM rasterizer & Leaflet bounds
+    n_points_cropped = int(px_c.size)
     col_i = np.clip(np.floor((px_c - x_min) / res_f).astype(np.int32), 0, nx - 1)
     row_i = np.clip(np.floor((y_max - py_c) / res_f).astype(np.int32), 0, ny - 1)
     del px_c, py_c
@@ -1579,7 +1580,7 @@ def process_lidar_pointcloud(
         "ok": True,
         "source_type": "las_pointcloud",
         "file_names": file_names,
-        "point_count": int(px_c.size),
+        "point_count": n_points_cropped,
         "ground_points": int(np.sum(is_ground)),
         "building_points": int(np.sum(is_bldg)),
         "veg_points": int(np.sum(is_veg)),

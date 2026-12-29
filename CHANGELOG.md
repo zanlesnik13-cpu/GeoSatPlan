@@ -26,6 +26,20 @@ Kronološki pregled razvoja geodetske spletne platforme **GeoSat Plan**, urejen 
 
 ---
 
+## [2026-12-29] — Popravek `NameError` (`import time`) in popolna statična revizija nedefiniranih simbolov (`F821`/`F823`)
+
+### Popravljeno (`Fixed`)
+- **Odpravljen `NameError: name 'time' is not defined` ob kliku izračuna GNSS (`app.py`):** dodana manjkajoča vrhnja uvoza `import time` in `import io` v `app.py` (odpravlja napako na časovniku ETA vrstice napredka ter pri CSV izvozu `C/N0` / `MP1`).
+- **Odpravljene vse ostale skrite napake `F821` po celotnem repozitoriju (`ruff check --select F821,F823 .` → 0 napak):**
+  - `lidar_gurs.py`: shranjen `n_points_cropped = int(px_c.size)` pred sprostitvijo `del px_c, py_c` v `process_lidar_pointcloud`.
+  - `app.py`: popravljeni sklici `create_bbox_from_center` → `bbox_from_point_wgs84`, `WS_AI` → `"ws_ai"` (`pending_workspace`) ter `gnss_elev_mask`/`gnss_obs_date`/`gnss_consts_sel` → `gnss_cutoff`/`gnss_date`/`gnss_consts` v 360° kupolnem pregledovalniku.
+  - `ai_pomocnik.py`: definiran slovar `SENSOR_META` za GEE obvestila ter uporabljen `plan.get("lang", "sl")` v `build_analysis_context_dict`.
+
+### Prizadeti moduli (`Modules`)
+- `app.py`, `lidar_gurs.py`, `ai_pomocnik.py`, `CHANGELOG.md`
+
+---
+
 ## [2026-12-29] — Večlistno nalaganje GURS/ARSO LiDAR na mejah listov, konstelacijski PDF Skyplot, slovenska terminologija in napredek v živo z ETA
 
 ### Popravljeno (`Fixed`)

@@ -127,6 +127,14 @@ from stac_loader import (
     search_scenes,
 )
 
+SENSOR_META: dict[str, dict[str, str]] = {
+    SENSOR_S2: {"short_name": "Sentinel-2 L2A"},
+    SENSOR_LANDSAT: {"short_name": "Landsat C2 L2"},
+    SENSOR_S1: {"short_name": "Sentinel-1 SAR"},
+    SENSOR_MODIS_SR: {"short_name": "MODIS Surface Reflectance"},
+    SENSOR_MODIS_LST: {"short_name": "MODIS LST"},
+}
+
 from gee_engine import (
     GEE_SUPPORTED_INDICES,
     gee_build_composite_and_tiles,
@@ -2556,8 +2564,9 @@ def build_analysis_context_dict(
         _g_os = g_res.get("open_sky_info") if isinstance(g_res.get("open_sky_info"), dict) else {}
         _g_s2 = g_res.get("s2_info") if isinstance(g_res.get("s2_info"), dict) else {}
         _g_cd = g_res.get("change_detection") or _g_s2.get("change_detection")
+        _ctx_lang = str(plan.get("lang") or "sl")
         _lc_model = str(
-            (_g_cd.get("model_caption_sl" if lang == "sl" else "model_caption_en") if isinstance(_g_cd, dict) else None)
+            (_g_cd.get("model_caption_sl" if _ctx_lang == "sl" else "model_caption_en") if isinstance(_g_cd, dict) else None)
             or _g_os.get("landcover_source")
             or _g_s2.get("landcover_source")
             or "OSM stavbe & drevesa (5 m) + ESA WorldCover 10 m + Copernicus DEM"
