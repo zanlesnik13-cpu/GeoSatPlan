@@ -70,10 +70,11 @@ def add_gurs_dof_basemap(
 ) -> None:
     """Add official Slovenian GURS DOF (0.25 m) orthophoto WMS as a selectable Leaflet basemap.
 
-    Uses ``min_zoom=12`` and transparent PNG tiles paired with a low-zoom Esri Satellite fallback
-    (``max_zoom=11``, non-removable) so zooming out to 10–20 km never produces a blank white canvas.
+    Pairs transparent PNG GURS DOF tiles (``min_zoom=12, max_zoom=21``) with an always-on Esri
+    Satellite background (``max_zoom=21, max_native_zoom=18, zindex=0``) so zooming out below zoom 12
+    never shows a blank white canvas AND switching base layers NEVER triggers Leaflet's
+    ``_updateZoomLevels()`` zoom-clamp to zoom 11 (5 km)!
     """
-    # Low-zoom satellite fallback underneath (only active at zoom <= 11 when GURS DOF WMS stops serving)
     folium.TileLayer(
         tiles="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
         attr="Esri",
@@ -82,8 +83,9 @@ def add_gurs_dof_basemap(
         control=False,
         show=True,
         min_zoom=1,
-        max_zoom=11,
-        zindex=1,
+        max_zoom=21,
+        max_native_zoom=18,
+        zindex=0,
     ).add_to(fmap)
 
     lbl = "🇸🇮 Ortofoto GURS (0,25 m)" if lang != "en" else "🇸🇮 GURS Orthophoto (0.25 m)"
@@ -100,6 +102,7 @@ def add_gurs_dof_basemap(
         show=bool(show),
         min_zoom=12,
         max_zoom=21,
+        zindex=2,
     ).add_to(fmap)
 
 

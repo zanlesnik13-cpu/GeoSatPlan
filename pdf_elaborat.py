@@ -219,12 +219,18 @@ def _render_skyplot_png(
         if hor.size == 0:
             return None
         n_h = hor.size
+        # Gentle circular smoothing for visual clarity ONLY (does not alter actual geodetic mask arrays)
+        hor_vis = (
+            0.25 * np.roll(hor, -1) + 0.50 * hor + 0.25 * np.roll(hor, 1)
+            if n_h >= 12
+            else hor
+        )
         az_rad = np.linspace(0.0, 2.0 * np.pi, n_h, endpoint=False)
-        r_hor = 90.0 - np.clip(hor, 0.0, 90.0)
+        r_hor = 90.0 - np.clip(hor_vis, 0.0, 90.0)
         az_closed = np.append(az_rad, az_rad[0])
         r_closed = np.append(r_hor, r_hor[0])
 
-        fig = plt.figure(figsize=(5.4, 5.15), dpi=150)
+        fig = plt.figure(figsize=(5.7, 5.35), dpi=150)
         ax = fig.add_subplot(111, projection="polar")
         ax.set_theta_zero_location("N")
         ax.set_theta_direction(-1)
@@ -241,12 +247,12 @@ def _render_skyplot_png(
         ax.grid(color="#CBD5E1", linewidth=0.6)
 
         # 1. Muted rose/grey obstacle mask with clean dark-red outline
-        ax.fill_between(az_closed, r_closed, 90.0, color="#BE123C", alpha=0.22, zorder=2)
-        ax.plot(az_closed, r_closed, color="#881337", linewidth=1.25, zorder=3)
+        ax.fill_between(az_closed, r_closed, 90.0, color="#BE123C", alpha=0.20, zorder=2)
+        ax.plot(az_closed, r_closed, color="#881337", linewidth=1.2, zorder=3)
 
         # 2. Dashed cutoff ring
         th_c = np.linspace(0.0, 2.0 * np.pi, 120)
-        ax.plot(th_c, np.full_like(th_c, 90.0 - float(cutoff_deg)), color="#1E40AF", linestyle="--", linewidth=1.05, zorder=3)
+        ax.plot(th_c, np.full_like(th_c, 90.0 - float(cutoff_deg)), color="#1E40AF", linestyle="--", linewidth=1.0, zorder=3)
 
         # 3. Clean ±60 min constellation-colored orbital trails + reference-epoch PRN dots
         active_consts: set[str] = set()
@@ -260,7 +266,6 @@ def _render_skyplot_png(
             if half_window_epochs is not None:
                 half_w = max(1, int(half_window_epochs))
             else:
-                # Typical 24h schedule has 96 epochs (15-min step -> ±4 epochs = ±60 min)
                 step_min_est = 1440.0 / float(max(1, n_ep))
                 half_w = max(2, min(8, int(round(60.0 / max(5.0, step_min_est)))))
             if ref_epoch_idx is not None:
@@ -272,7 +277,6 @@ def _render_skyplot_png(
             window_eps = epoch_sat_states[lo:hi]
             ref_epoch_sats = list(epoch_sat_states[r_idx] or [])
 
-            # Build per-PRN continuous visible tracks strictly inside the ±60 min window
             prn_tracks: dict[tuple[str, str], list[tuple[int, float, float, bool]]] = {}
             count_sums: dict[str, int] = {c: 0 for c in _CONSTELLATION_ORDER}
             for w_i, ep in enumerate(window_eps):
@@ -298,7 +302,6 @@ def _render_skyplot_png(
                     if cname in active_consts:
                         avg_counts[cname] = count_sums.get(cname, 0) / float(len(window_eps))
 
-            # Plot clean orbital arc segments per PRN (break on 0°/360° wrap, visibility loss, time gap, or jump)
             for (cname, _prn), pts in prn_tracks.items():
                 col = _CONSTELLATION_COLORS.get(cname, "#2563EB")
                 seg_az: list[float] = []
@@ -309,7 +312,7 @@ def _render_skyplot_png(
                 for w_i, az_v, el_v, vis in pts:
                     if not vis:
                         if len(seg_az) >= 2:
-                            ax.plot(seg_az, seg_r, color=col, linewidth=1.35, alpha=0.65, zorder=4)
+                            ax.plot(seg_az, seg_r, color=col, linewidth=1.2, alpha=0.65, zorder=4)
                         seg_az, seg_r, prev_wi, prev_az, prev_el = [], [], None, None, None
                         continue
                     if prev_az is not None and prev_el is not None and prev_wi is not None:
@@ -319,16 +322,15 @@ def _render_skyplot_png(
                         time_jump = (w_i - prev_wi) > 1
                         if crossed_north or time_jump or d_az > 25.0 or d_el > 20.0:
                             if len(seg_az) >= 2:
-                                ax.plot(seg_az, seg_r, color=col, linewidth=1.35, alpha=0.65, zorder=4)
+                                ax.plot(seg_az, seg_r, color=col, linewidth=1.2, alpha=0.65, zorder=4)
                             seg_az, seg_r = [], []
                     seg_az.append(math.radians(az_v))
                     seg_r.append(max(0.0, 90.0 - el_v))
                     prev_wi, prev_az, prev_el = w_i, az_v, el_v
                 if len(seg_az) >= 2:
-                    ax.plot(seg_az, seg_r, color=col, linewidth=1.35, alpha=0.65, zorder=4)
+                    ax.plot(seg_az, seg_r, color=col, linewidth=1.2, alpha=0.65, zorder=4)
 
         elif sat_tracks:
-            # Fallback (e.g. RINEX-only records): lightly subsampled constellation-colored points
             by_c: dict[str, tuple[list[float], list[float]]] = {}
             step_st = max(1, len(sat_tracks) // 260)
             for s in sat_tracks[::step_st]:
@@ -347,31 +349,33 @@ def _render_skyplot_png(
                     blocked_az.append(az_r)
                     blocked_r.append(r_v)
             for cname, (azs, rs) in by_c.items():
-                ax.scatter(azs, rs, s=10, color=_CONSTELLATION_COLORS.get(cname, "#2563EB"), alpha=0.65, zorder=4)
+                ax.scatter(azs, rs, s=9, color=_CONSTELLATION_COLORS.get(cname, "#2563EB"), alpha=0.65, zorder=4)
 
-        # Plot subtle blocked satellite markers behind mask (decimated so they never clutter)
         if blocked_az:
-            b_step = max(1, len(blocked_az) // 90)
+            b_step = max(1, len(blocked_az) // 80)
             ax.scatter(
                 blocked_az[::b_step],
                 blocked_r[::b_step],
-                s=7.0,
+                s=6.0,
                 color="#991B1B",
-                alpha=0.28,
+                alpha=0.25,
                 marker="x",
-                linewidths=0.8,
+                linewidths=0.75,
                 zorder=3,
             )
 
-        # 4. Overlay reference-epoch visible satellite dots (s=45, white edge) with non-overlapping PRN labels
+        # 4. Overlay reference-epoch visible satellite dots with repelled non-overlapping PRN labels (handles tight urban zeniths)
         if ref_epoch_sats:
-            placed_xy: list[tuple[float, float]] = []
-            # Sort higher-elevation satellites first so zenith satellites always get clean labels
-            sorted_ref = sorted(ref_epoch_sats, key=lambda x: -float(x.get("el_deg", -1.0)))
+            vis_ref = [
+                s for s in ref_epoch_sats
+                if float(s.get("el_deg", -1.0)) >= cutoff_deg and bool(s.get("visible_real", True))
+            ]
+            dot_sz = 30 if len(vis_ref) >= 14 else 38
+            min_lbl_sep = 8.2 if len(vis_ref) >= 14 else 9.5
+            placed_lbl_xy: list[tuple[float, float]] = []
+            sorted_ref = sorted(vis_ref, key=lambda x: -float(x.get("el_deg", -1.0)))
             for s in sorted_ref:
                 el_v = float(s.get("el_deg", -1.0))
-                if el_v < cutoff_deg or not bool(s.get("visible_real", True)):
-                    continue
                 az_v = float(s.get("az_deg", 0.0)) % 360.0
                 prn = str(s.get("prn") or "").strip()
                 cname = _infer_constellation(s.get("constellation"), prn)
@@ -379,24 +383,39 @@ def _render_skyplot_png(
                 col = _CONSTELLATION_COLORS.get(cname, "#2563EB")
                 az_r = math.radians(az_v)
                 r_v = max(0.0, 90.0 - el_v)
-                ax.scatter([az_r], [r_v], s=45, color=col, edgecolors="#FFFFFF", linewidths=0.95, zorder=6)
+                ax.scatter([az_r], [r_v], s=dot_sz, color=col, edgecolors="#FFFFFF", linewidths=0.85, zorder=6)
                 if prn:
-                    px_c = r_v * math.sin(az_r)
-                    py_c = r_v * math.cos(az_r)
-                    if all(math.hypot(px_c - ox, py_c - oy) >= 9.5 for ox, oy in placed_xy):
-                        placed_xy.append((px_c, py_c))
-                        r_lbl = max(3.0, r_v - 5.2) if r_v > 14.0 else min(85.0, r_v + 5.2)
+                    # Try 6 repelled candidate positions around the dot so crowded urban zenith labels fan out cleanly
+                    cand_offsets = [
+                        (0.0, -5.0 if r_v > 14.0 else 5.2),
+                        (0.0, 5.4 if r_v > 14.0 else -5.0),
+                        (14.0, -3.0),
+                        (-14.0, -3.0),
+                        (20.0, 4.5),
+                        (-20.0, 4.5),
+                    ]
+                    chosen_pos: tuple[float, float] | None = None
+                    for daz_d, dr_d in cand_offsets:
+                        cand_r = max(3.5, min(86.0, r_v + dr_d))
+                        cand_az = math.radians((az_v + daz_d) % 360.0)
+                        lx = cand_r * math.sin(cand_az)
+                        ly = cand_r * math.cos(cand_az)
+                        if all(math.hypot(lx - ox, ly - oy) >= min_lbl_sep for ox, oy in placed_lbl_xy):
+                            chosen_pos = (cand_az, cand_r)
+                            placed_lbl_xy.append((lx, ly))
+                            break
+                    if chosen_pos is not None:
                         ax.text(
-                            az_r,
-                            r_lbl,
+                            chosen_pos[0],
+                            chosen_pos[1],
                             prn,
-                            fontsize=6.8,
+                            fontsize=6.4 if len(vis_ref) >= 14 else 6.8,
                             fontweight="bold",
                             color="#0F172A",
                             ha="center",
                             va="center",
                             zorder=7,
-                            bbox=dict(boxstyle="round,pad=0.14", facecolor="#FFFFFF", edgecolor="#CBD5E1", linewidth=0.4, alpha=0.86),
+                            bbox=dict(boxstyle="round,pad=0.12", facecolor="#FFFFFF", edgecolor="#CBD5E1", linewidth=0.35, alpha=0.86),
                         )
 
         if epoch_label:
@@ -955,7 +974,7 @@ def build_gnss_pdf_elaborat(
             "Slika: Polarni Skyplot s 360° masko ovir, kotom odseka in satelitskimi tirnicami (±60 min) z oznakami PRN."
             if lang == "sl"
             else "Figure: Polar Skyplot with 360° obstacle mask, cutoff ring, and ±60 min constellation tracks with PRN labels.",
-            width_mm=112.0,
+            width_mm=124.0,
         )
         if svf_v is not None:
             if float(svf_v) >= 80.0:

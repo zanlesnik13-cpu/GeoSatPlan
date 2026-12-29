@@ -14063,6 +14063,7 @@ def _build_gnss_open_sky_folium_map(
     *,
     chosen_ep_idx: int = 0,
     show_open_sky: bool = True,
+    show_roof_svf: bool = False,
     show_s2_rgb: bool = False,
     extra_layer: str = "none",
     open_sky_opacity_pct: int = 45,
@@ -14145,6 +14146,7 @@ def _build_gnss_open_sky_folium_map(
         tiles=None,
         control_scale=True,
         scrollWheelZoom=True,
+        max_zoom=21,
     )
     Fullscreen(position="topleft").add_to(m_sky)
     _add_standard_basemaps(m_sky, active_key="satellite", lang=lang)
@@ -14187,18 +14189,24 @@ def _build_gnss_open_sky_folium_map(
             name="🌿 Vegetacija (Sentinel-2 NDVI)" if lang == "sl" else "🌿 Vegetation (Sentinel-2 NDVI)",
         ).add_to(m_sky)
 
-    if isinstance(os_inf, dict) and open_sky_bnds and os_inf.get("open_sky_overlay_uri"):
+    _svf_ov_img = (
+        (os_inf.get("open_sky_overlay_with_roofs_uri") or os_inf.get("open_sky_overlay_uri"))
+        if (isinstance(os_inf, dict) and show_roof_svf)
+        else (os_inf.get("open_sky_overlay_uri") if isinstance(os_inf, dict) else None)
+    )
+    if _svf_ov_img and open_sky_bnds:
         folium.raster_layers.ImageOverlay(
-            image=os_inf["open_sky_overlay_uri"],
+            image=_svf_ov_img,
             bounds=open_sky_bnds,
             opacity=layer_op,
             zindex=300,
             show=bool(show_open_sky),
-            name="🩵 Območje odprtega neba (±350 m)" if lang == "sl" else "🩵 GNSS Open-Sky Suitability (±350 m)",
+            name="🩵 Območje odprtega neba (r = 350 m)" if lang == "sl" else "🩵 GNSS Open-Sky Suitability (r = 350 m)",
         ).add_to(m_sky)
-        # Subtle dashed cyan border outlining the ±350 m Open-Sky analysis zone
-        folium.Rectangle(
-            bounds=open_sky_bnds,
+        # Smooth circular 350 m boundary matching the circularly clipped SVF disk (no harsh rectangular cutoff)
+        folium.Circle(
+            location=[sta_lat, sta_lon],
+            radius=350,
             color="#00D4FF",
             weight=1.6,
             opacity=0.85,
@@ -14906,8 +14914,8 @@ def _render_gnss_open_sky_map_fragment(
             )
         return
 
-    # Compact opacity slider above Leaflet map (all 5 overlays + 3 basemaps toggle natively in LayerControl)
-    c_op, c_hint = st.columns([1.15, 1.85], vertical_alignment="center")
+    # Compact opacity slider + rooftop SVF toggle above Leaflet map
+    c_op, c_roof, c_hint = st.columns([1.05, 1.05, 1.4], vertical_alignment="center")
     with c_op:
         open_sky_opacity_pct = st.slider(
             "Prosojnost slojev [%]" if lang == "sl" else "Layer opacity [%]",
@@ -14917,17 +14925,29 @@ def _render_gnss_open_sky_map_fragment(
             step=5,
             key=f"{key_prefix}_map_open_sky_opacity",
         )
+    with c_roof:
+        show_roof_svf = st.checkbox(
+            "🏢 Prikaži SVF tudi na strehah stavb" if lang == "sl" else "🏢 Show SVF on building roofs",
+            value=False,
+            key=f"{key_prefix}_map_show_roof_svf",
+            help=(
+                "Privzeto so strehe stavb (iz GURS/ARSO LiDAR + OSM) ločeno označene s temno sivo šrafuro, da jih ne zamenjate za talna stojišča. Vklopite za strešne GNSS točke/antene."
+                if lang == "sl"
+                else "By default, building roofs (from GURS/ARSO LiDAR + OSM) are masked in dark slate so they are not mistaken for ground stations. Enable for rooftop GNSS monuments."
+            ),
+        )
     with c_hint:
         st.caption(
-            "🗺️ Vse sloje (Sentinel-2 RGB, DEM, WorldCover, NDVI, Odprto nebo) in podlage vklapljate v meniju slojev zgoraj desno."
+            "🗺️ Podlage in sloje (GURS DOF, LiDAR, SVF, SIGNAL) vklapljate v meniju zgoraj desno."
             if lang == "sl"
-            else "🗺️ Toggle all thematic layers (Sentinel-2 RGB, DEM, WorldCover, NDVI, Open-Sky) and basemaps in the top-right layer menu."
+            else "🗺️ Toggle basemaps and layers (GURS DOF, LiDAR, SVF, SIGNAL) in the top-right menu."
         )
 
     m_sky = _build_gnss_open_sky_folium_map(
         gnss_res,
         chosen_ep_idx=int(default_ep_idx),
         show_open_sky=True,
+        show_roof_svf=bool(show_roof_svf),
         extra_layer="none",
         open_sky_opacity_pct=int(open_sky_opacity_pct),
         lang=lang,
@@ -14937,7 +14957,7 @@ def _render_gnss_open_sky_map_fragment(
 
     dot_style = "display:inline-block;width:11px;height:11px;border-radius:50%;vertical-align:middle;margin-right:4px;border:1px solid rgba(15,23,42,0.25);"
 
-    # Compact high-contrast legend matching Cyan / Yellow / Crimson overlay + dynamic model source badge
+    # Compact high-contrast legend matching Cyan / Yellow / Crimson / Slate-Roof overlay + dynamic model source badge
     near_pt = os_inf.get("nearest_open_point") if isinstance(os_inf, dict) else None
     ch_det = gnss_res.get("change_detection") or (s2_inf.get("change_detection") if isinstance(s2_inf, dict) else None)
     dyn_caption = ""
@@ -14947,6 +14967,13 @@ def _render_gnss_open_sky_map_fragment(
         dyn_caption = f"{'Model ovir' if lang == 'sl' else 'Obstacle model'}: {lc_src_lbl}"
     if isinstance(os_inf, dict):
         lc_badge = f" · {html.escape(dyn_caption)}" if dyn_caption else ""
+        bldg_pct_v = float(os_inf.get("building_pct", 0.0) or 0.0)
+        roof_badge = (
+            f' · <span style="{dot_style}background:#334155;"></span>'
+            f'{"Stavba / streha (ni talno stojišče)" if lang == "sl" else "Building / roof (non-ground)"}: <b>{bldg_pct_v:.1f} %</b>'
+            if (not show_roof_svf and bldg_pct_v > 0.0)
+            else ""
+        )
         st.markdown(
             f'<div style="font-size:12.5px;color:#334155;margin:4px 0 8px 0;line-height:1.5;">'
             f'<span style="{dot_style}background:#00D4FF;"></span>'
@@ -14955,7 +14982,7 @@ def _render_gnss_open_sky_map_fragment(
             f'{"Delno ovirano (45–75%)" if lang == "sl" else "Marginal (45–75%)"}: <b>{float(os_inf.get("marginal_pct", 0.0)):.1f} %</b> · '
             f'<span style="{dot_style}background:#E11D48;"></span>'
             f'{"Ovirano (< 45%)" if lang == "sl" else "Obstructed (< 45%)"}: <b>{float(os_inf.get("obstructed_pct", 0.0)):.1f} %</b>'
-            f'{lc_badge} · 🔵 GPS · 🔴 GLONASS · 🟡 Galileo · 🟢 BeiDou</div>',
+            f'{roof_badge}{lc_badge} · 🔵 GPS · 🔴 GLONASS · 🟡 Galileo · 🟢 BeiDou</div>',
             unsafe_allow_html=True,
         )
         if isinstance(ch_det, dict) and ch_det.get("lidar_active"):
@@ -17569,45 +17596,31 @@ def _render_gnss_pdf_elaborat_panel(
         unsafe_allow_html=True,
     )
 
-    state_bytes_k = f"_{key_prefix}_elaborat_bytes"
-    state_fname_k = f"_{key_prefix}_elaborat_fname"
+    from pdf_elaborat import transliterate_slovenian_filename
 
-    gc1, gc2 = st.columns([1.3, 1.3], vertical_alignment="center")
-    with gc1:
-        if st.button(
-            t("pdf_elab_gen_btn", lang=lang),
-            type="primary",
-            width="stretch",
-            key=f"{key_prefix}_elab_generate_btn",
-        ):
-            with st.spinner(
-                "Pripravljam A4 PDF elaborat (~2–4 s)..."
-                if lang == "sl"
-                else "Preparing A4 PDF report (~2–4 s)..."
-            ):
-                try:
-                    from pdf_elaborat import transliterate_slovenian_filename
+    _safe_pdf_fn = transliterate_slovenian_filename(pdf_ctx["project_name"], max_len=40, default="GNSS")
+    _pdf_fname = f"GeoSatPlan_Elaborat_{_safe_pdf_fn}_{pdf_ctx['plan_date']}.pdf"
+    _sel_ids_snap = list(selected_ids)
+    _ctx_snap = dict(pdf_ctx)
+    _lang_snap = str(lang)
 
-                    pdf_bytes = build_gnss_pdf_elaborat(pdf_ctx, selected_sections=selected_ids, lang=lang)
-                    safe_fn = transliterate_slovenian_filename(pdf_ctx["project_name"], max_len=40, default="GNSS")
-                    st.session_state[state_bytes_k] = pdf_bytes
-                    st.session_state[state_fname_k] = f"GeoSatPlan_Elaborat_{safe_fn}_{pdf_ctx['plan_date']}.pdf"
-                except Exception as _pdf_exc:
-                    st.error(f"Napaka pri generiranju PDF elaborata: {_pdf_exc}")
+    def _lazy_build_pdf() -> bytes:
+        return build_gnss_pdf_elaborat(_ctx_snap, selected_sections=_sel_ids_snap, lang=_lang_snap)
 
-    ready_pdf = st.session_state.get(state_bytes_k)
-    if isinstance(ready_pdf, (bytes, bytearray)) and len(ready_pdf) > 100:
-        kb_sz = len(ready_pdf) / 1024.0
-        with gc2:
-            st.download_button(
-                f"{t('pdf_elab_dl_btn', lang=lang)} ({kb_sz:.0f} KB)",
-                data=bytes(ready_pdf),
-                file_name=str(st.session_state.get(state_fname_k) or "GeoSatPlan_Elaborat.pdf"),
-                mime="application/pdf",
-                type="secondary",
-                width="stretch",
-                key=f"{key_prefix}_elab_dl_btn",
-            )
+    st.download_button(
+        "📄 Prenesi PDF elaborat (.pdf)" if lang == "sl" else "📄 Download PDF Report (.pdf)",
+        data=_lazy_build_pdf,
+        file_name=_pdf_fname,
+        mime="application/pdf",
+        type="primary",
+        width="stretch",
+        key=f"{key_prefix}_elab_1click_dl_btn",
+        help=(
+            "En klik samodejno ustvari in prenese A4 geodetski elaborat z vsemi izbranimi poglavji."
+            if lang == "sl"
+            else "One click generates and immediately downloads the A4 geodetic PDF report with all selected sections."
+        ),
+    )
 
 
 @st.fragment
@@ -28646,10 +28659,20 @@ def main() -> None:
                 _t_gnss_start = time.perf_counter()
                 _req_tiles_run = list(_tile_inf.get("required_tiles") or ([_tile_inf["tile_code"]] if _tile_inf.get("tile_code") else []))
                 _n_req_tiles_run = max(1, len(_req_tiles_run))
-                _init_est_s = (
-                    4.0
+                _base_est_s = (
+                    5.0
                     if (_photo_sky_res_run is not None and _photo_analysis_mode_run == "photo_only")
-                    else (6.0 + 4.5 * _n_req_tiles_run if (_lidar_auto_toggle and _tile_inf["in_slovenia"] and not _lidar_files) else 10.0)
+                    else (
+                        8.0 + 4.5 * _n_req_tiles_run + 8.0 + 5.0
+                        if (_lidar_auto_toggle and _tile_inf["in_slovenia"] and not _lidar_files)
+                        else 14.0
+                    )
+                )
+                _hist_est_s = st.session_state.get("_gnss_eta_hist_s")
+                _init_est_s = (
+                    0.55 * float(_hist_est_s) + 0.45 * _base_est_s
+                    if (isinstance(_hist_est_s, (int, float)) and _hist_est_s > 2.0 and not (_photo_sky_res_run is not None and _photo_analysis_mode_run == "photo_only"))
+                    else _base_est_s
                 )
                 _prog_bar = st.progress(0.05)
                 _prog_meta_slot = st.empty()
@@ -28662,10 +28685,14 @@ def main() -> None:
                     elapsed = max(0.0, time.perf_counter() - _t_gnss_start)
                     if f_clamped >= 0.99:
                         eta_s = 0.0
-                    elif f_clamped >= 0.18 and elapsed >= 1.2:
-                        eta_s = max(1.0, elapsed * (1.0 - f_clamped) / max(0.08, f_clamped))
                     else:
-                        eta_s = max(1.0, _init_est_s * (1.0 - f_clamped))
+                        est_rem_prior = max(1.0, _init_est_s - elapsed)
+                        if f_clamped >= 0.25 and elapsed >= 3.0:
+                            est_rem_rate = max(1.0, elapsed * (1.0 - f_clamped) / max(0.10, f_clamped))
+                            w_rate = min(0.85, max(0.0, (f_clamped - 0.25) / 0.55))
+                            eta_s = (1.0 - w_rate) * est_rem_prior + w_rate * est_rem_rate
+                        else:
+                            eta_s = est_rem_prior
 
                     if f_clamped < 0.24:
                         step_txt = (
@@ -28805,6 +28832,13 @@ def main() -> None:
                         unsafe_allow_html=True,
                     )
                     _total_dt = time.perf_counter() - _t_gnss_start
+                    if _total_dt >= 2.0 and not (_photo_sky_res_run is not None and _photo_analysis_mode_run == "photo_only"):
+                        _prev_h = st.session_state.get("_gnss_eta_hist_s")
+                        st.session_state["_gnss_eta_hist_s"] = (
+                            0.6 * float(_prev_h) + 0.4 * _total_dt
+                            if isinstance(_prev_h, (int, float)) and _prev_h > 2.0
+                            else float(_total_dt)
+                        )
                     _prog_bar.progress(1.0, text=("100 % — Zaključeno" if lang == "sl" else "100% — Complete"))
                     _prog_meta_slot.caption(
                         f"⏱️ Skupni čas izračuna: {_total_dt:.1f} s"

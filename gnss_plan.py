@@ -17,6 +17,7 @@ import gc
 import json
 import math
 import re
+import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Sequence
@@ -3800,18 +3801,46 @@ def run_gnss_mission_plan(
             target_epsg=target_epsg,
         )
 
+    import concurrent.futures as _cf_hb
+
+    def _run_with_heartbeat(fn, *, start_frac: float, end_frac: float, expected_s: float, msg_box: list[str]):
+        """Run a blocking network/compute step in a worker thread while ticking _prog every 0.5 s."""
+        t0_hb = time.perf_counter()
+        with _cf_hb.ThreadPoolExecutor(max_workers=1) as _ex_hb:
+            fut = _ex_hb.submit(fn)
+            while True:
+                done_s, _ = _cf_hb.wait({fut}, timeout=0.5)
+                if done_s:
+                    return fut.result()
+                dt_hb = max(0.0, time.perf_counter() - t0_hb)
+                # Asymptotic approach toward end_frac so progress ticks smoothly without stalling or overshooting
+                frac_now = start_frac + (end_frac - start_frac) * (1.0 - math.exp(-dt_hb / max(2.0, expected_s)))
+                _prog(frac_now, msg_box[0])
+
     if not is_photo_only and lidar_data is None and auto_fetch_lidar:
         try:
             from lidar_gurs import fetch_arso_lidar_tiles
 
-            _prog(0.28, "2/4 Prenašam GURS/ARSO LiDAR liste (vzporedno) in Copernicus DEM...")
-            auto_res = fetch_arso_lidar_tiles(
-                lat_deg,
-                lon_deg,
-                radius_m=350.0,
-                res_m=2.0,
-                timeout_s=45.0,
-                progress_cb=lambda m: _prog(0.38, m),
+            _lidar_msg_box = ["2/4 Prenašam GURS/ARSO LiDAR liste (vzporedno) in Copernicus DEM..."]
+            _prog(0.22, _lidar_msg_box[0])
+
+            def _lidar_cb(m: str) -> None:
+                if m:
+                    _lidar_msg_box[0] = str(m)
+
+            auto_res = _run_with_heartbeat(
+                lambda: fetch_arso_lidar_tiles(
+                    lat_deg,
+                    lon_deg,
+                    radius_m=350.0,
+                    res_m=2.0,
+                    timeout_s=45.0,
+                    progress_cb=_lidar_cb,
+                ),
+                start_frac=0.22,
+                end_frac=0.44,
+                expected_s=14.0,
+                msg_box=_lidar_msg_box,
             )
             if isinstance(auto_res, dict) and auto_res.get("ok"):
                 lidar_data = auto_res
@@ -3851,8 +3880,15 @@ def run_gnss_mission_plan(
     }
     if dem_future is not None:
         try:
-            _prog(0.46, "Zaključujem relief Copernicus DEM 30 m (5 km okolica)...")
-            terrain_mask, dem_h_m, dem_ok, dem_ov_info = dem_future.result(timeout=45.0)
+            _dem_msg = "Zaključujem relief Copernicus DEM 30 m (5 km okolica)..."
+            _prog(0.45, _dem_msg)
+            t0_dem = time.perf_counter()
+            while True:
+                done_d, _ = _cf_hb.wait({dem_future}, timeout=0.5)
+                if done_d or (time.perf_counter() - t0_dem) > 45.0:
+                    break
+                _prog(min(0.49, 0.45 + 0.04 * (1.0 - math.exp(-(time.perf_counter() - t0_dem) / 4.0))), _dem_msg)
+            terrain_mask, dem_h_m, dem_ok, dem_ov_info = dem_future.result(timeout=1.0)
             if station_height_override_m is None and dem_ok:
                 h_station_m = float(dem_h_m)
         except Exception:
@@ -3894,23 +3930,29 @@ def run_gnss_mission_plan(
         and lidar_data.get("ndsm_grid") is not None
     )
     if (use_s2_obstacles or has_valid_lidar) and not is_photo_only:
-        _prog(
-            0.42,
+        _s2_msg_box = [
             "Združujem GURS LiDAR (2 m nDSM) z ažurnim OSM in Sentinel-2..."
             if has_valid_lidar
-            else "Analiziram zadnji Sentinel-2 (10 m) za gozd in stavbe (350 m okolica)...",
-        )
-        s2_info = fetch_sentinel2_obstacle_mask(
-            lat_deg,
-            lon_deg,
-            ant_height_m=ant_height_m,
-            canopy_h_m=canopy_h_m,
-            building_h_m=building_h_m,
-            radius_m=350.0,
-            target_epsg=target_epsg,
-            lidar_data=lidar_data if has_valid_lidar else None,
-            lidar_dynamic_update=bool(lidar_dynamic_update),
-            use_ortho_ml=bool(use_ortho_ml),
+            else "Analiziram zadnji Sentinel-2 (10 m) za gozd in stavbe (350 m okolica)..."
+        ]
+        _prog(0.50, _s2_msg_box[0])
+        s2_info = _run_with_heartbeat(
+            lambda: fetch_sentinel2_obstacle_mask(
+                lat_deg,
+                lon_deg,
+                ant_height_m=ant_height_m,
+                canopy_h_m=canopy_h_m,
+                building_h_m=building_h_m,
+                radius_m=350.0,
+                target_epsg=target_epsg,
+                lidar_data=lidar_data if has_valid_lidar else None,
+                lidar_dynamic_update=bool(lidar_dynamic_update),
+                use_ortho_ml=bool(use_ortho_ml),
+            ),
+            start_frac=0.50,
+            end_frac=0.74,
+            expected_s=10.0,
+            msg_box=_s2_msg_box,
         )
         # If Sentinel-2 STAC failed but GURS LiDAR is available, run LiDAR + OSM fusion directly!
         if not s2_info.get("ok") and has_valid_lidar and lidar_data is not None:
@@ -4722,15 +4764,23 @@ def compute_open_sky_suitability_grid(
             np.maximum(theta_max, th, out=theta_max)
         cos2_sum += np.cos(theta_max) ** 2
 
-    svf_grid = np.clip((100.0 / float(n_dirs)) * cos2_sum, 0.0, 100.0).astype(np.float32)
+    svf_raw_grid = np.clip((100.0 / float(n_dirs)) * cos2_sum, 0.0, 100.0).astype(np.float32)
+    svf_grid = svf_raw_grid.copy()
 
-    # Cap ONLY dense forest interiors (class 1) and real building footprints (class 2) at <= 34% (Crimson).
-    # Open pitches, athletic tracks, roads, and plazas keep their true physical 16-direction horizon SVF!
+    # Identify elevated buildings / roofs separately so flat warehouses & roofs are NEVER mistaken for open ground!
+    roof_mask = (obs_cls == 2) & (obs_h > np.float32(2.0))
+    if osm_bldg_h_arr is not None and np.asarray(osm_bldg_h_arr).shape == obs_h.shape:
+        roof_mask = roof_mask | (np.asarray(osm_bldg_h_arr, dtype=np.float32) > np.float32(2.0))
+    # Also catch flat elevated non-vegetation structures in LiDAR nDSM (> 2.5 m) even if missing from OSM
+    if prebuilt_obs_h is not None:
+        roof_mask = roof_mask | ((obs_cls != 1) & (obs_h > np.float32(2.5)))
+
+    # Cap dense forest interiors (class 1) and building footprints (class 2) at <= 34% for ground SVF
     if osm_available:
-        inside_obs = (obs_cls == 1) | (obs_cls == 2)
+        inside_obs = (obs_cls == 1) | (obs_cls == 2) | roof_mask
     else:
         is_bldg_footprint = (obs_cls == 2) & (np.isfinite(ndbi) & (ndbi > 0.0))
-        inside_obs = (obs_cls == 1) | is_bldg_footprint
+        inside_obs = (obs_cls == 1) | is_bldg_footprint | roof_mask
     if np.any(inside_obs):
         svf_grid[inside_obs] = np.minimum(svf_grid[inside_obs], np.float32(34.0))
 
@@ -4742,21 +4792,34 @@ def compute_open_sky_suitability_grid(
     sta_obs = round(100.0 - sta_svf, 1)
     sta_cls = 1 if sta_svf >= 75.0 else (2 if sta_svf >= 45.0 else 3)
 
+    # Radial distance grid for smooth circular disk clipping (eliminates harsh rectangular seams across fields)
+    xx, yy = np.meshgrid(xv, yv)
+    de = xx - float(station_e)
+    dn = yy - float(station_n)
+    dist = np.hypot(de, dn)
+    half_span_m = 0.5 * min(
+        abs(float(np.max(xv) - np.min(xv))) if xv.size > 1 else 700.0,
+        abs(float(np.max(yv) - np.min(yv))) if yv.size > 1 else 700.0,
+    )
+    disk_r_m = min(350.0, max(50.0, half_span_m))
+    in_disk = dist <= disk_r_m
+    feather_alpha = np.clip((disk_r_m - dist) / 14.0, 0.0, 1.0).astype(np.float32)
+
     suit_cls = np.zeros(ndvi.shape, dtype=np.uint8)
-    suit_cls[valid & (svf_grid >= 75.0)] = 1
-    suit_cls[valid & (svf_grid >= 45.0) & (svf_grid < 75.0)] = 2
-    suit_cls[valid & (svf_grid < 45.0)] = 3
+    ground_valid = valid & in_disk & (~roof_mask)
+    suit_cls[ground_valid & (svf_grid >= 75.0)] = 1
+    suit_cls[ground_valid & (svf_grid >= 45.0) & (svf_grid < 75.0)] = 2
+    suit_cls[ground_valid & (svf_grid < 45.0)] = 3
+    suit_cls[valid & in_disk & roof_mask] = 4  # Building / roof (not a ground station)
 
     nearest_open: dict[str, Any] | None = None
     min_target_svf = max(75.0, sta_svf + 5.0)
-    if np.any(svf_grid >= min_target_svf):
-        xx, yy = np.meshgrid(xv, yv)
-        de = xx - float(station_e)
-        dn = yy - float(station_n)
-        dist = np.hypot(de, dn)
-        open_mask = valid & (svf_grid >= min_target_svf) & (dist >= 15.0) & (dist <= 150.0)
+    # Strictly exclude buildings/roofs & elevated obstacles so recommended station ALWAYS lands on ground!
+    ground_cand_ok = valid & (~roof_mask) & (obs_h <= np.float32(1.5))
+    if np.any(ground_cand_ok & (svf_grid >= min_target_svf)):
+        open_mask = ground_cand_ok & (svf_grid >= min_target_svf) & (dist >= 15.0) & (dist <= 150.0)
         if not np.any(open_mask):
-            open_mask = valid & (svf_grid >= min_target_svf) & (dist >= 15.0) & (dist <= 350.0)
+            open_mask = ground_cand_ok & (svf_grid >= min_target_svf) & (dist >= 15.0) & (dist <= disk_r_m)
         if np.any(open_mask):
             # Evaluate top 24 closest open-sky candidates for optical 3-state LoS back to target station
             cand_ys, cand_xs = np.nonzero(open_mask)
@@ -4831,17 +4894,35 @@ def compute_open_sky_suitability_grid(
                         "los_label_en": los_lbl_en,
                     }
 
-    # Build crisp high-contrast RGBA suitability PNG (Cyan / Yellow / Crimson) for Leaflet
+    # Build crisp high-contrast circular RGBA suitability PNGs:
+    # (A) Default ground-only (roofs rendered as unmistakable slate-hatched #334155)
     rgba = np.zeros((*suit_cls.shape, 4), dtype=np.uint8)
     rgba[suit_cls == 1] = [0, 212, 255, 220]     # Cyan #00D4FF — Open Sky (SVF >= 75%)
     rgba[suit_cls == 2] = [250, 204, 21, 220]    # Yellow #FACC15 — Marginal (45% <= SVF < 75%)
     rgba[suit_cls == 3] = [225, 29, 72, 225]     # Crimson #E11D48 — Obstructed (SVF < 45%)
+    if np.any(suit_cls == 4):
+        rgba[suit_cls == 4] = [51, 65, 85, 205]  # Slate #334155 — Building / Roof (not ground station)
+        rr_h, cc_h = np.indices(suit_cls.shape)
+        hatch_m = (suit_cls == 4) & (((rr_h + cc_h) % 4) == 0)
+        rgba[hatch_m] = [100, 116, 139, 220]     # Subtle diagonal hatch lines on roofs
+    rgba[..., 3] = np.clip(rgba[..., 3].astype(np.float32) * feather_alpha, 0.0, 255.0).astype(np.uint8)
+
+    # (B) Optional rooftop-SVF enabled overlay (shows raw rooftop SVF for rooftop monuments/antennas)
+    rgba_roofs = np.zeros((*suit_cls.shape, 4), dtype=np.uint8)
+    m_v_disk = valid & in_disk
+    rgba_roofs[m_v_disk & (svf_raw_grid >= 75.0)] = [0, 212, 255, 220]
+    rgba_roofs[m_v_disk & (svf_raw_grid >= 45.0) & (svf_raw_grid < 75.0)] = [250, 204, 21, 220]
+    rgba_roofs[m_v_disk & (svf_raw_grid < 45.0)] = [225, 29, 72, 225]
+    rgba_roofs[..., 3] = np.clip(rgba_roofs[..., 3].astype(np.float32) * feather_alpha, 0.0, 255.0).astype(np.uint8)
+
     # Ensure north-up orientation for Leaflet ImageOverlay
     if yv.size > 1 and yv[0] < yv[-1]:
         rgba_out = rgba[::-1, :, :]
+        rgba_roofs_out = rgba_roofs[::-1, :, :]
         rgb_out = rgb_u8[::-1, :, :] if rgb_u8 is not None else None
     else:
         rgba_out = rgba
+        rgba_roofs_out = rgba_roofs
         rgb_out = rgb_u8
 
     from PIL import Image
@@ -4852,7 +4933,14 @@ def compute_open_sky_suitability_grid(
         max_dim=350,
         resample=Image.Resampling.NEAREST,
     )
+    rgba_roofs_sharp = _resize_rgba_to_bounds(
+        rgba_roofs_out,
+        min_dim=284,
+        max_dim=350,
+        resample=Image.Resampling.NEAREST,
+    )
     open_sky_uri = _rgba_to_png_data_uri(rgba_sharp)
+    open_sky_with_roofs_uri = _rgba_to_png_data_uri(rgba_roofs_sharp)
     final_s2_rgb_uri = s2_rgb_overlay_uri or (
         _rgba_to_jpeg_or_png_data_uri(
             _resize_rgba_to_bounds(rgb_out, min_dim=284, max_dim=360, resample=Image.Resampling.LANCZOS),
@@ -4876,7 +4964,9 @@ def compute_open_sky_suitability_grid(
     n_valid = max(1, int(np.count_nonzero(suit_cls > 0)))
     return {
         "svf_pct_grid": svf_grid,
+        "svf_raw_pct_grid": svf_raw_grid,
         "suitability_cls": suit_cls,
+        "roof_mask": roof_mask,
         "station_svf_pct": sta_svf,
         "station_obstruction_pct": sta_obs,
         "station_cls": sta_cls,
@@ -4884,8 +4974,10 @@ def compute_open_sky_suitability_grid(
         "open_pct": round(100.0 * float(np.count_nonzero(suit_cls == 1)) / n_valid, 1),
         "marginal_pct": round(100.0 * float(np.count_nonzero(suit_cls == 2)) / n_valid, 1),
         "obstructed_pct": round(100.0 * float(np.count_nonzero(suit_cls == 3)) / n_valid, 1),
+        "building_pct": round(100.0 * float(np.count_nonzero(suit_cls == 4)) / n_valid, 1),
         "nearest_open_point": nearest_open,
         "open_sky_overlay_uri": open_sky_uri,
+        "open_sky_overlay_with_roofs_uri": open_sky_with_roofs_uri,
         "s2_rgb_overlay_uri": final_s2_rgb_uri,
         "worldcover_overlay_uri": final_worldcover_uri,
         "ndvi_overlay_uri": final_ndvi_uri,

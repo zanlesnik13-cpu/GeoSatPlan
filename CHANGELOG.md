@@ -26,6 +26,25 @@ Kronološki pregled razvoja geodetske spletne platforme **GeoSat Plan**, urejen 
 
 ---
 
+## [2026-12-29] — Ločeno maskiranje streh v SVF, enoklikni PDF elaborat, 0,5 s ETA vrstica napredka in ohranitev zooma karte
+
+### Dodano (`Added`)
+- **Ločeno maskiranje stavb/streh v sloju SVF + stikalo za strešna stojišča (`gnss_plan.py`, `app.py`):** piksli stavb in ravnih streh (`obs_cls == 2` / `osm_bldg > 2 m` / povišane nevegetacijske strukture LiDAR `nDSM > 2,5 m`) se privzeto izrišejo s temno sivo diagonalno šrafuro (`#334155`, razred 4 — *Stavba / streha, ni talno stojišče*), dodano pa je stikalo `🏢 Prikaži SVF tudi na strehah stavb` (privzeto izklopljeno) za uporabnike, ki načrtujejo strešne GNSS točke.
+
+### Izboljšano (`Changed / Improved`)
+- **Krožni izrez SVF sloja (`r = 350 m`) in zaščita predlagane točke na tleh (`gnss_plan.py`, `app.py`):** SVF `ImageOverlay` je po novem gladko obrezan v krog z mehkim 14 m robom (brez ostrih pravokotnih rezov čez polja), kandidatna polja za *Predlagano najboljšo odprto točko* pa strogo izključujejo strehe (`~roof_mask & obs_h <= 1,5 m`).
+- **Enoklikni prenos PDF elaborata (`app.py`):** dvokorakovni gumb (*Generiraj* → *Prenesi*) je zamenjan z enojnim `st.download_button("📄 Prenesi PDF elaborat (.pdf)", data=callable)` (leni klic brez upočasnjevanja ponovnih izrisov).
+- **Izboljšana berljivost `Slika 1` Skyplota v ozkih mestnih kanjonih (`pdf_elaborat.py`):** nežno krožno glajenje izrisane obrobe maske ovir (brez vpliva na dejanske geodetske matrike), tanjše tirnice (`lw=1,2`), večkandidatno razmikanje PRN oznak v ozkem zenitu ter širši izris (`width_mm=124`).
+
+### Popravljeno (`Fixed`)
+- **Zamrznjena vrstica napredka (`0 s`) in nerealna `ETA` (`gnss_plan.py`, `app.py`):** dolgi omrežni klici (LiDAR, Copernicus DEM, OSM/Sentinel-2) se zdaj spremljajo z zanko `concurrent.futures.wait(..., timeout=0.5)` z `0,5 s` osveževanjem pretečenega časa, začetna `ETA` pa uporablja realistično oceno + glajeno zgodovino v `st.session_state`.
+- **Skok zooma karte na `5 km` ob preklopu na `Ortofoto GURS (0,25 m)` (`map_overlay.py`, `app.py`):** odstranjena omejitev `max_zoom=11` na spodnji satelitski podlagi (zdaj `max_zoom=21`, `max_native_zoom=18` na vseh podlagah), tako da Leafletov `_updateZoomLevels()` pri menjavi podlag nikoli več ne zmanjša zooma na `11`.
+
+### Prizadeti moduli (`Modules`)
+- `gnss_plan.py`, `pdf_elaborat.py`, `map_overlay.py`, `app.py`, `CHANGELOG.md`
+
+---
+
 ## [2026-12-29] — Čist PDF Skyplot (±60 min + PRN), 360° `.zip` SMTP/gost uvoz, sloj LiDAR na karti, GURS DOF & SIGNAL
 
 ### Dodano (`Added`)
