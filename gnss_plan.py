@@ -1477,20 +1477,35 @@ def compute_dynamic_change_detection(
         & (ndvi < np.float32(ndvi_thresh))
     )
 
-    new_building_mask = (
-        np.isfinite(ndbi)
-        & np.isfinite(ndvi)
-        & (ndbi > np.float32(0.12))
-        & (ndvi < np.float32(0.18))
-        & (~is_osm_bldg)
-        & (~(np.isfinite(meta_h) & (meta_h >= 2.0)))
-    )
-
     xv = np.asarray(x_coords, dtype=np.float64)
     yv = np.asarray(y_coords, dtype=np.float64)
     dx_m = abs(float(np.median(np.diff(xv)))) if xv.size > 1 else 5.0
     dy_m = abs(float(np.median(np.diff(yv)))) if yv.size > 1 else 5.0
     cell_area_m2 = max(1.0, dx_m * dy_m)
+
+    new_building_mask = (
+        np.isfinite(ndbi)
+        & np.isfinite(ndvi)
+        & (ndbi > np.float32(0.20))
+        & (ndvi < np.float32(0.12))
+        & (~is_osm_bldg)
+        & (~(np.isfinite(meta_h) & (meta_h >= 2.0)))
+    )
+    if np.any(new_building_mask):
+        try:
+            from scipy.ndimage import binary_opening, label as _nd_lbl_cd
+
+            opened_nb = binary_opening(new_building_mask)
+            lbl_nb, n_nb = _nd_lbl_cd(opened_nb)
+            min_px_nb = max(2, int(math.ceil(60.0 / cell_area_m2)))
+            clean_nb = np.zeros_like(new_building_mask, dtype=bool)
+            for _cid in range(1, int(n_nb) + 1):
+                _cm = lbl_nb == _cid
+                if int(np.sum(_cm)) >= min_px_nb:
+                    clean_nb |= _cm
+            new_building_mask = clean_nb
+        except Exception:
+            pass
 
     if xv.size == shape[1] and yv.size == shape[0]:
         xx, yy = np.meshgrid(xv, yv)
@@ -1680,11 +1695,11 @@ def compute_lidar_dynamic_fusion(
                         continue
                     p_mask = poly_id_grid == pid
                     p_total = int(np.sum(p_mask))
-                    if p_total == 0:
+                    if p_total < 4:
                         continue
                     p_valid = p_mask & lidar_valid
                     # Never flag buildings outside LiDAR tile coverage
-                    if int(np.sum(p_valid)) < max(1, int(math.ceil(0.5 * p_total))):
+                    if int(np.sum(p_valid)) < max(3, int(math.ceil(0.6 * p_total))):
                         continue
                     eval_m = p_valid
                     if binary_erosion is not None and p_total >= 9:
@@ -1692,7 +1707,8 @@ def compute_lidar_dynamic_fusion(
                         if np.any(eroded):
                             eval_m = eroded
                     p85_ndsm = float(np.percentile(fused_h[eval_m], 85.0))
-                    if p85_ndsm < 2.2:
+                    p95_ndsm = float(np.percentile(fused_h[eval_m], 95.0))
+                    if p85_ndsm < 1.8 and p95_ndsm < 2.5:
                         h_val = float(osm_polys_metric[int(pid) - 1][1] or 9.0)
                         inj_h = np.float32(h_val if h_val >= 2.5 else 9.0)
                         new_building_mask[p_valid] = True
@@ -1713,10 +1729,10 @@ def compute_lidar_dynamic_fusion(
             for cid in range(1, int(n_comp) + 1):
                 c_mask = lbl_grid == cid
                 c_total = int(np.sum(c_mask))
-                if c_total == 0:
+                if c_total < 4:
                     continue
                 c_valid = c_mask & lidar_valid
-                if int(np.sum(c_valid)) < max(1, int(math.ceil(0.5 * c_total))):
+                if int(np.sum(c_valid)) < max(3, int(math.ceil(0.6 * c_total))):
                     continue
                 eval_m = c_valid
                 if binary_erosion is not None and c_total >= 9:
@@ -1724,7 +1740,8 @@ def compute_lidar_dynamic_fusion(
                     if np.any(eroded):
                         eval_m = eroded
                 p85_ndsm = float(np.percentile(fused_h[eval_m], 85.0))
-                if p85_ndsm < 2.2:
+                p95_ndsm = float(np.percentile(fused_h[eval_m], 95.0))
+                if p85_ndsm < 1.8 and p95_ndsm < 2.5:
                     inj_h = np.where(osm_bldg[c_valid] >= 2.5, osm_bldg[c_valid], np.float32(9.0))
                     new_building_mask[c_valid] = True
                     fused_h[c_valid] = np.maximum(fused_h[c_valid], inj_h)
@@ -1836,6 +1853,19 @@ def compute_lidar_dynamic_fusion(
         if has_any_change
         else None
     )
+    lidar_overlay_uri: str | None = None
+    try:
+        from lidar_gurs import build_lidar_relief_ndsm_overlay_png
+
+        lidar_overlay_uri = build_lidar_relief_ndsm_overlay_png(
+            lidar_data.get("dmr_grid"),
+            lidar_data.get("ndsm_grid"),
+            lidar_data.get("valid_mask"),
+            res_m=float(lidar_data.get("res_m", 2.0)),
+            y_coords=yv,
+        )
+    except Exception:
+        lidar_overlay_uri = None
 
     summary = {
         "lidar_active": True,
@@ -1870,6 +1900,7 @@ def compute_lidar_dynamic_fusion(
         "cleared_canopy_mask": cleared_canopy_mask,
         "demolished_building_mask": demolished_building_mask,
         "change_overlay_uri": overlay_uri,
+        "lidar_overlay_uri": lidar_overlay_uri,
         "summary": summary,
     }
 
@@ -3015,6 +3046,8 @@ def fetch_sentinel2_obstacle_mask(
                 prebuilt_obs_cls: np.ndarray | None = None
                 change_overlay_uri: str | None = None
                 change_overlay_bounds: list[list[float]] | None = None
+                lidar_overlay_uri: str | None = None
+                lidar_overlay_bounds: list[list[float]] | None = None
                 meta_canopy_eff: np.ndarray | None = None
 
                 if lidar_ok and lidar_data is not None:
@@ -3086,12 +3119,14 @@ def fetch_sentinel2_obstacle_mask(
                     new_building_mask = lf["new_building_mask"]
                     change_det = lf["summary"]
                     change_overlay_uri = lf["change_overlay_uri"]
+                    lidar_overlay_uri = lf.get("lidar_overlay_uri")
                     lc_source = change_det["canopy_source"]
                     min_dist_eff = 2.0
                     sw_lon2, sw_lat2 = transform_coords(float(np.min(x_eff)), float(np.min(y_eff)), target_epsg, EPSG_WGS84)
                     ne_lon2, ne_lat2 = transform_coords(float(np.max(x_eff)), float(np.max(y_eff)), target_epsg, EPSG_WGS84)
                     open_sky_bounds_eff = [[float(sw_lat2), float(sw_lon2)], [float(ne_lat2), float(ne_lon2)]]
                     change_overlay_bounds = open_sky_bounds_eff if change_overlay_uri else None
+                    lidar_overlay_bounds = open_sky_bounds_eff if lidar_overlay_uri else None
                     osm_bldg_h_5m = osm_bldg_h_eff
                     osm_tree_h_5m = osm_tree_h_eff
 
@@ -3371,6 +3406,8 @@ def fetch_sentinel2_obstacle_mask(
                     "obs_cls": obs_cls,
                     "prebuilt_obs_h": prebuilt_obs_h,
                     "lidar_active": lidar_ok,
+                    "lidar_overlay_uri": lidar_overlay_uri,
+                    "lidar_overlay_bounds_4326": lidar_overlay_bounds,
                     "change_overlay_uri": change_overlay_uri,
                     "change_overlay_bounds_4326": change_overlay_bounds,
                     "ortho_ml_info": ortho_ml_info if not lidar_ok else {},
@@ -3936,6 +3973,8 @@ def run_gnss_mission_plan(
                     "obs_cls": oc_fb,
                     "prebuilt_obs_h": lf_fb["obs_h"],
                     "lidar_active": True,
+                    "lidar_overlay_uri": lf_fb.get("lidar_overlay_uri"),
+                    "lidar_overlay_bounds_4326": bnds2 if lf_fb.get("lidar_overlay_uri") else None,
                     "change_overlay_uri": lf_fb["change_overlay_uri"],
                     "change_overlay_bounds_4326": bnds2 if lf_fb["change_overlay_uri"] else None,
                     "open_sky_bounds_4326": bnds2,
@@ -4423,6 +4462,8 @@ def run_gnss_mission_plan(
         "lidar_tiles_loaded": lidar_tiles_loaded,
         "lidar_fallback_note_sl": lidar_fallback_note_sl,
         "lidar_fallback_note_en": lidar_fallback_note_en,
+        "lidar_overlay_uri": s2_info.get("lidar_overlay_uri"),
+        "lidar_overlay_bounds_4326": s2_info.get("lidar_overlay_bounds_4326"),
         "change_overlay_uri": s2_info.get("change_overlay_uri"),
         "change_overlay_bounds_4326": s2_info.get("change_overlay_bounds_4326"),
         "ortho_ml_info": s2_info.get("ortho_ml_info"),

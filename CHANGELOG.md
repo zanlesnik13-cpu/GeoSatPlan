@@ -26,6 +26,28 @@ Kronološki pregled razvoja geodetske spletne platforme **GeoSat Plan**, urejen 
 
 ---
 
+## [2026-12-29] — Čist PDF Skyplot (±60 min + PRN), 360° `.zip` SMTP/gost uvoz, sloj LiDAR na karti, GURS DOF & SIGNAL
+
+### Dodano (`Added`)
+- **Opcijsko pošiljanje 360° `.zip` paketa z resnično MIME priponko prek SMTP (`ar_skyview.py`, `app.py`):** dodane funkcije `is_smtp_configured()`, `build_360_package_email_message(...)` in `send_360_package_email_smtp(...)` ter razširljivo polje `📧 Pošlji .zip paket na e-pošto` z jasnim pojasnilom o omejitvi `mailto:` kadar SMTP ni nastavljen.
+- **Viden uvoz 360° terenskega paketa (`.zip`) tudi za goste (`app.py`):** dodan `st.file_uploader` (`📂 Uvozi 360° terenski paket (.zip) s telefona`) neposredno na vrh razdelka *Shranjeni terenski zajemi* pred preverjanjem prazne galerije, kar omogoča takojšen uvoz in prenos v `📍 Ena točka`.
+- **Sloj `🗻 GURS/ARSO LiDAR (1 m relief / nDSM)` na Leaflet karti (`lidar_gurs.py`, `gnss_plan.py`, `app.py`):** dodana funkcija `build_lidar_relief_ndsm_overlay_png(...)` (hillshade + višinsko obarvani objekti nDSM), ki se ob aktivnem LiDAR-ju samodejno doda kot preklopljiv sloj v `LayerControl`.
+
+### Izboljšano (`Changed / Improved`)
+- **Pregleden PDF polarni Skyplot (`pdf_elaborat.py`):** namesto prenatrpanih 24-urnih sledi zdaj izriše čisto okno `±60 min` okoli sredine optimalnega termina #1 (ali referenčne epohe) s prelomi krivulj čez `0°/360°` in ob prekinitvi vidnosti, poudarjenimi pikami satelitov (`s=45`) z neprekrivajočimi PRN oznakami (`G12`, `E05`, `R08`, `C19`) in umirjenim senčenjem ovir (`alpha=0.22`).
+- **Transliteracija šumnikov v imenu PDF elaborata (`pdf_elaborat.py`, `app.py`):** dodana funkcija `transliterate_slovenian_filename(...)` (`č→c, š→s, ž→z`), da `GNSS stojišče` postane `..._GNSS_stojisce_...pdf`.
+- **Visokokontrastne oznake `Postaje SIGNAL (GURS)` (`app.py`):** zamenjani bledi krožci z izrazitimi `DivIcon` rumenimi trikotniki in temno značko `SIGNAL · <koda> (<razdalja> km)`.
+- **Dvosmerna razlaga sloja `Zaznane spremembe` (`app.py`):** posodobljene oznake slojev v `LayerControl` in opis pod karto (*Novogradnja (oranžna): prej ni bilo → sedaj je · Posek/odstranitev (rumena): prej je bilo → sedaj ni več*).
+
+### Popravljeno (`Fixed`)
+- **Prazne bele ploščice GURS DOF ob oddaljitvi (`map_overlay.py`):** `add_gurs_dof_basemap` zdaj uporablja `min_zoom=12`, `fmt="image/png"`, `transparent=True` ter nizkopovečavno satelitsko podlago Esri (`max_zoom=11`) spodaj, da oddaljitev na 10–20 km nikoli več ne prikaže praznega belega platna.
+- **Zaostreni pragovi zaznave sprememb (`gnss_plan.py`):** v `compute_dynamic_change_detection` zaostreni pragovi (`NDBI > 0.20`, `NDVI < 0.12`, `binary_opening`, min. površina komponente `>= 60 m²`), v `fuse_lidar_with_osm_and_s2` pa zahteve `p_total >= 4`, `p85 < 1.8 m` in `p95 < 2.5 m`, kar odpravlja lažne oranžne površine na asfaltu in stadionih.
+
+### Prizadeti moduli (`Modules`)
+- `pdf_elaborat.py`, `ar_skyview.py`, `lidar_gurs.py`, `map_overlay.py`, `gnss_plan.py`, `app.py`, `CHANGELOG.md`
+
+---
+
 ## [2026-12-29] — Popravek `NameError` (`import time`) in popolna statična revizija nedefiniranih simbolov (`F821`/`F823`)
 
 ### Popravljeno (`Fixed`)

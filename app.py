@@ -10993,7 +10993,7 @@ def _build_mp_combined_map(
             opacity=0.82,
             zindex=280,
             show=False,
-            name="🟠 Zaznane spremembe (novogradnje / poseki)" if lang == "sl" else "🟠 Detected Changes (new buildings / felling)",
+            name="🟠 Zaznane spremembe (oranžna: novogradnje · rumena: poseki)" if lang == "sl" else "🟠 Detected Changes (orange: new buildings · yellow: felling)",
         ).add_to(m_res)
 
     # 3D Tachymetry Line-of-Sight sightlines (solid green = clear, dashed amber = under canopy, dashed red = solid blocked)
@@ -12586,6 +12586,53 @@ def _render_ws_gnss_ar_skyview_mode(
                     key="ar_export_360_pkg_dl_btn",
                 )
 
+            with st.expander(
+                "📧 Pošlji .zip paket na e-pošto (neobvezno)"
+                if lang == "sl"
+                else "📧 Send .zip package via email (optional)",
+                expanded=False,
+            ):
+                _smtp_ok = hasattr(_ar_mod, "is_smtp_configured") and _ar_mod.is_smtp_configured()
+                if _smtp_ok:
+                    _em_c1, _em_c2 = st.columns([1.8, 1.0], vertical_alignment="bottom")
+                    with _em_c1:
+                        _to_email = st.text_input(
+                            "E-poštni naslov prejemnika" if lang == "sl" else "Recipient email address",
+                            placeholder="ime.priimek@primer.si",
+                            key="ar_export_360_smtp_to",
+                        )
+                    with _em_c2:
+                        if st.button(
+                            "📤 Pošlji .zip" if lang == "sl" else "📤 Send .zip",
+                            type="secondary",
+                            width="stretch",
+                            disabled=(len(_g360_zip_bytes) == 0),
+                            key="ar_export_360_smtp_send_btn",
+                        ):
+                            _em_res = _ar_mod.send_360_package_email_smtp(
+                                to_email=_to_email,
+                                zip_bytes=_g360_zip_bytes,
+                                zip_filename=_g360_zip_fname,
+                                station_lat=_g360_lat,
+                                station_lon=_g360_lon,
+                                svf_pct=float(g360_cur.get("svf_pct", 100.0)),
+                                lang=lang,
+                            )
+                            if _em_res.get("ok"):
+                                st.success(_em_res.get("message", ""))
+                            else:
+                                st.error(_em_res.get("message", ""))
+                else:
+                    st.info(
+                        "Brskalniške povezave `mailto:` iz varnostnih razlogov ne morejo samodejno pripeti datotek `.zip`. "
+                        "Za prenos na računalnik kliknite **📦 Prenesi 360° terenski paket (.zip)** (shrani se v mapo *Datoteke / Files* na telefonu, nato jo priložite v e-pošto ali naložite spodaj). "
+                        "Če želite neposredno pošiljanje iz aplikacije, v `st.secrets` dodajte `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER` in `SMTP_PASSWORD`."
+                        if lang == "sl"
+                        else "Browser `mailto:` links cannot attach `.zip` files for security reasons. "
+                        "Click **📦 Download 360° field package (.zip)** to save to your phone's *Files* folder and attach manually, "
+                        "or configure `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, and `SMTP_PASSWORD` in Streamlit Secrets for 1-click email delivery."
+                    )
+
             _dome_pano = g360_cur.get("stitched_panorama_clean") or pano_bytes
             if _dome_pano:
                 _render_interactive_360_dome_viewer(
@@ -12608,6 +12655,71 @@ def _render_ws_gnss_ar_skyview_mode(
     if not logged_username:
         st.caption(f"ℹ️ {t('ar_guest_note', lang=lang)}")
 
+    # Prominent 360° .zip field package importer (ALWAYS visible — works for guests too!)
+    _imp_zip_gal = st.file_uploader(
+        "📂 Uvozi 360° terenski paket (.zip) s telefona (deluje tudi kot gost)"
+        if lang == "sl"
+        else "📂 Import 360° field package (.zip) from phone (works for guests too)",
+        type=["zip"],
+        key="ws4_ar_gallery_import_360_zip",
+        help=(
+            "Naložite datoteko geosat_360_*.zip, shranjeno na terenu. Takoj se prikažejo panorama, maska ovir, GPS, SVF in gumb za prenos v Eno točko."
+            if lang == "sl"
+            else "Upload a geosat_360_*.zip package captured in the field to immediately load panorama, obstacle mask, GPS, SVF, and 1-click handoff to Single Point."
+        ),
+    )
+    if _imp_zip_gal is not None:
+        _gal_zip_sig = (getattr(_imp_zip_gal, "name", ""), int(getattr(_imp_zip_gal, "size", 0) or 0))
+        if st.session_state.get("_ws4_ar_gallery_last_zip_sig") != _gal_zip_sig:
+            try:
+                _pkg_loaded = _ar_mod.load_360_field_package_zip(_imp_zip_gal.getvalue())
+                if _pkg_loaded.get("ok"):
+                    _sec_photos = []
+                    for _s_item in _pkg_loaded.get("raw_sectors") or []:
+                        _sec_photos.append(
+                            {
+                                "name": _s_item.get("name", "sector.jpg"),
+                                "bytes": _s_item.get("bytes", b""),
+                                "azimuth_deg": float(_s_item.get("azimuth_deg", 0.0)),
+                                "pitch_deg": float(_s_item.get("pitch_deg", _pkg_loaded.get("pitch_deg", 34.0))),
+                                "hfov_deg": float(_s_item.get("hfov_deg", _pkg_loaded.get("hfov_deg", 68.0))),
+                            }
+                        )
+                    st.session_state["ws4_ar_guided360_res"] = {
+                        "ok": True,
+                        "lat": _pkg_loaded["lat"],
+                        "lon": _pkg_loaded["lon"],
+                        "alt_m": _pkg_loaded.get("alt_m", 300.0),
+                        "planned_date": _pkg_loaded.get("planned_date") or planned_date_str,
+                        "svf_pct": _pkg_loaded["svf_pct"],
+                        "mean_obstacle_elev_deg": _pkg_loaded["mean_obstacle_elev_deg"],
+                        "covered_azimuth_deg": _pkg_loaded["covered_azimuth_deg"],
+                        "hfov_deg": _pkg_loaded["hfov_deg"],
+                        "pitch_deg": _pkg_loaded["pitch_deg"],
+                        "horizon_deg": _pkg_loaded["horizon_deg"],
+                        "stitched_panorama_clean": _pkg_loaded.get("panorama_360_bytes", b""),
+                        "stitched_panorama_overlay": _pkg_loaded.get("panorama_360_overlay_bytes", b""),
+                        "polar_preview": _pkg_loaded.get("polar_skyplot_bytes", b""),
+                        "photos_for_office": _sec_photos,
+                        "captured_count": len(_sec_photos),
+                        "source_package": True,
+                    }
+                    st.session_state["_ws5_imported_360_pkg"] = _pkg_loaded
+                    st.session_state["gnss_sta_lat"] = round(float(_pkg_loaded["lat"]), 6)
+                    st.session_state["gnss_sta_lon"] = round(float(_pkg_loaded["lon"]), 6)
+                    st.session_state["gnss_map_ver"] = int(st.session_state.get("gnss_map_ver", 0)) + 1
+                    st.session_state["_ws4_ar_gallery_last_zip_sig"] = _gal_zip_sig
+                    st.success(
+                        f"✅ 360° paket uvožen (SVF {_pkg_loaded['svf_pct']:.1f} %, GPS {_pkg_loaded['lat']:.5f}°, {_pkg_loaded['lon']:.5f}°). Oglejte si rezultat zgoraj!"
+                        if lang == "sl"
+                        else f"✅ 360° package imported (SVF {_pkg_loaded['svf_pct']:.1f}%, GPS {_pkg_loaded['lat']:.5f}°, {_pkg_loaded['lon']:.5f}°). View results above!"
+                    )
+                    st.rerun()
+                else:
+                    st.error(str(_pkg_loaded.get("message") or "Neveljaven 360° ZIP paket."))
+            except Exception as _imp_exc:
+                st.error(f"Napaka pri uvozu 360° paketa: {_imp_exc}")
+
     captures = _ar_mod.list_field_captures(
         username=logged_username or None,
         guest_store=guest_store,
@@ -12622,9 +12734,9 @@ def _render_ws_gnss_ar_skyview_mode(
 
     if not captures:
         st.info(
-            "Še ni shranjenih terenskih zajemov. Kliknite **📸 Zajemi in shrani v projekt** v zgornjem AR oknu."
+            "Še ni shranjenih terenskih zajemov. Kliknite **📸 Zajemi in shrani v projekt** v zgornjem AR oknu ali uvozite 360° paket `.zip` zgoraj."
             if lang == "sl"
-            else "No field captures saved yet. Click **📸 Capture & save to project** in the AR viewport above."
+            else "No field captures saved yet. Click **📸 Capture & save to project** in the AR viewport above or import a 360° `.zip` package above."
         )
         return
 
@@ -14107,6 +14219,18 @@ def _build_gnss_open_sky_folium_map(
             name="🌲 Višina krošenj (Meta/WRI 1 m)" if lang == "sl" else "🌲 Canopy Height (Meta/WRI 1 m)",
         ).add_to(m_sky)
 
+    lidar_ov_uri = gnss_res.get("lidar_overlay_uri") or (s2_inf.get("lidar_overlay_uri") if isinstance(s2_inf, dict) else None)
+    lidar_ov_bnds = gnss_res.get("lidar_overlay_bounds_4326") or (s2_inf.get("lidar_overlay_bounds_4326") if isinstance(s2_inf, dict) else None) or open_sky_bnds
+    if lidar_ov_uri and lidar_ov_bnds:
+        folium.raster_layers.ImageOverlay(
+            image=lidar_ov_uri,
+            bounds=lidar_ov_bnds,
+            opacity=0.80,
+            zindex=275,
+            show=False,
+            name="🗻 GURS/ARSO LiDAR (1 m relief / nDSM)" if lang == "sl" else "🗻 GURS/ARSO LiDAR (1 m relief / nDSM)",
+        ).add_to(m_sky)
+
     ch_ov_uri = gnss_res.get("change_overlay_uri") or (s2_inf.get("change_overlay_uri") if isinstance(s2_inf, dict) else None)
     ch_ov_bnds = gnss_res.get("change_overlay_bounds_4326") or (s2_inf.get("change_overlay_bounds_4326") if isinstance(s2_inf, dict) else None) or open_sky_bnds
     if ch_ov_uri and ch_ov_bnds:
@@ -14116,7 +14240,11 @@ def _build_gnss_open_sky_folium_map(
             opacity=0.82,
             zindex=320,
             show=False,
-            name="🟠 Zaznane spremembe (novogradnje / poseki)" if lang == "sl" else "🟠 Detected Changes (new buildings / felling)",
+            name=(
+                "🟠 Zaznane spremembe (oranžna: novogradnje · rumena: poseki)"
+                if lang == "sl"
+                else "🟠 Detected Changes (orange: new buildings · yellow: felling)"
+            ),
         ).add_to(m_sky)
 
     ml_ov_uri = gnss_res.get("ortho_ml_overlay_uri") or (s2_inf.get("ortho_ml_overlay_uri") if isinstance(s2_inf, dict) else None)
@@ -14311,15 +14439,33 @@ def _build_gnss_open_sky_folium_map(
 
         fg_sig = folium.FeatureGroup(name=t("fc_signal_layer_name", lang=lang), show=False)
         for _sst in _SIGNAL_STATIONS:
-            folium.CircleMarker(
-                location=[float(_sst["lat"]), float(_sst["lon"])],
-                radius=6,
-                color="#0F766E",
-                weight=2,
-                fill=True,
-                fill_color="#14B8A6",
-                fill_opacity=0.85,
-                tooltip=f"📡 SIGNAL {_sst['name']} ({_sst['code']})",
+            _s_lat = float(_sst["lat"])
+            _s_lon = float(_sst["lon"])
+            _dlat_r = math.radians(_s_lat - sta_lat)
+            _dlon_r = math.radians(_s_lon - sta_lon)
+            _ha = (
+                math.sin(_dlat_r / 2.0) ** 2
+                + math.cos(math.radians(sta_lat)) * math.cos(math.radians(_s_lat)) * math.sin(_dlon_r / 2.0) ** 2
+            )
+            _s_dist_km = 6371.0 * 2.0 * math.atan2(math.sqrt(_ha), math.sqrt(max(0.0, 1.0 - _ha)))
+            _s_code = html.escape(str(_sst.get("code") or _sst.get("name") or "SIG"))
+            _s_name = html.escape(str(_sst.get("name") or _s_code))
+            folium.Marker(
+                location=[_s_lat, _s_lon],
+                tooltip=f"📡 SIGNAL · {_s_name} ({_s_code}) — {_s_dist_km:.1f} km",
+                icon=folium.DivIcon(
+                    icon_size=(140, 26),
+                    icon_anchor=(10, 13),
+                    html=(
+                        '<div style="display:inline-flex;align-items:center;gap:5px;white-space:nowrap;">'
+                        '<span style="width:0;height:0;border-left:8px solid transparent;border-right:8px solid transparent;'
+                        'border-bottom:15px solid #FACC15;filter:drop-shadow(0 0 2px #0F172A) drop-shadow(0 0 2px #FFFFFF);"></span>'
+                        f'<span style="background:#0F172A;color:#F8FAFC;border:1.5px solid #00E5FF;border-radius:6px;'
+                        f'padding:1px 6px;font-size:10.5px;font-weight:700;letter-spacing:0.2px;'
+                        f'box-shadow:0 2px 6px rgba(0,0,0,0.55);">SIGNAL · {_s_code} ({_s_dist_km:.1f} km)</span>'
+                        "</div>"
+                    ),
+                ),
             ).add_to(fg_sig)
         fg_sig.add_to(m_sky)
     except Exception:
@@ -14830,6 +14976,13 @@ def _render_gnss_open_sky_map_fragment(
             ch_msg = str(ch_det.get("warning_sl" if lang == "sl" else "warning_en") or "").strip()
             if ch_msg:
                 st.info(f"🔄 {ch_msg}")
+        _ch_ov_uri_cap = gnss_res.get("change_overlay_uri") or (s2_inf.get("change_overlay_uri") if isinstance(s2_inf, dict) else None)
+        if _ch_ov_uri_cap:
+            st.caption(
+                "🟠 **Novogradnja (oranžna):** prej ni bilo → sedaj je  ·  🟡 **Posek / odstranitev (rumena):** prej je bilo → sedaj ni več *(sloj vklopite v zgornjem desnem meniju karte)*."
+                if lang == "sl"
+                else "🟠 **New building (orange):** absent before → present now  ·  🟡 **Felling / removal (yellow):** present before → absent now *(toggle layer in top-right map control)*."
+            )
         _ml_inf = gnss_res.get("ortho_ml_info") or (s2_inf.get("ortho_ml_info") if isinstance(s2_inf, dict) else None)
         if isinstance(_ml_inf, dict) and _ml_inf.get("ok"):
             _ml_cnt = int(_ml_inf.get("ml_extra_building_count") or 0)
@@ -16029,7 +16182,7 @@ def _render_gnss_rinex_validation_tab(
                 opacity=0.80,
                 zindex=320,
                 show=False,
-                name="🟠 Zaznane spremembe (novogradnje / poseki)" if lang == "sl" else "🟠 Detected Changes (new buildings / felling)",
+                name="🟠 Zaznane spremembe (oranžna: novogradnje · rumena: poseki)" if lang == "sl" else "🟠 Detected Changes (orange: new buildings · yellow: felling)",
             ).add_to(m_rnx)
 
         _popup_rnx = (
@@ -17433,8 +17586,10 @@ def _render_gnss_pdf_elaborat_panel(
                 else "Preparing A4 PDF report (~2–4 s)..."
             ):
                 try:
+                    from pdf_elaborat import transliterate_slovenian_filename
+
                     pdf_bytes = build_gnss_pdf_elaborat(pdf_ctx, selected_sections=selected_ids, lang=lang)
-                    safe_fn = re.sub(r"[^A-Za-z0-9_.-]+", "_", pdf_ctx["project_name"])[:40] or "GNSS"
+                    safe_fn = transliterate_slovenian_filename(pdf_ctx["project_name"], max_len=40, default="GNSS")
                     st.session_state[state_bytes_k] = pdf_bytes
                     st.session_state[state_fname_k] = f"GeoSatPlan_Elaborat_{safe_fn}_{pdf_ctx['plan_date']}.pdf"
                 except Exception as _pdf_exc:

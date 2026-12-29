@@ -1804,3 +1804,86 @@ def build_change_overlay_png(
     im.save(buf, format="PNG", optimize=True)
     b64 = base64.b64encode(buf.getvalue()).decode("ascii")
     return f"data:image/png;base64,{b64}"
+
+
+def build_lidar_relief_ndsm_overlay_png(
+    dmr_grid: np.ndarray | None,
+    ndsm_grid: np.ndarray | None,
+    valid_mask: np.ndarray | None = None,
+    *,
+    res_m: float = 2.0,
+    y_coords: np.ndarray | None = None,
+) -> str | None:
+    """Build a crisp grayscale hillshade + nDSM height-tinted RGBA PNG data URI for Leaflet ImageOverlay."""
+    ref = ndsm_grid if ndsm_grid is not None else dmr_grid
+    if ref is None:
+        return None
+    ref_arr = np.asarray(ref, dtype=np.float32)
+    if ref_arr.ndim != 2 or ref_arr.shape[0] < 2 or ref_arr.shape[1] < 2:
+        return None
+
+    h, w = ref_arr.shape
+    ndsm = (
+        np.where(np.isfinite(ndsm_grid), np.asarray(ndsm_grid, dtype=np.float32), 0.0)
+        if ndsm_grid is not None
+        else np.zeros((h, w), dtype=np.float32)
+    )
+    if dmr_grid is not None and np.asarray(dmr_grid).shape == (h, w):
+        dmr = np.asarray(dmr_grid, dtype=np.float32)
+        med_dmr = float(np.nanmedian(dmr)) if np.any(np.isfinite(dmr)) else 0.0
+        dmr = np.where(np.isfinite(dmr), dmr, med_dmr)
+        surf = dmr + np.clip(ndsm, 0.0, 80.0)
+    else:
+        surf = np.clip(ndsm, 0.0, 80.0)
+
+    if valid_mask is not None and np.asarray(valid_mask).shape == (h, w):
+        v_mask = np.asarray(valid_mask, dtype=bool)
+    else:
+        v_mask = np.isfinite(ref_arr)
+
+    if not np.any(v_mask):
+        return None
+
+    # Compute crisp NW hillshade (azimuth 315°, altitude 45°) on DMP = DMR + nDSM
+    step_m = max(0.5, float(res_m))
+    dy, dx = np.gradient(surf, step_m, step_m)
+    slope = np.arctan(np.hypot(dx, dy) * 1.4)
+    aspect = np.arctan2(-dx, dy)
+    az_rad = math.radians(315.0)
+    alt_rad = math.radians(45.0)
+    hs = (
+        np.sin(alt_rad) * np.cos(slope)
+        + np.cos(alt_rad) * np.sin(slope) * np.cos(az_rad - aspect)
+    )
+    hs_u8 = np.clip(hs * 255.0, 28.0, 245.0).astype(np.float32)
+
+    # Subtle height tinting for above-ground objects (nDSM >= 2 m): buildings & canopy stand out over gray relief
+    r = hs_u8.copy()
+    g = hs_u8.copy()
+    b = hs_u8.copy()
+
+    elev_norm = np.clip((ndsm - 2.0) / 20.0, 0.0, 1.0)
+    obj_m = (ndsm >= 2.0) & v_mask
+    if np.any(obj_m):
+        # Blend cool-cyan (low 2-6m) -> amber/coral (tall 10-25m+) with hillshade preserved
+        r[obj_m] = np.clip(0.55 * hs_u8[obj_m] + 0.45 * (55.0 + 200.0 * elev_norm[obj_m]), 0.0, 255.0)
+        g[obj_m] = np.clip(0.55 * hs_u8[obj_m] + 0.45 * (195.0 - 95.0 * elev_norm[obj_m]), 0.0, 255.0)
+        b[obj_m] = np.clip(0.55 * hs_u8[obj_m] + 0.45 * (225.0 - 175.0 * elev_norm[obj_m]), 0.0, 255.0)
+
+    rgba = np.zeros((h, w, 4), dtype=np.uint8)
+    rgba[..., 0] = r.astype(np.uint8)
+    rgba[..., 1] = g.astype(np.uint8)
+    rgba[..., 2] = b.astype(np.uint8)
+    rgba[..., 3] = np.where(v_mask, 225, 0).astype(np.uint8)
+
+    if y_coords is not None and len(y_coords) > 1 and float(y_coords[0]) < float(y_coords[-1]):
+        rgba = rgba[::-1, :, :]
+
+    from PIL import Image
+
+    im = Image.fromarray(rgba, mode="RGBA")
+    buf = io.BytesIO()
+    im.save(buf, format="PNG", optimize=True)
+    b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+    return f"data:image/png;base64,{b64}"
+

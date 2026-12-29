@@ -1209,3 +1209,179 @@ def build_dome_viewer_html(
 </html>"""
 
 
+def _get_smtp_config() -> dict[str, Any] | None:
+    """Read optional SMTP settings from environment variables or st.secrets."""
+    def _read_key(k: str) -> str:
+        val = os.environ.get(k, "")
+        if val:
+            return str(val).strip()
+        try:
+            import streamlit as _st
+            if hasattr(_st, "secrets") and k in _st.secrets:
+                return str(_st.secrets[k]).strip()
+        except Exception:
+            pass
+        return ""
+
+    host = _read_key("SMTP_HOST")
+    user = _read_key("SMTP_USER")
+    password = _read_key("SMTP_PASSWORD")
+    port_raw = _read_key("SMTP_PORT") or "587"
+    from_addr = _read_key("SMTP_FROM") or user
+    if not (host and user and password):
+        return None
+    try:
+        port = int(port_raw)
+    except Exception:
+        port = 587
+    return {
+        "host": host,
+        "port": port,
+        "user": user,
+        "password": password,
+        "from_addr": from_addr,
+    }
+
+
+def is_smtp_configured() -> bool:
+    """Return True if SMTP_HOST, SMTP_USER, and SMTP_PASSWORD are configured."""
+    return _get_smtp_config() is not None
+
+
+def build_360_package_email_message(
+    to_email: str,
+    zip_bytes: bytes,
+    zip_filename: str,
+    *,
+    station_lat: float | None = None,
+    station_lon: float | None = None,
+    svf_pct: float | None = None,
+    from_email: str | None = None,
+    lang: str = "sl",
+):
+    """Build a standard MIME multipart EmailMessage with the 360° field .zip package attached."""
+    from email.message import EmailMessage
+
+    msg = EmailMessage()
+    sender = str(from_email or "noreply@geosatplan.local").strip()
+    recipient = str(to_email or "").strip()
+    msg["From"] = sender
+    msg["To"] = recipient
+    if lang == "sl":
+        msg["Subject"] = f"GeoSat Plan — 360° terenski paket ({zip_filename})"
+        lines = [
+            "Pozdravljeni,",
+            "",
+            f"v priponki je 360° terenski paket ({zip_filename}) iz aplikacije GeoSat Plan.",
+        ]
+        if station_lat is not None and station_lon is not None:
+            lines.append(f"Koordinate stojišča (WGS84): {station_lat:.6f}°, {station_lon:.6f}°")
+        if svf_pct is not None:
+            lines.append(f"Odprtost neba (SVF): {svf_pct:.1f} %")
+        lines.extend(
+            [
+                "",
+                "Paket lahko v pisarni uvozite neposredno v GeoSat Plan (GNSS planiranje -> Terenski AR SkyView -> Uvozi 360° terenski paket .zip).",
+            ]
+        )
+    else:
+        msg["Subject"] = f"GeoSat Plan — 360° Field Package ({zip_filename})"
+        lines = [
+            "Hello,",
+            "",
+            f"Attached is your 360° field package ({zip_filename}) from GeoSat Plan.",
+        ]
+        if station_lat is not None and station_lon is not None:
+            lines.append(f"Station coordinates (WGS84): {station_lat:.6f}°, {station_lon:.6f}°")
+        if svf_pct is not None:
+            lines.append(f"Sky View Factor (SVF): {svf_pct:.1f}%")
+        lines.extend(
+            [
+                "",
+                "You can import this package directly in GeoSat Plan (GNSS Planning -> Field AR SkyView -> Import 360° field package .zip).",
+            ]
+        )
+    msg.set_content("\n".join(lines))
+    msg.add_attachment(
+        bytes(zip_bytes),
+        maintype="application",
+        subtype="zip",
+        filename=str(zip_filename or "geosat_360_package.zip"),
+    )
+    return msg
+
+
+def send_360_package_email_smtp(
+    to_email: str,
+    zip_bytes: bytes,
+    zip_filename: str,
+    *,
+    station_lat: float | None = None,
+    station_lon: float | None = None,
+    svf_pct: float | None = None,
+    lang: str = "sl",
+) -> dict[str, Any]:
+    """Send the 360° .zip package as a real MIME attachment using configured SMTP credentials."""
+    import smtplib
+
+    cfg = _get_smtp_config()
+    if not cfg:
+        return {
+            "ok": False,
+            "message": (
+                "SMTP strežnik ni nastavljen (manjkajo SMTP_HOST, SMTP_USER, SMTP_PASSWORD v Secrets)."
+                if lang == "sl"
+                else "SMTP server is not configured (missing SMTP_HOST, SMTP_USER, SMTP_PASSWORD in Secrets)."
+            ),
+        }
+    recipient = str(to_email or "").strip()
+    if "@" not in recipient or "." not in recipient.split("@")[-1]:
+        return {
+            "ok": False,
+            "message": ("Vnesite veljaven e-poštni naslov." if lang == "sl" else "Please enter a valid email address."),
+        }
+    if not zip_bytes:
+        return {
+            "ok": False,
+            "message": ("ZIP paket je prazen." if lang == "sl" else "ZIP package is empty."),
+        }
+    try:
+        msg = build_360_package_email_message(
+            to_email=recipient,
+            zip_bytes=zip_bytes,
+            zip_filename=zip_filename,
+            station_lat=station_lat,
+            station_lon=station_lon,
+            svf_pct=svf_pct,
+            from_email=cfg["from_addr"],
+            lang=lang,
+        )
+        if int(cfg["port"]) == 465:
+            with smtplib.SMTP_SSL(cfg["host"], int(cfg["port"]), timeout=15) as srv:
+                srv.login(cfg["user"], cfg["password"])
+                srv.send_message(msg)
+        else:
+            with smtplib.SMTP(cfg["host"], int(cfg["port"]), timeout=15) as srv:
+                srv.starttls()
+                srv.login(cfg["user"], cfg["password"])
+                srv.send_message(msg)
+        return {
+            "ok": True,
+            "message": (
+                f"Paket {zip_filename} je bil uspešno poslan na {recipient}."
+                if lang == "sl"
+                else f"Package {zip_filename} was sent to {recipient}."
+            ),
+        }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "message": (
+                f"Pošiljanje e-pošte ni uspelo: {exc}"
+                if lang == "sl"
+                else f"Failed to send email: {exc}"
+            ),
+        }
+
+
+
