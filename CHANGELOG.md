@@ -26,6 +26,18 @@ Kronološki pregled razvoja geodetske spletne platforme **GeoSat Plan**, urejen 
 
 ---
 
+## [2026-12-29] — Obnovitev čistega kvadratnega `±350 m` SVF sloja (brez temno sivih blokov streh) in uskladitev praga `45 %`
+
+### Popravljeno (`Fixed`)
+- **Obnovljen čist kvadratni `±350 m` SVF sloj (`gnss_plan.py`, `app.py`):** odstranjena krožna maska (`r = 350 m`) in privzeti pikselasti temno sivi bloki streh (`#334155`), da karta znova prikazuje neprekinjeno celotno `±350 m` območje v 3 jasnih barvah (odprto nebo `≥ 75 %`, delno ovirano `45–75 %`, ovirano `< 45 %`).
+- **Usklajen prag SVF brez vrzeli `45–50 %` (`app.py`):** poenoten prag za večpotje (`svf_v < 45.0`) s 3-razredno legendo SVF (vsota razredov = `100 %`).
+- **Ohranjene vse dobre izboljšave:** enoklikni prenos PDF elaborata + dodelan `Slika 1` Skyplot, `0,5 s` vrstica napredka/ETA, ohranitev zooma karte pri menjavi podlag ter notranje talno filtriranje za *Predlagano najboljšo odprto točko* (nikoli ne pristane na strehi).
+
+### Prizadeti moduli (`Modules`)
+- `gnss_plan.py`, `app.py`, `CHANGELOG.md`
+
+---
+
 ## [2026-12-29] — Ločeno maskiranje streh v SVF, enoklikni PDF elaborat, 0,5 s ETA vrstica napredka in ohranitev zooma karte
 
 ### Dodano (`Added`)

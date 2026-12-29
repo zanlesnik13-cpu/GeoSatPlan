@@ -13996,7 +13996,7 @@ def _render_gnss_strategy_card(gnss_res: dict[str, Any], *, lang: str = "sl") ->
     if not isinstance(strat, dict):
         kp_i = gnss_res.get("kp_info") or fetch_noaa_kp_index()
         svf_v = float(g_sum.get("svf_pct", 100.0 - float(g_sum.get("obstacle_blocked_pct", 0.0))))
-        mp_v = "Visoko" if svf_v < 50.0 else ("Zmerno" if svf_v < 75.0 else "Nizko")
+        mp_v = "Visoko" if svf_v < 45.0 else ("Zmerno" if svf_v < 75.0 else "Nizko")
         mean_p = g_sum.get("mean_pdop_real", 2.0)
         strat = recommend_gnss_survey_strategy(
             svf_pct=svf_v,
@@ -14189,24 +14189,18 @@ def _build_gnss_open_sky_folium_map(
             name="🌿 Vegetacija (Sentinel-2 NDVI)" if lang == "sl" else "🌿 Vegetation (Sentinel-2 NDVI)",
         ).add_to(m_sky)
 
-    _svf_ov_img = (
-        (os_inf.get("open_sky_overlay_with_roofs_uri") or os_inf.get("open_sky_overlay_uri"))
-        if (isinstance(os_inf, dict) and show_roof_svf)
-        else (os_inf.get("open_sky_overlay_uri") if isinstance(os_inf, dict) else None)
-    )
-    if _svf_ov_img and open_sky_bnds:
+    if isinstance(os_inf, dict) and open_sky_bnds and os_inf.get("open_sky_overlay_uri"):
         folium.raster_layers.ImageOverlay(
-            image=_svf_ov_img,
+            image=os_inf["open_sky_overlay_uri"],
             bounds=open_sky_bnds,
             opacity=layer_op,
             zindex=300,
             show=bool(show_open_sky),
-            name="🩵 Območje odprtega neba (r = 350 m)" if lang == "sl" else "🩵 GNSS Open-Sky Suitability (r = 350 m)",
+            name="🩵 Območje odprtega neba (±350 m)" if lang == "sl" else "🩵 GNSS Open-Sky Suitability (±350 m)",
         ).add_to(m_sky)
-        # Smooth circular 350 m boundary matching the circularly clipped SVF disk (no harsh rectangular cutoff)
-        folium.Circle(
-            location=[sta_lat, sta_lon],
-            radius=350,
+        # Subtle dashed cyan border outlining the ±350 m Open-Sky analysis zone
+        folium.Rectangle(
+            bounds=open_sky_bnds,
             color="#00D4FF",
             weight=1.6,
             opacity=0.85,
@@ -14914,8 +14908,8 @@ def _render_gnss_open_sky_map_fragment(
             )
         return
 
-    # Compact opacity slider + rooftop SVF toggle above Leaflet map
-    c_op, c_roof, c_hint = st.columns([1.05, 1.05, 1.4], vertical_alignment="center")
+    # Compact opacity slider above Leaflet map (all overlays + basemaps toggle natively in LayerControl)
+    c_op, c_hint = st.columns([1.15, 1.85], vertical_alignment="center")
     with c_op:
         open_sky_opacity_pct = st.slider(
             "Prosojnost slojev [%]" if lang == "sl" else "Layer opacity [%]",
@@ -14924,17 +14918,6 @@ def _render_gnss_open_sky_map_fragment(
             value=45,
             step=5,
             key=f"{key_prefix}_map_open_sky_opacity",
-        )
-    with c_roof:
-        show_roof_svf = st.checkbox(
-            "🏢 Prikaži SVF tudi na strehah stavb" if lang == "sl" else "🏢 Show SVF on building roofs",
-            value=False,
-            key=f"{key_prefix}_map_show_roof_svf",
-            help=(
-                "Privzeto so strehe stavb (iz GURS/ARSO LiDAR + OSM) ločeno označene s temno sivo šrafuro, da jih ne zamenjate za talna stojišča. Vklopite za strešne GNSS točke/antene."
-                if lang == "sl"
-                else "By default, building roofs (from GURS/ARSO LiDAR + OSM) are masked in dark slate so they are not mistaken for ground stations. Enable for rooftop GNSS monuments."
-            ),
         )
     with c_hint:
         st.caption(
@@ -14947,7 +14930,6 @@ def _render_gnss_open_sky_map_fragment(
         gnss_res,
         chosen_ep_idx=int(default_ep_idx),
         show_open_sky=True,
-        show_roof_svf=bool(show_roof_svf),
         extra_layer="none",
         open_sky_opacity_pct=int(open_sky_opacity_pct),
         lang=lang,
@@ -14957,7 +14939,7 @@ def _render_gnss_open_sky_map_fragment(
 
     dot_style = "display:inline-block;width:11px;height:11px;border-radius:50%;vertical-align:middle;margin-right:4px;border:1px solid rgba(15,23,42,0.25);"
 
-    # Compact high-contrast legend matching Cyan / Yellow / Crimson / Slate-Roof overlay + dynamic model source badge
+    # Compact high-contrast legend matching Cyan / Yellow / Crimson overlay + dynamic model source badge
     near_pt = os_inf.get("nearest_open_point") if isinstance(os_inf, dict) else None
     ch_det = gnss_res.get("change_detection") or (s2_inf.get("change_detection") if isinstance(s2_inf, dict) else None)
     dyn_caption = ""
@@ -14967,13 +14949,6 @@ def _render_gnss_open_sky_map_fragment(
         dyn_caption = f"{'Model ovir' if lang == 'sl' else 'Obstacle model'}: {lc_src_lbl}"
     if isinstance(os_inf, dict):
         lc_badge = f" · {html.escape(dyn_caption)}" if dyn_caption else ""
-        bldg_pct_v = float(os_inf.get("building_pct", 0.0) or 0.0)
-        roof_badge = (
-            f' · <span style="{dot_style}background:#334155;"></span>'
-            f'{"Stavba / streha (ni talno stojišče)" if lang == "sl" else "Building / roof (non-ground)"}: <b>{bldg_pct_v:.1f} %</b>'
-            if (not show_roof_svf and bldg_pct_v > 0.0)
-            else ""
-        )
         st.markdown(
             f'<div style="font-size:12.5px;color:#334155;margin:4px 0 8px 0;line-height:1.5;">'
             f'<span style="{dot_style}background:#00D4FF;"></span>'
@@ -14982,7 +14957,7 @@ def _render_gnss_open_sky_map_fragment(
             f'{"Delno ovirano (45–75%)" if lang == "sl" else "Marginal (45–75%)"}: <b>{float(os_inf.get("marginal_pct", 0.0)):.1f} %</b> · '
             f'<span style="{dot_style}background:#E11D48;"></span>'
             f'{"Ovirano (< 45%)" if lang == "sl" else "Obstructed (< 45%)"}: <b>{float(os_inf.get("obstructed_pct", 0.0)):.1f} %</b>'
-            f'{roof_badge}{lc_badge} · 🔵 GPS · 🔴 GLONASS · 🟡 Galileo · 🟢 BeiDou</div>',
+            f'{lc_badge} · 🔵 GPS · 🔴 GLONASS · 🟡 Galileo · 🟢 BeiDou</div>',
             unsafe_allow_html=True,
         )
         if isinstance(ch_det, dict) and ch_det.get("lidar_active"):

@@ -4764,23 +4764,22 @@ def compute_open_sky_suitability_grid(
             np.maximum(theta_max, th, out=theta_max)
         cos2_sum += np.cos(theta_max) ** 2
 
-    svf_raw_grid = np.clip((100.0 / float(n_dirs)) * cos2_sum, 0.0, 100.0).astype(np.float32)
-    svf_grid = svf_raw_grid.copy()
+    svf_grid = np.clip((100.0 / float(n_dirs)) * cos2_sum, 0.0, 100.0).astype(np.float32)
 
-    # Identify elevated buildings / roofs separately so flat warehouses & roofs are NEVER mistaken for open ground!
+    # Identify elevated buildings / roofs internally so recommended ground station NEVER lands on a rooftop
     roof_mask = (obs_cls == 2) & (obs_h > np.float32(2.0))
     if osm_bldg_h_arr is not None and np.asarray(osm_bldg_h_arr).shape == obs_h.shape:
         roof_mask = roof_mask | (np.asarray(osm_bldg_h_arr, dtype=np.float32) > np.float32(2.0))
-    # Also catch flat elevated non-vegetation structures in LiDAR nDSM (> 2.5 m) even if missing from OSM
     if prebuilt_obs_h is not None:
         roof_mask = roof_mask | ((obs_cls != 1) & (obs_h > np.float32(2.5)))
 
-    # Cap dense forest interiors (class 1) and building footprints (class 2) at <= 34% for ground SVF
+    # Cap ONLY dense forest interiors (class 1) and real building footprints (class 2) at <= 34% (Crimson).
+    # Open pitches, athletic tracks, roads, and plazas keep their true physical 16-direction horizon SVF!
     if osm_available:
-        inside_obs = (obs_cls == 1) | (obs_cls == 2) | roof_mask
+        inside_obs = (obs_cls == 1) | (obs_cls == 2)
     else:
         is_bldg_footprint = (obs_cls == 2) & (np.isfinite(ndbi) & (ndbi > 0.0))
-        inside_obs = (obs_cls == 1) | is_bldg_footprint | roof_mask
+        inside_obs = (obs_cls == 1) | is_bldg_footprint
     if np.any(inside_obs):
         svf_grid[inside_obs] = np.minimum(svf_grid[inside_obs], np.float32(34.0))
 
@@ -4792,25 +4791,16 @@ def compute_open_sky_suitability_grid(
     sta_obs = round(100.0 - sta_svf, 1)
     sta_cls = 1 if sta_svf >= 75.0 else (2 if sta_svf >= 45.0 else 3)
 
-    # Radial distance grid for smooth circular disk clipping (eliminates harsh rectangular seams across fields)
+    # Full square ±350 m 3-class SVF partition (100% contiguous: >= 75%, 45–75%, < 45%)
+    suit_cls = np.zeros(ndvi.shape, dtype=np.uint8)
+    suit_cls[valid & (svf_grid >= 75.0)] = 1
+    suit_cls[valid & (svf_grid >= 45.0) & (svf_grid < 75.0)] = 2
+    suit_cls[valid & (svf_grid < 45.0)] = 3
+
     xx, yy = np.meshgrid(xv, yv)
     de = xx - float(station_e)
     dn = yy - float(station_n)
     dist = np.hypot(de, dn)
-    half_span_m = 0.5 * min(
-        abs(float(np.max(xv) - np.min(xv))) if xv.size > 1 else 700.0,
-        abs(float(np.max(yv) - np.min(yv))) if yv.size > 1 else 700.0,
-    )
-    disk_r_m = min(350.0, max(50.0, half_span_m))
-    in_disk = dist <= disk_r_m
-    feather_alpha = np.clip((disk_r_m - dist) / 14.0, 0.0, 1.0).astype(np.float32)
-
-    suit_cls = np.zeros(ndvi.shape, dtype=np.uint8)
-    ground_valid = valid & in_disk & (~roof_mask)
-    suit_cls[ground_valid & (svf_grid >= 75.0)] = 1
-    suit_cls[ground_valid & (svf_grid >= 45.0) & (svf_grid < 75.0)] = 2
-    suit_cls[ground_valid & (svf_grid < 45.0)] = 3
-    suit_cls[valid & in_disk & roof_mask] = 4  # Building / roof (not a ground station)
 
     nearest_open: dict[str, Any] | None = None
     min_target_svf = max(75.0, sta_svf + 5.0)
@@ -4819,7 +4809,7 @@ def compute_open_sky_suitability_grid(
     if np.any(ground_cand_ok & (svf_grid >= min_target_svf)):
         open_mask = ground_cand_ok & (svf_grid >= min_target_svf) & (dist >= 15.0) & (dist <= 150.0)
         if not np.any(open_mask):
-            open_mask = ground_cand_ok & (svf_grid >= min_target_svf) & (dist >= 15.0) & (dist <= disk_r_m)
+            open_mask = ground_cand_ok & (svf_grid >= min_target_svf) & (dist >= 15.0) & (dist <= 350.0)
         if np.any(open_mask):
             # Evaluate top 24 closest open-sky candidates for optical 3-state LoS back to target station
             cand_ys, cand_xs = np.nonzero(open_mask)
@@ -4894,35 +4884,18 @@ def compute_open_sky_suitability_grid(
                         "los_label_en": los_lbl_en,
                     }
 
-    # Build crisp high-contrast circular RGBA suitability PNGs:
-    # (A) Default ground-only (roofs rendered as unmistakable slate-hatched #334155)
+    # Build clean full-square ±350 m RGBA suitability PNG (Cyan / Yellow / Crimson — no blocky grey roof boxes)
     rgba = np.zeros((*suit_cls.shape, 4), dtype=np.uint8)
     rgba[suit_cls == 1] = [0, 212, 255, 220]     # Cyan #00D4FF — Open Sky (SVF >= 75%)
     rgba[suit_cls == 2] = [250, 204, 21, 220]    # Yellow #FACC15 — Marginal (45% <= SVF < 75%)
     rgba[suit_cls == 3] = [225, 29, 72, 225]     # Crimson #E11D48 — Obstructed (SVF < 45%)
-    if np.any(suit_cls == 4):
-        rgba[suit_cls == 4] = [51, 65, 85, 205]  # Slate #334155 — Building / Roof (not ground station)
-        rr_h, cc_h = np.indices(suit_cls.shape)
-        hatch_m = (suit_cls == 4) & (((rr_h + cc_h) % 4) == 0)
-        rgba[hatch_m] = [100, 116, 139, 220]     # Subtle diagonal hatch lines on roofs
-    rgba[..., 3] = np.clip(rgba[..., 3].astype(np.float32) * feather_alpha, 0.0, 255.0).astype(np.uint8)
-
-    # (B) Optional rooftop-SVF enabled overlay (shows raw rooftop SVF for rooftop monuments/antennas)
-    rgba_roofs = np.zeros((*suit_cls.shape, 4), dtype=np.uint8)
-    m_v_disk = valid & in_disk
-    rgba_roofs[m_v_disk & (svf_raw_grid >= 75.0)] = [0, 212, 255, 220]
-    rgba_roofs[m_v_disk & (svf_raw_grid >= 45.0) & (svf_raw_grid < 75.0)] = [250, 204, 21, 220]
-    rgba_roofs[m_v_disk & (svf_raw_grid < 45.0)] = [225, 29, 72, 225]
-    rgba_roofs[..., 3] = np.clip(rgba_roofs[..., 3].astype(np.float32) * feather_alpha, 0.0, 255.0).astype(np.uint8)
 
     # Ensure north-up orientation for Leaflet ImageOverlay
     if yv.size > 1 and yv[0] < yv[-1]:
         rgba_out = rgba[::-1, :, :]
-        rgba_roofs_out = rgba_roofs[::-1, :, :]
         rgb_out = rgb_u8[::-1, :, :] if rgb_u8 is not None else None
     else:
         rgba_out = rgba
-        rgba_roofs_out = rgba_roofs
         rgb_out = rgb_u8
 
     from PIL import Image
@@ -4933,14 +4906,7 @@ def compute_open_sky_suitability_grid(
         max_dim=350,
         resample=Image.Resampling.NEAREST,
     )
-    rgba_roofs_sharp = _resize_rgba_to_bounds(
-        rgba_roofs_out,
-        min_dim=284,
-        max_dim=350,
-        resample=Image.Resampling.NEAREST,
-    )
     open_sky_uri = _rgba_to_png_data_uri(rgba_sharp)
-    open_sky_with_roofs_uri = _rgba_to_png_data_uri(rgba_roofs_sharp)
     final_s2_rgb_uri = s2_rgb_overlay_uri or (
         _rgba_to_jpeg_or_png_data_uri(
             _resize_rgba_to_bounds(rgb_out, min_dim=284, max_dim=360, resample=Image.Resampling.LANCZOS),
@@ -4964,7 +4930,6 @@ def compute_open_sky_suitability_grid(
     n_valid = max(1, int(np.count_nonzero(suit_cls > 0)))
     return {
         "svf_pct_grid": svf_grid,
-        "svf_raw_pct_grid": svf_raw_grid,
         "suitability_cls": suit_cls,
         "roof_mask": roof_mask,
         "station_svf_pct": sta_svf,
@@ -4974,10 +4939,8 @@ def compute_open_sky_suitability_grid(
         "open_pct": round(100.0 * float(np.count_nonzero(suit_cls == 1)) / n_valid, 1),
         "marginal_pct": round(100.0 * float(np.count_nonzero(suit_cls == 2)) / n_valid, 1),
         "obstructed_pct": round(100.0 * float(np.count_nonzero(suit_cls == 3)) / n_valid, 1),
-        "building_pct": round(100.0 * float(np.count_nonzero(suit_cls == 4)) / n_valid, 1),
         "nearest_open_point": nearest_open,
         "open_sky_overlay_uri": open_sky_uri,
-        "open_sky_overlay_with_roofs_uri": open_sky_with_roofs_uri,
         "s2_rgb_overlay_uri": final_s2_rgb_uri,
         "worldcover_overlay_uri": final_worldcover_uri,
         "ndvi_overlay_uri": final_ndvi_uri,
