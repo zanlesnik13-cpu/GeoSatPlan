@@ -149,17 +149,46 @@ def detect_available_pdf_sections(context: dict[str, Any]) -> list[dict[str, str
 # ---------------------------------------------------------------------------
 # Lightweight Matplotlib Agg Chart Renderers (150 DPI, explicit plt.close)
 # ---------------------------------------------------------------------------
+_CONSTELLATION_COLORS: dict[str, str] = {
+    "GPS": "#2563EB",      # blue
+    "GLONASS": "#EA580C",  # orange
+    "Galileo": "#059669",  # emerald green
+    "BeiDou": "#7C3AED",   # purple
+}
+_CONSTELLATION_ORDER: tuple[str, ...] = ("GPS", "GLONASS", "Galileo", "BeiDou")
+
+
+def _infer_constellation(const_val: Any, prn_val: Any) -> str:
+    c = str(const_val or "").strip()
+    if c in _CONSTELLATION_COLORS:
+        return c
+    p = str(prn_val or "").strip().upper()
+    if p.startswith("G"):
+        return "GPS"
+    if p.startswith("R"):
+        return "GLONASS"
+    if p.startswith("E"):
+        return "Galileo"
+    if p.startswith("C"):
+        return "BeiDou"
+    return "GPS"
+
+
 def _render_skyplot_png(
     horizon_mask: Sequence[float] | np.ndarray,
     *,
     cutoff_deg: float = 10.0,
+    epoch_sat_states: list[list[dict[str, Any]]] | None = None,
     sat_tracks: list[dict[str, Any]] | None = None,
+    constellation_avg_counts: dict[str, float] | None = None,
     lang: str = "sl",
 ) -> bytes | None:
     try:
         import matplotlib
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt
+        from matplotlib.lines import Line2D
+        from matplotlib.patches import Patch
 
         hor = np.asarray(horizon_mask, dtype=np.float64)
         if hor.size == 0:
@@ -170,7 +199,7 @@ def _render_skyplot_png(
         az_closed = np.append(az_rad, az_rad[0])
         r_closed = np.append(r_hor, r_hor[0])
 
-        fig = plt.figure(figsize=(4.6, 4.3), dpi=150)
+        fig = plt.figure(figsize=(5.2, 4.9), dpi=150)
         ax = fig.add_subplot(111, projection="polar")
         ax.set_theta_zero_location("N")
         ax.set_theta_direction(-1)
@@ -178,29 +207,192 @@ def _render_skyplot_png(
         ax.set_yticks([0, 30, 60, 90])
         ax.set_yticklabels(["90°", "60°", "30°", "0°"], fontsize=7.5, color="#475569")
         ax.set_xticks(np.deg2rad([0, 45, 90, 135, 180, 225, 270, 315]))
-        ax.set_xticklabels(["N", "NE", "E", "SE", "S", "SW", "W", "NW"], fontsize=8.5, fontweight="bold", color="#0F172A")
+        ax.set_xticklabels(
+            (["S", "SV", "V", "JV", "J", "JZ", "Z", "SZ"] if lang == "sl" else ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]),
+            fontsize=8.5,
+            fontweight="bold",
+            color="#0F172A",
+        )
         ax.grid(color="#CBD5E1", linewidth=0.6)
 
-        # Fill obstructed zone between horizon mask and r=90°
-        ax.fill_between(az_closed, r_closed, 90.0, color="#DC2626", alpha=0.22, label="Ovire" if lang == "sl" else "Obstacles")
-        ax.plot(az_closed, r_closed, color="#991B1B", linewidth=1.6)
+        # 1. Shaded red obstacle mask
+        ax.fill_between(az_closed, r_closed, 90.0, color="#DC2626", alpha=0.18, zorder=2)
+        ax.plot(az_closed, r_closed, color="#991B1B", linewidth=1.6, zorder=3)
 
-        # Cutoff ring
-        th_c = np.linspace(0.0, 2.0 * np.pi, 90)
-        ax.plot(th_c, np.full_like(th_c, 90.0 - float(cutoff_deg)), color="#1E40AF", linestyle="--", linewidth=1.0, label=f"Cutoff {cutoff_deg:.0f}°")
+        # 2. Dashed cutoff ring
+        th_c = np.linspace(0.0, 2.0 * np.pi, 120)
+        ax.plot(th_c, np.full_like(th_c, 90.0 - float(cutoff_deg)), color="#1E40AF", linestyle="--", linewidth=1.0, zorder=3)
 
-        # Optional satellite tracks / points
-        if sat_tracks:
-            vis_az = [math.radians(float(s["az_deg"])) for s in sat_tracks if s.get("visible_real", True)]
-            vis_r = [max(0.0, 90.0 - float(s["el_deg"])) for s in sat_tracks if s.get("visible_real", True)]
-            blk_az = [math.radians(float(s["az_deg"])) for s in sat_tracks if not s.get("visible_real", True)]
-            blk_r = [max(0.0, 90.0 - float(s["el_deg"])) for s in sat_tracks if not s.get("visible_real", True)]
-            if vis_az:
-                ax.scatter(vis_az, vis_r, s=6, color="#16A34A", alpha=0.65, label="Vidni (LOS)" if lang == "sl" else "Visible")
-            if blk_az:
-                ax.scatter(blk_az, blk_r, s=6, color="#EA580C", alpha=0.55, marker="x", label="Zakriti (NLOS)" if lang == "sl" else "Blocked")
+        # 3. Clean constellation-colored orbital arc lines + subtle blocked points + reference-epoch PRN dots
+        active_consts: set[str] = set()
+        avg_counts: dict[str, float] = dict(constellation_avg_counts or {})
+        ref_epoch_sats: list[dict[str, Any]] = []
+        blocked_az: list[float] = []
+        blocked_r: list[float] = []
 
-        ax.legend(loc="lower center", bbox_to_anchor=(0.5, -0.15), ncol=3, fontsize=7.5, frameon=False)
+        if epoch_sat_states:
+            n_ep = len(epoch_sat_states)
+            # Subsample to at most ~48 evenly spaced epochs for crisp, uncluttered arcs
+            ep_step = max(1, n_ep // 48)
+            sampled_eps = epoch_sat_states[::ep_step]
+            ref_idx = n_ep // 2
+            ref_epoch_sats = list(epoch_sat_states[ref_idx] or [])
+
+            # Build per-PRN continuous visible tracks and compute average visible counts if not supplied
+            prn_tracks: dict[tuple[str, str], list[tuple[float, float, bool]]] = {}
+            count_sums: dict[str, int] = {c: 0 for c in _CONSTELLATION_ORDER}
+            for ep in sampled_eps:
+                for s in ep or []:
+                    el_v = float(s.get("el_deg", -1.0))
+                    if el_v < cutoff_deg:
+                        continue
+                    az_v = float(s.get("az_deg", 0.0)) % 360.0
+                    prn = str(s.get("prn") or "")
+                    cname = _infer_constellation(s.get("constellation"), prn)
+                    vis = bool(s.get("visible_real", True))
+                    active_consts.add(cname)
+                    if vis:
+                        count_sums[cname] = count_sums.get(cname, 0) + 1
+                    else:
+                        blocked_az.append(math.radians(az_v))
+                        blocked_r.append(max(0.0, 90.0 - el_v))
+                    if prn:
+                        prn_tracks.setdefault((cname, prn), []).append((az_v, el_v, vis))
+
+            if not avg_counts and sampled_eps:
+                for cname in _CONSTELLATION_ORDER:
+                    if cname in active_consts:
+                        avg_counts[cname] = count_sums.get(cname, 0) / float(len(sampled_eps))
+
+            # Plot clean orbital arc segments per PRN (split on visibility loss or large angular jump)
+            for (cname, _prn), pts in prn_tracks.items():
+                col = _CONSTELLATION_COLORS.get(cname, "#2563EB")
+                seg_az: list[float] = []
+                seg_r: list[float] = []
+                prev_az: float | None = None
+                prev_el: float | None = None
+                for az_v, el_v, vis in pts:
+                    if not vis:
+                        if len(seg_az) >= 2:
+                            ax.plot(seg_az, seg_r, color=col, linewidth=1.15, alpha=0.58, zorder=4)
+                        seg_az, seg_r, prev_az, prev_el = [], [], None, None
+                        continue
+                    if prev_az is not None and prev_el is not None:
+                        d_az = abs(((az_v - prev_az + 180.0) % 360.0) - 180.0)
+                        d_el = abs(el_v - prev_el)
+                        if d_az > 28.0 or d_el > 22.0:
+                            if len(seg_az) >= 2:
+                                ax.plot(seg_az, seg_r, color=col, linewidth=1.15, alpha=0.58, zorder=4)
+                            seg_az, seg_r = [], []
+                    seg_az.append(math.radians(az_v))
+                    seg_r.append(max(0.0, 90.0 - el_v))
+                    prev_az, prev_el = az_v, el_v
+                if len(seg_az) >= 2:
+                    ax.plot(seg_az, seg_r, color=col, linewidth=1.15, alpha=0.58, zorder=4)
+
+        elif sat_tracks:
+            # Fallback (e.g. RINEX-only records): lightly subsampled constellation-colored points
+            by_c: dict[str, tuple[list[float], list[float]]] = {}
+            step_st = max(1, len(sat_tracks) // 320)
+            for s in sat_tracks[::step_st]:
+                el_v = float(s.get("el_deg", -1.0))
+                if el_v < cutoff_deg:
+                    continue
+                az_r = math.radians(float(s.get("az_deg", 0.0)))
+                r_v = max(0.0, 90.0 - el_v)
+                cname = _infer_constellation(s.get("constellation"), s.get("prn"))
+                if s.get("visible_real", True):
+                    active_consts.add(cname)
+                    by_c.setdefault(cname, ([], []))
+                    by_c[cname][0].append(az_r)
+                    by_c[cname][1].append(r_v)
+                else:
+                    blocked_az.append(az_r)
+                    blocked_r.append(r_v)
+            for cname, (azs, rs) in by_c.items():
+                ax.scatter(azs, rs, s=8, color=_CONSTELLATION_COLORS.get(cname, "#2563EB"), alpha=0.62, zorder=4)
+
+        # Plot subtle blocked satellite points behind red mask (decimated so they never clutter)
+        if blocked_az:
+            b_step = max(1, len(blocked_az) // 180)
+            ax.scatter(
+                blocked_az[::b_step],
+                blocked_r[::b_step],
+                s=5.5,
+                color="#DC2626",
+                alpha=0.30,
+                marker="o",
+                linewidths=0,
+                zorder=3,
+            )
+
+        # 4. Overlay reference-epoch visible satellite dots with crisp PRN labels (e.g., G12, E05, R08, C19)
+        if ref_epoch_sats:
+            placed_xy: list[tuple[float, float]] = []
+            for s in ref_epoch_sats:
+                el_v = float(s.get("el_deg", -1.0))
+                if el_v < cutoff_deg or not bool(s.get("visible_real", True)):
+                    continue
+                az_v = float(s.get("az_deg", 0.0)) % 360.0
+                prn = str(s.get("prn") or "").strip()
+                cname = _infer_constellation(s.get("constellation"), prn)
+                active_consts.add(cname)
+                col = _CONSTELLATION_COLORS.get(cname, "#2563EB")
+                az_r = math.radians(az_v)
+                r_v = max(0.0, 90.0 - el_v)
+                ax.scatter([az_r], [r_v], s=26, color=col, edgecolors="#FFFFFF", linewidths=0.75, zorder=6)
+                if prn:
+                    # Simple Cartesian de-overlap check on polar plane before drawing PRN text
+                    px_c = r_v * math.sin(az_r)
+                    py_c = r_v * math.cos(az_r)
+                    if all(math.hypot(px_c - ox, py_c - oy) >= 8.5 for ox, oy in placed_xy):
+                        placed_xy.append((px_c, py_c))
+                        ax.text(
+                            az_r,
+                            max(2.0, r_v - 4.2),
+                            prn,
+                            fontsize=6.5,
+                            fontweight="bold",
+                            color="#0F172A",
+                            ha="center",
+                            va="center",
+                            zorder=7,
+                            bbox=dict(boxstyle="round,pad=0.12", facecolor="#FFFFFF", edgecolor="none", alpha=0.72),
+                        )
+
+        # 5. Clean bottom legend showing active constellations + average visible counts + mask/cutoff
+        legend_handles: list[Any] = []
+        for cname in _CONSTELLATION_ORDER:
+            if cname in active_consts or cname in avg_counts:
+                cnt_v = avg_counts.get(cname)
+                lbl = f"{cname} ({cnt_v:.0f})" if (cnt_v is not None and cnt_v > 0.1) else cname
+                legend_handles.append(
+                    Line2D([0], [0], color=_CONSTELLATION_COLORS[cname], lw=2.0, marker="o", markersize=4.5, label=lbl)
+                )
+        legend_handles.append(
+            Patch(facecolor="#DC2626", edgecolor="#991B1B", alpha=0.25, label=("Ovire" if lang == "sl" else "Obstacles"))
+        )
+        legend_handles.append(
+            Line2D(
+                [0],
+                [0],
+                color="#1E40AF",
+                lw=1.0,
+                linestyle="--",
+                label=(f"Kot odseka {cutoff_deg:.0f}°" if lang == "sl" else f"Cutoff {cutoff_deg:.0f}°"),
+            )
+        )
+        ax.legend(
+            handles=legend_handles,
+            loc="lower center",
+            bbox_to_anchor=(0.5, -0.22),
+            ncol=3,
+            fontsize=7.3,
+            frameon=False,
+            handlelength=1.6,
+            columnspacing=1.0,
+        )
+
         fig.tight_layout()
         buf = io.BytesIO()
         fig.savefig(buf, format="png", dpi=150, bbox_inches="tight", facecolor="white")
@@ -569,7 +761,7 @@ def build_gnss_pdf_elaborat(
         ["Datum izmere / generiranja" if lang == "sl" else "Survey / Report Date", f"{plan_date}  ({now_str})"],
         ["D96/TM (EPSG:3794)", f"E = {_fmt_num(e_d96, '{:.2f}')} m,  N = {_fmt_num(n_d96, '{:.2f}')} m,  H = {_fmt_num(h_m, '{:.1f}')} m"],
         ["WGS84 (EPSG:4326)", f"φ = {_fmt_num(lat, '{:.6f}')}°,  λ = {_fmt_num(lon, '{:.6f}')}°"],
-        ["Konstelacije in kot odseka" if lang == "sl" else "Constellations & Cutoff", f"{consts}  |  Cutoff = {cutoff_deg:.0f}°"],
+        ["Konstelacije in kot odseka" if lang == "sl" else "Constellations & Cutoff", f"{consts}  |  {'Kot odseka' if lang == 'sl' else 'Cutoff'} = {cutoff_deg:.0f}°"],
         ["Vir modela ovir" if lang == "sl" else "Obstacle Model Source", obs_src],
     ]
     if author_name:
@@ -638,30 +830,51 @@ def build_gnss_pdf_elaborat(
             [
                 ("Sky View Factor (SVF)", f"{_fmt_num(svf_v, '{:.1f}')} %", f"Zastiranje: {_fmt_num(100.0 - float(svf_v or 0.0), '{:.1f}')} %"),
                 ("Povp. višina ovir", f"{mean_ob:.1f}°", "360° obzorje"),
-                ("Maks. višina ovir", f"{max_ob:.1f}°", f"Cutoff: {cutoff_deg:.0f}°"),
+                ("Maks. višina ovir", f"{max_ob:.1f}°", f"{'Kot odseka' if lang == 'sl' else 'Cutoff'}: {cutoff_deg:.0f}°"),
                 ("Vir maske ovir", obs_src[:22], "3D horizont"),
             ]
         )
-        # Collect sample satellite positions for Skyplot
+        # Extract constellation averages from timeline_df (if available) + full epoch_sat_states for clean orbital arcs
+        const_avgs: dict[str, float] = {}
+        if gnss_res and gnss_res.get("timeline_df") is not None and not getattr(gnss_res["timeline_df"], "empty", True):
+            _tl = gnss_res["timeline_df"]
+            for cname in _CONSTELLATION_ORDER:
+                col_k = f"vis_{cname}"
+                if col_k in _tl.columns:
+                    v_m = float(_tl[col_k].mean())
+                    if v_m > 0.05:
+                        const_avgs[cname] = v_m
+
+        ep_states_in = gnss_res.get("epoch_sat_states") if (gnss_res and gnss_res.get("epoch_sat_states")) else None
         sat_pts: list[dict[str, Any]] = []
-        if gnss_res and gnss_res.get("epoch_sat_states"):
-            eps = gnss_res["epoch_sat_states"]
-            step_s = max(1, len(eps) // 16)
-            for ep in eps[::step_s]:
-                for s in ep:
-                    if float(s.get("el_deg", 0.0)) >= cutoff_deg:
-                        sat_pts.append({"az_deg": s["az_deg"], "el_deg": s["el_deg"], "visible_real": bool(s.get("visible_real", True))})
-        elif rinex_val and rinex_val.get("records"):
+        if not ep_states_in and rinex_val and rinex_val.get("records"):
             recs_s = rinex_val["records"]
             step_r = max(1, len(recs_s) // 400)
             for r in recs_s[::step_r]:
-                sat_pts.append({"az_deg": r["az_deg"], "el_deg": r["el_deg"], "visible_real": r.get("state") in ("TP", "FN")})
+                sat_pts.append(
+                    {
+                        "prn": r.get("prn", ""),
+                        "constellation": r.get("constellation", ""),
+                        "az_deg": r["az_deg"],
+                        "el_deg": r["el_deg"],
+                        "visible_real": r.get("state") in ("TP", "FN"),
+                    }
+                )
 
-        sky_png = _render_skyplot_png(hor_np, cutoff_deg=cutoff_deg, sat_tracks=sat_pts[:600], lang=lang)
+        sky_png = _render_skyplot_png(
+            hor_np,
+            cutoff_deg=cutoff_deg,
+            epoch_sat_states=ep_states_in,
+            sat_tracks=sat_pts if not ep_states_in else None,
+            constellation_avg_counts=const_avgs or None,
+            lang=lang,
+        )
         pdf.add_chart_image(
             sky_png,
-            "Slika: Polarni Skyplot s 360° masko ovir, kotom odseka in satelitskimi tirnicami." if lang == "sl" else "Figure: Polar Skyplot with 360° obstacle mask, cutoff ring, and satellite tracks.",
-            width_mm=104.0,
+            "Slika: Polarni Skyplot s 360° masko ovir, kotom odseka in satelitskimi tirnicami po konstelacijah."
+            if lang == "sl"
+            else "Figure: Polar Skyplot with 360° obstacle mask, cutoff ring, and constellation-colored orbital tracks.",
+            width_mm=112.0,
         )
         if svf_v is not None:
             if float(svf_v) >= 80.0:
@@ -807,15 +1020,16 @@ def build_gnss_pdf_elaborat(
         pdf.add_callout(str(sens.get("reason_sl" if lang == "sl" else "reason_en") or ""), tone="ok")
         s_rows = sens.get("rows") or []
         hi_idx = next((i for i, r in enumerate(s_rows) if s_rec is not None and r.get("cutoff_deg") == s_rec), None)
+        cut_hdr = "Kot odseka [°]" if lang == "sl" else "Cutoff [°]"
         if sens.get("has_cn0"):
             pdf.add_styled_table(
-                ["Cutoff [°]", "Točnost [%]", "F1 [%]", "Povp. sat.", "PDOP", "C/N0 [dB-Hz]", "Šibki <32 [%]"],
+                [cut_hdr, "Točnost [%]", "F1 [%]", "Povp. sat.", "PDOP", "C/N0 [dB-Hz]", "Šibki <32 [%]"],
                 [[f"{r['cutoff_deg']}°", _fmt_num(r["accuracy_pct"], "{:.1f}"), _fmt_num(r["f1_pct"], "{:.1f}"), _fmt_num(r["mean_sats"], "{:.1f}"), _fmt_num(r["mean_pdop"], "{:.2f}"), _fmt_num(r["mean_cn0_dbhz"], "{:.1f}"), _fmt_num(r["weak_cn0_pct"], "{:.1f}")] for r in s_rows],
                 highlight_row_idx=hi_idx,
             )
         else:
             pdf.add_styled_table(
-                ["Cutoff [°]", "Točnost [%]", "F1 [%]", "Povp. sat.", "Izpad <4 [%]", "PDOP"],
+                [cut_hdr, "Točnost [%]", "F1 [%]", "Povp. sat.", "Izpad <4 [%]", "PDOP"],
                 [[f"{r['cutoff_deg']}°", _fmt_num(r["accuracy_pct"], "{:.1f}"), _fmt_num(r["f1_pct"], "{:.1f}"), _fmt_num(r["mean_sats"], "{:.1f}"), _fmt_num(r["outage_pct"], "{:.1f}"), _fmt_num(r["mean_pdop"], "{:.2f}")] for r in s_rows],
                 highlight_row_idx=hi_idx,
             )

@@ -355,7 +355,7 @@ def build_geodetic_elaborat_html(context: dict[str, Any], *, lang: str = "sl") -
         f'<div><b>D96/TM (EPSG:3794):</b> {_esc(d96_str)}</div>'
         f'<div><b>WGS84 (EPSG:4326):</b> {_esc(wgs_str)}</div>'
         f'<div><b>{"Nadmorska višina H" if lang == "sl" else "Elevation H"}:</b> {_esc(h_str)}</div>'
-        f'<div><b>{"Konstelacije / Cutoff" if lang == "sl" else "Constellations / Cutoff"}:</b> {_esc(", ".join(consts))} ({_fmt_num(cutoff_val, "{:.0f}")}°)</div>'
+        f'<div><b>{"Konstelacije / Kot odseka" if lang == "sl" else "Constellations / Cutoff"}:</b> {_esc(", ".join(consts))} ({_fmt_num(cutoff_val, "{:.0f}")}°)</div>'
         "</div></div>"
     )
 
@@ -365,7 +365,7 @@ def build_geodetic_elaborat_html(context: dict[str, Any], *, lang: str = "sl") -
         "<ul>"
         f'<li><b>{"3D model ovir" if lang == "sl" else "3D Obstacle Model"}:</b> {_esc(model_src)}</li>'
         f'<li><b>{"Vir satelitskih orbit" if lang == "sl" else "Satellite Orbits"}:</b> {_esc(orbit_src)}</li>'
-        f'<li><b>{"Vključeni sistemi in kot odseka" if lang == "sl" else "Constellations & Elevation Mask"}:</b> {_esc(", ".join(consts))} · Cutoff {_fmt_num(cutoff_val, "{:.0f}")}°</li>'
+        f'<li><b>{"Vključeni sistemi in kot odseka" if lang == "sl" else "Constellations & Elevation Mask"}:</b> {_esc(", ".join(consts))} · {"Kot odseka" if lang == "sl" else "Cutoff"} {_fmt_num(cutoff_val, "{:.0f}")}°</li>'
         "</ul>"
     )
 

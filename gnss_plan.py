@@ -3745,17 +3745,36 @@ def run_gnss_mission_plan(
         if (not is_photo_only and isinstance(lidar_data, dict) and lidar_data.get("ok"))
         else []
     )
+    # Launch Copernicus DEM 30 m concurrently in a worker thread while ARSO/GURS LiDAR runs on the main thread
+    # (keeps @st.cache_data strictly on the main thread while cutting wall-clock latency by ~3–8 s!)
+    dem_future = None
+    dem_executor = None
+    if use_dem and not is_photo_only:
+        import concurrent.futures as _cf_gnss
+
+        dem_executor = _cf_gnss.ThreadPoolExecutor(max_workers=1)
+        dem_future = dem_executor.submit(
+            fetch_copernicus_dem_mask_and_overlay,
+            lat_deg,
+            lon_deg,
+            ant_height_m=ant_height_m,
+            radius_m=5000.0,
+            overlay_radius_m=1400.0,
+            target_epsg=target_epsg,
+        )
+
     if not is_photo_only and lidar_data is None and auto_fetch_lidar:
         try:
             from lidar_gurs import fetch_arso_lidar_tiles
 
+            _prog(0.28, "2/4 Prenašam GURS/ARSO LiDAR liste (vzporedno) in Copernicus DEM...")
             auto_res = fetch_arso_lidar_tiles(
                 lat_deg,
                 lon_deg,
                 radius_m=350.0,
                 res_m=2.0,
                 timeout_s=45.0,
-                progress_cb=lambda m: _prog(0.32, m),
+                progress_cb=lambda m: _prog(0.38, m),
             )
             if isinstance(auto_res, dict) and auto_res.get("ok"):
                 lidar_data = auto_res
@@ -3763,7 +3782,8 @@ def run_gnss_mission_plan(
                 lidar_diagnostic = str(auto_res.get("lidar_diagnostic") or "")
                 lidar_diagnostic_en = str(auto_res.get("lidar_diagnostic_en") or "")
                 lidar_tiles_loaded = list(
-                    auto_res.get("tile_codes")
+                    auto_res.get("loaded_tiles")
+                    or auto_res.get("tile_codes")
                     or ([auto_res["tile_code"]] if auto_res.get("tile_code") else [])
                 )
             elif isinstance(auto_res, dict):
@@ -3792,18 +3812,17 @@ def run_gnss_mission_plan(
         "dem_min_m": None,
         "dem_max_m": None,
     }
-    if use_dem and not is_photo_only:
-        _prog(0.18, "Prenašam Copernicus DEM 30 m (5 km okolica) za terenske ovire...")
-        terrain_mask, dem_h_m, dem_ok, dem_ov_info = fetch_copernicus_dem_mask_and_overlay(
-            lat_deg,
-            lon_deg,
-            ant_height_m=ant_height_m,
-            radius_m=5000.0,
-            overlay_radius_m=1400.0,
-            target_epsg=target_epsg,
-        )
-        if station_height_override_m is None and dem_ok:
-            h_station_m = float(dem_h_m)
+    if dem_future is not None:
+        try:
+            _prog(0.46, "Zaključujem relief Copernicus DEM 30 m (5 km okolica)...")
+            terrain_mask, dem_h_m, dem_ok, dem_ov_info = dem_future.result(timeout=45.0)
+            if station_height_override_m is None and dem_ok:
+                h_station_m = float(dem_h_m)
+        except Exception:
+            pass
+        finally:
+            if dem_executor is not None:
+                dem_executor.shutdown(wait=False)
 
     if (
         station_height_override_m is None

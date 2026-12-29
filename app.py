@@ -17425,7 +17425,11 @@ def _render_gnss_pdf_elaborat_panel(
             width="stretch",
             key=f"{key_prefix}_elab_generate_btn",
         ):
-            with st.spinner("Generiram A4 PDF elaborat..." if lang == "sl" else "Generating A4 PDF report..."):
+            with st.spinner(
+                "Pripravljam A4 PDF elaborat (~2–4 s)..."
+                if lang == "sl"
+                else "Preparing A4 PDF report (~2–4 s)..."
+            ):
                 try:
                     pdf_bytes = build_gnss_pdf_elaborat(pdf_ctx, selected_sections=selected_ids, lang=lang)
                     safe_fn = re.sub(r"[^A-Za-z0-9_.-]+", "_", pdf_ctx["project_name"])[:40] or "GNSS"
@@ -28482,56 +28486,90 @@ def main() -> None:
                 else "Computing GNSS satellite visibility and obstruction model..."
             )
             with st.status(_gnss_st_title, expanded=True) as _gnss_status:
-                _shown_steps: set[int] = set()
+                _t_gnss_start = time.perf_counter()
+                _req_tiles_run = list(_tile_inf.get("required_tiles") or ([_tile_inf["tile_code"]] if _tile_inf.get("tile_code") else []))
+                _n_req_tiles_run = max(1, len(_req_tiles_run))
+                _init_est_s = (
+                    4.0
+                    if (_photo_sky_res_run is not None and _photo_analysis_mode_run == "photo_only")
+                    else (6.0 + 4.5 * _n_req_tiles_run if (_lidar_auto_toggle and _tile_inf["in_slovenia"] and not _lidar_files) else 10.0)
+                )
+                _prog_bar = st.progress(0.05)
+                _prog_meta_slot = st.empty()
+                _prog_detail_slot = st.empty()
+                _last_frac = [0.05]
 
-                def _emit_step(step_no: int) -> None:
-                    if step_no in _shown_steps:
-                        return
-                    _shown_steps.add(step_no)
-                    if step_no == 1:
-                        _gnss_status.write(
-                            "1/3 Prenos satelitskih tirnic (GPS, GLONASS, Galileo, BeiDou)..."
+                def _render_live_prog(frac: float, detail_msg: str) -> None:
+                    f_clamped = max(_last_frac[0], min(0.99, float(frac)))
+                    _last_frac[0] = f_clamped
+                    elapsed = max(0.0, time.perf_counter() - _t_gnss_start)
+                    if f_clamped >= 0.99:
+                        eta_s = 0.0
+                    elif f_clamped >= 0.18 and elapsed >= 1.2:
+                        eta_s = max(1.0, elapsed * (1.0 - f_clamped) / max(0.08, f_clamped))
+                    else:
+                        eta_s = max(1.0, _init_est_s * (1.0 - f_clamped))
+
+                    if f_clamped < 0.24:
+                        step_txt = (
+                            "1/4 Satelitske orbite (GPS, GLONASS, Galileo, BeiDou)"
                             if lang == "sl"
-                            else "1/3 Fetching satellite orbits (GPS, GLONASS, Galileo, BeiDou)..."
+                            else "1/4 Satellite orbits (GPS, GLONASS, Galileo, BeiDou)"
                         )
-                    elif step_no == 2:
+                    elif f_clamped < 0.55:
                         if _photo_sky_res_run is not None and _photo_analysis_mode_run == "photo_only":
-                            _gnss_status.write(
-                                "2/3 Uporabljam masko ovir neposredno iz terenske fotografije neba..."
+                            step_txt = (
+                                "2/4 Maska ovir iz terenske fotografije neba"
                                 if lang == "sl"
-                                else "2/3 Applying obstacle mask directly from field sky photo..."
+                                else "2/4 Field sky-photo obstacle mask"
                             )
                         elif _lidar_auto_toggle and _tile_inf["in_slovenia"] and not _lidar_files:
-                            _b_lbl = f" (blok {_tile_inf['blok']})" if _tile_inf.get("blok") else ""
-                            _gnss_status.write(
-                                f"2/3 Prenašam GURS/ARSO LiDAR list {_tile_inf['tile_code']}{_b_lbl} in posodabljam z OSM/Sentinel-2..."
+                            _done_t = _n_req_tiles_run if f_clamped >= 0.44 else 0
+                            step_txt = (
+                                f"2/4 GURS/ARSO LiDAR listi ({_done_t}/{_n_req_tiles_run}) + Copernicus DEM"
                                 if lang == "sl"
-                                else f"2/3 Fetching GURS/ARSO LiDAR tile {_tile_inf['tile_code']}{_b_lbl} and updating with OSM/Sentinel-2..."
+                                else f"2/4 GURS/ARSO LiDAR tiles ({_done_t}/{_n_req_tiles_run}) + Copernicus DEM"
                             )
                         else:
-                            _gnss_status.write(
-                                "2/3 Pridobivanje reliefa (Copernicus DEM), 3D stavb/dreves (OSM) in krošenj (LiDAR / Meta / WorldCover)..."
+                            step_txt = (
+                                "2/4 Relief (Copernicus DEM) in osnovni podatki"
                                 if lang == "sl"
-                                else "2/3 Loading terrain (Copernicus DEM), 3D buildings/trees (OSM) & canopy (LiDAR / Meta / WorldCover)..."
+                                else "2/4 Terrain (Copernicus DEM) & base elevation"
                             )
-                    elif step_no == 3:
-                        _gnss_status.write(
-                            "3/3 Izračun 360° horizonta, Skyplota, DOP oken in ocene večpotnosti..."
+                    elif f_clamped < 0.78:
+                        step_txt = (
+                            "3/4 3D ovire, OSM / Sentinel-2 in SVF"
                             if lang == "sl"
-                            else "3/3 Computing 360° horizon, Skyplot, DOP windows & multipath estimate..."
+                            else "3/4 3D obstacles, OSM / Sentinel-2 & SVF"
+                        )
+                    else:
+                        step_txt = (
+                            "4/4 24h DOP, Skyplot in optimalni termini"
+                            if lang == "sl"
+                            else "4/4 24h DOP, Skyplot & optimal windows"
                         )
 
+                    pct_i = int(round(f_clamped * 100))
+                    eta_str = (
+                        f"Pretečeni čas: {elapsed:.0f} s · Ocena do konca: ~{eta_s:.0f} s"
+                        if lang == "sl"
+                        else f"Elapsed: {elapsed:.0f} s · Est. remaining: ~{eta_s:.0f} s"
+                    )
+                    _prog_bar.progress(f_clamped, text=f"{step_txt} ({pct_i} %)")
+                    _prog_meta_slot.caption(f"⏱️ {eta_str}")
+                    if detail_msg:
+                        _prog_detail_slot.markdown(f"<small style='color:#475569;'>{html.escape(str(detail_msg))}</small>", unsafe_allow_html=True)
+
                 def _on_gnss_prog(frac: float, msg: str) -> None:
-                    f_val = float(frac)
-                    if f_val < 0.25:
-                        _emit_step(1)
-                    elif f_val < 0.65:
-                        _emit_step(2)
-                    else:
-                        _emit_step(3)
+                    _render_live_prog(float(frac), str(msg or ""))
 
                 try:
-                    _emit_step(1)
+                    _render_live_prog(
+                        0.08,
+                        "Prenos satelitskih tirnic (CelesTrak SGP4)..."
+                        if lang == "sl"
+                        else "Fetching satellite ephemerides (CelesTrak SGP4)...",
+                    )
                     g_lat_run = float(st.session_state["gnss_sta_lat"])
                     g_lon_run = float(st.session_state["gnss_sta_lon"])
                     g_crs_run, _ = get_best_metric_crs(g_lat_run, g_lon_run, mode=str(crs_mode))
@@ -28551,6 +28589,7 @@ def main() -> None:
                         else:
                             from lidar_gurs import process_lidar_files
 
+                            _render_live_prog(0.28, "Obdelava naloženih GURS LiDAR datotek (.las/.laz/.tif)...")
                             _sta_e_l, _sta_n_l = transform_coords(g_lon_run, g_lat_run, EPSG_WGS84, g_crs_run)
                             _lidar_res = process_lidar_files(
                                 _lidar_files,
@@ -28593,7 +28632,7 @@ def main() -> None:
                         use_ortho_ml=bool(gnss_use_ortho_ml),
                         progress_cb=_on_gnss_prog,
                     )
-                    _emit_step(3)
+                    _render_live_prog(0.96, "Zaključujem 24h DOP in optimalne termine..." if lang == "sl" else "Finalizing 24h DOP & optimal windows...")
                     # Cache TLE catalog & live NOAA Kp for instant status strip on subsequent renders
                     if isinstance(gnss_out.get("tle_catalog"), dict):
                         st.session_state["ws5_tle_catalog_cache"] = gnss_out["tle_catalog"]
@@ -28608,11 +28647,18 @@ def main() -> None:
                         _build_gnss_coord_strip_html(gnss_out),
                         unsafe_allow_html=True,
                     )
+                    _total_dt = time.perf_counter() - _t_gnss_start
+                    _prog_bar.progress(1.0, text=("100 % — Zaključeno" if lang == "sl" else "100% — Complete"))
+                    _prog_meta_slot.caption(
+                        f"⏱️ Skupni čas izračuna: {_total_dt:.1f} s"
+                        if lang == "sl"
+                        else f"⏱️ Total computation time: {_total_dt:.1f} s"
+                    )
                     _gnss_status.update(
                         label=(
-                            "Izračun GNSS vidnosti in ovir zaključen"
+                            f"Izračun GNSS vidnosti in ovir zaključen ({_total_dt:.1f} s)"
                             if lang == "sl"
-                            else "GNSS visibility & obstruction calculation complete"
+                            else f"GNSS visibility & obstruction calculation complete ({_total_dt:.1f} s)"
                         ),
                         state="complete",
                         expanded=False,

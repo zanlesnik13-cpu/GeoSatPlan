@@ -437,7 +437,9 @@ def compute_geodetic_readiness(
             reasons_en.append(f"Minor geomagnetic storm G1 (Kp = {kp_index:.1f} ≥ 5): slower RTK ambiguity fixing possible.")
         elif kp_index >= 4.0:
             caution_flags += 1
-            reasons_sl.append(f"Povišana ionosferska aktivnost (Kp = {kp_index:.1f}): preverite residuals na terenu.")
+            reasons_sl.append(
+                f"Povišana ionosferska aktivnost (Kp = {kp_index:.1f}): preverite kakovost fiksacije (RTK Fix) in ostanke opazovanj na terenu."
+            )
             reasons_en.append(f"Unsettled ionosphere (Kp = {kp_index:.1f}): monitor RTK residuals in the field.")
 
     if svf_pct is not None and math.isfinite(svf_pct):
@@ -527,8 +529,19 @@ def build_field_conditions_bundle(
 ) -> dict[str, Any]:
     """Assemble SIGNAL proximity, NOAA Kp, Open-Meteo weather, and Go/No-Go readiness into one dict."""
     signal_info = find_nearest_signal_stations(lat, lon, n=3)
-    noaa_info = noaa_data if isinstance(noaa_data, dict) else fetch_noaa_kp_index()
-    weather_info = weather_data if isinstance(weather_data, dict) else fetch_field_weather(lat, lon, target_date)
+    need_noaa = not isinstance(noaa_data, dict)
+    need_wx = not isinstance(weather_data, dict)
+    if need_noaa and need_wx:
+        import concurrent.futures
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as ex:
+            fut_noaa = ex.submit(fetch_noaa_kp_index)
+            fut_wx = ex.submit(fetch_field_weather, lat, lon, target_date)
+            noaa_info = fut_noaa.result()
+            weather_info = fut_wx.result()
+    else:
+        noaa_info = noaa_data if isinstance(noaa_data, dict) else fetch_noaa_kp_index()
+        weather_info = weather_data if isinstance(weather_data, dict) else fetch_field_weather(lat, lon, target_date)
 
     kp_val = noaa_info.get("current_kp") if noaa_info.get("ok") else None
     precip_val = weather_info.get("precip_mm") if weather_info.get("ok") else None

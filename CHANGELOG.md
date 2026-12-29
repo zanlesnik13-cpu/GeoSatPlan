@@ -26,6 +26,27 @@ Kronološki pregled razvoja geodetske spletne platforme **GeoSat Plan**, urejen 
 
 ---
 
+## [2026-12-29] — Večlistno nalaganje GURS/ARSO LiDAR na mejah listov, konstelacijski PDF Skyplot, slovenska terminologija in napredek v živo z ETA
+
+### Popravljeno (`Fixed`)
+- **Manjkajoči sosednji GURS/ARSO LiDAR listi na mejah 1×1 km listov (`lidar_gurs.py`, `gnss_plan.py`):**
+  - Neodvisna razrešitev bloka `b_XX` za **vsak** zahtevani list posebej (`tile_blocks` + dinamični predpomnilnik `_RESOLVED_TILE_BLOCK_CACHE`), samodejni poskus sosednjih blokov ob `HTTP 404` ter vzporedni prenos do 4 listov (`ThreadPoolExecutor(max_workers=4)`) z 1 ponovnim poskusom ob prehodnem timeoutu / `HTTP 503` in dopolnjevanjem manjkajočih robnih listov z `gis.arso.gov.si` pri delnem prenosu z `evode.gov.si`.
+  - Stroga deduplikacija `_deduplicate_tile_status(required_tiles, downloaded_codes)`, ki zagotavlja, da sta seznama `loaded_tiles` in `missing_tiles` povsem disjunktna (noben list se ne more več hkrati pojaviti v obeh sporočilih), ter takojšnje sproščanje surovih točkovnih polj z `gc.collect()` za 1 GB RAM varnost.
+- **Slovenska geodetska terminologija (`field_conditions.py`, `report_generator.py`, `pdf_elaborat.py`):**
+  - Angleški izraz `residuals` v opozorilu `POGOJNI POGOJI` (`Kp ≥ 4,0`) zamenjan z natančnim slovenskim besedilom: *»Povišana ionosferska aktivnost (Kp = 4.0): preverite kakovost fiksacije (RTK Fix) in ostanke opazovanj na terenu.«* ter usklajeni slovenski napisi *»Kot odseka«* v HTML in PDF elaboratu.
+
+### Izboljšano (`Changed / Improved`)
+- **Konstelacijsko obarvani polarni Skyplot v PDF elaboratu (`pdf_elaborat.py`):**
+  - Namesto gostega zelenega oblaka točk se zdaj vsaka aktivna konstelacija riše s čistimi orbitalnimi loki v standardnih barvah (**GPS** `#2563EB`, **GLONASS** `#EA580C`, **Galileo** `#059669`, **BeiDou** `#7C3AED`), subtilnimi rdečimi točkami za zakrite dele za masko ovir, referenčnimi pikami satelitov z oznakami PRN (`G12`, `E05`, `R08`, `C19`) ter spodnjo legendo s povprečnim številom vidnih satelitov po konstelaciji.
+- **Hitrejši izračun in vrstica napredka v živo z ETA (`app.py`, `gnss_plan.py`, `field_conditions.py`):**
+  - Vzporedni prenos Copernicus DEM med prenosom GURS/ARSO LiDAR ter vzporedni prenos `NOAA Kp` + `Open-Meteo` v `build_field_conditions_bundle`.
+  - Nova 4-stopenjska vrstica napredka `st.progress(pct)` s prikazom pretečenega časa (`Pretečeni čas: X s`) in dinamične ocene preostalega časa (`Ocena do konca: ~XX s`) ter jasen indikator pri generiranju A4 PDF elaborata (`~2–4 s`) izključno iz predpomnjenih podatkov seje.
+
+### Prizadeti moduli (`Modules`)
+- `lidar_gurs.py`, `gnss_plan.py`, `field_conditions.py`, `pdf_elaborat.py`, `report_generator.py`, `app.py`, `CHANGELOG.md`
+
+---
+
 ## [2026-12-28] — Popravki Terenskega AR SkyView (kvaternionski SLERP, 2D BFS maska, 2-nivojski 360° zenitni zajem, ločena AR slika in drsnik Animacije)
 
 ### Popravljeno (`Fixed`)
