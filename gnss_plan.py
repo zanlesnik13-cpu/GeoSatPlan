@@ -1185,6 +1185,241 @@ def _fetch_osm_buildings(lat: float, lon: float, radius_m: float = 380.0) -> dic
     return _fetch_osm_obstacles(lat, lon, radius_m=radius_m)
 
 
+GURS_KN_WFS_URL: str = "https://ipi.eprostor.gov.si/wfs-si-gurs-kn/wfs"
+
+
+def _fetch_gurs_kataster_stavb_uncached(
+    lat: float,
+    lon: float,
+    radius_m: float = 380.0,
+    timeout_s: float = 6.0,
+) -> dict[str, Any]:
+    """Fetch official Slovenian GURS Real-Estate Cadastre building footprints (``SI.GURS.KN:STAVBE``) via keyless WFS 2.0.0.
+
+    Returns polygons in ``coords_4326`` (``[(lon, lat), ...]``) with heights estimated from measured
+    ``VISINA_H2 - VISINA_H1`` when valid, else ``STEVILO_ETAZ * 3.0 + 2.5`` (fallback ``7.0 m``).
+    """
+    try:
+        from lidar_gurs import is_inside_slovenia
+
+        if not is_inside_slovenia(lat, lon):
+            return {"ok": False, "buildings": [], "source": "outside_slovenia"}
+    except Exception:
+        if not is_in_slovenia(lat, lon):
+            return {"ok": False, "buildings": [], "source": "outside_slovenia"}
+
+    import requests
+    from pyproj import Transformer
+
+    sta_e, sta_n = transform_coords(float(lon), float(lat), EPSG_WGS84, CRS_D96TM)
+    r_f = max(80.0, min(600.0, float(radius_m)))
+    bbox_str = f"{sta_e - r_f:.1f},{sta_n - r_f:.1f},{sta_e + r_f:.1f},{sta_n + r_f:.1f},EPSG:3794"
+    params = {
+        "SERVICE": "WFS",
+        "VERSION": "2.0.0",
+        "REQUEST": "GetFeature",
+        "TYPENAMES": "SI.GURS.KN:STAVBE",
+        "SRSNAME": "EPSG:3794",
+        "BBOX": bbox_str,
+        "PROPERTYNAME": "OBRIS_GEOM,STEVILO_ETAZ,VISINA_H1,VISINA_H2,VISINA_H3,TIP_STAVBE_ID,EID_STAVBA",
+        "OUTPUTFORMAT": "application/json",
+    }
+    headers = {
+        "User-Agent": "Mozilla/5.0 (GeoSatPlan/2.0; +https://github.com/zanlesnik13-cpu/GeoSatPlan)",
+        "Accept": "application/json",
+    }
+    try:
+        resp = requests.get(GURS_KN_WFS_URL, params=params, headers=headers, timeout=(min(3.5, timeout_s), float(timeout_s)))
+        if resp.status_code != 200:
+            return {"ok": False, "buildings": [], "source": f"http_{resp.status_code}"}
+        js = resp.json()
+    except Exception:
+        return {"ok": False, "buildings": [], "source": "unavailable"}
+
+    feats = js.get("features") if isinstance(js, dict) else None
+    if not isinstance(feats, list):
+        return {"ok": False, "buildings": [], "source": "empty"}
+
+    tr_to_4326 = Transformer.from_crs(CRS_D96TM, EPSG_WGS84, always_xy=True)
+
+    def _ring_3794_to_4326(ring: Any) -> list[tuple[float, float]]:
+        if not isinstance(ring, (list, tuple)) or len(ring) < 3:
+            return []
+        xs: list[float] = []
+        ys: list[float] = []
+        for pt in ring:
+            if isinstance(pt, (list, tuple)) and len(pt) >= 2:
+                try:
+                    xs.append(float(pt[0]))
+                    ys.append(float(pt[1]))
+                except (TypeError, ValueError):
+                    continue
+        if len(xs) < 3:
+            return []
+        lons, lats = tr_to_4326.transform(xs, ys)
+        return [(round(float(lo), 6), round(float(la), 6)) for lo, la in zip(lons, lats)]
+
+    buildings_out: list[dict[str, Any]] = []
+    for feat in feats:
+        if not isinstance(feat, dict):
+            continue
+        props = feat.get("properties") or {}
+        geom = props.get("OBRIS_GEOM")
+        if not isinstance(geom, dict):
+            g_top = feat.get("geometry")
+            if isinstance(g_top, dict) and g_top.get("type") in ("Polygon", "MultiPolygon"):
+                geom = g_top
+        if not isinstance(geom, dict):
+            continue
+
+        # Estimate building height: measured H2 - H1 first, then STEVILO_ETAZ / ST_ETAZE * 3.0 + 2.5, fallback 7.0 m
+        h_est: float | None = None
+        h_exact = False
+        try:
+            h1 = props.get("VISINA_H1")
+            h2 = props.get("VISINA_H2")
+            if h1 is not None and h2 is not None:
+                dh = float(h2) - float(h1)
+                if 2.5 <= dh <= 80.0:
+                    h_est = round(dh, 1)
+                    h_exact = True
+        except (TypeError, ValueError):
+            pass
+
+        if h_est is None:
+            raw_fl = props.get("STEVILO_ETAZ")
+            if raw_fl is None:
+                raw_fl = props.get("ST_ETAZE")
+            try:
+                fl_n = float(raw_fl) if raw_fl is not None else 0.0
+                if 1.0 <= fl_n <= 40.0:
+                    h_est = round(fl_n * 3.0 + 2.5, 1)
+                    h_exact = True
+            except (TypeError, ValueError):
+                pass
+
+        if h_est is None:
+            h_est = 7.0
+
+        gtype = str(geom.get("type") or "")
+        coords_raw = geom.get("coordinates") or []
+        poly_lists = [coords_raw] if gtype == "Polygon" else (coords_raw if gtype == "MultiPolygon" else [])
+        for poly_rings in poly_lists:
+            if not isinstance(poly_rings, (list, tuple)) or not poly_rings:
+                continue
+            outer_4326 = _ring_3794_to_4326(poly_rings[0])
+            if len(outer_4326) < 3:
+                continue
+            inners_4326 = [
+                hr for hr in (_ring_3794_to_4326(ir) for ir in poly_rings[1:]) if len(hr) >= 3
+            ]
+            buildings_out.append(
+                {
+                    "coords_4326": outer_4326,
+                    "inner_rings_4326": inners_4326,
+                    "height_m": float(h_est),
+                    "has_measured_height": bool(h_exact),
+                    "source": "gurs_kn",
+                    "eid": str(props.get("EID_STAVBA") or ""),
+                }
+            )
+
+    return {
+        "ok": len(buildings_out) > 0,
+        "buildings": buildings_out,
+        "source": "GURS Kataster stavb (SI.GURS.KN:STAVBE)",
+    }
+
+
+if _st is not None and hasattr(_st, "cache_data"):
+
+    @_st.cache_data(ttl=86400, max_entries=32, show_spinner=False)
+    def _fetch_gurs_kataster_stavb_cached(lat_r: float, lon_r: float, radius_int: int) -> dict[str, Any]:
+        return _fetch_gurs_kataster_stavb_uncached(lat_r, lon_r, float(radius_int), timeout_s=6.0)
+
+else:
+
+    def _fetch_gurs_kataster_stavb_cached(lat_r: float, lon_r: float, radius_int: int) -> dict[str, Any]:
+        return _fetch_gurs_kataster_stavb_uncached(lat_r, lon_r, float(radius_int), timeout_s=6.0)
+
+
+def fetch_gurs_kataster_stavb(lat: float, lon: float, radius_m: float = 380.0) -> dict[str, Any]:
+    """Cached wrapper for public GURS Real-Estate Cadastre building polygons (``SI.GURS.KN:STAVBE``)."""
+    lat_r = round(float(lat), 4)
+    lon_r = round(float(lon), 4)
+    r_i = int(round(max(100.0, float(radius_m))))
+    try:
+        return _fetch_gurs_kataster_stavb_cached(lat_r, lon_r, r_i)
+    except Exception:
+        return _fetch_gurs_kataster_stavb_uncached(float(lat), float(lon), float(radius_m), timeout_s=6.0)
+
+
+def _merge_osm_and_gurs_buildings(
+    osm_buildings: list[dict[str, Any]],
+    gurs_buildings: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], int]:
+    """Merge GURS Kataster stavb polygons into OSM buildings, deduplicating overlaps (>= 35% IoU/cover)."""
+    if not gurs_buildings:
+        return list(osm_buildings or []), 0
+    if not osm_buildings:
+        return list(gurs_buildings), len(gurs_buildings)
+
+    from shapely.geometry import Polygon
+
+    merged = [dict(b) for b in osm_buildings]
+    osm_polys: list[tuple[int, Any, tuple[float, float, float, float]]] = []
+    for idx, b in enumerate(merged):
+        c4 = b.get("coords_4326") or []
+        if len(c4) < 3:
+            continue
+        try:
+            p = Polygon(c4)
+            if not p.is_valid:
+                p = p.buffer(0)
+            if not p.is_empty and p.area > 0:
+                osm_polys.append((idx, p, p.bounds))
+        except Exception:
+            continue
+
+    added = 0
+    for gb in gurs_buildings:
+        gc4 = gb.get("coords_4326") or []
+        if len(gc4) < 3:
+            continue
+        try:
+            gp = Polygon(gc4)
+            if not gp.is_valid:
+                gp = gp.buffer(0)
+            g_area = float(gp.area)
+            if gp.is_empty or g_area <= 0.0:
+                continue
+            gx0, gy0, gx1, gy1 = gp.bounds
+        except Exception:
+            continue
+
+        matched_idx: int | None = None
+        for o_idx, op, (ox0, oy0, ox1, oy1) in osm_polys:
+            if gx1 < ox0 or ox1 < gx0 or gy1 < oy0 or oy1 < gy0:
+                continue
+            try:
+                inter_a = float(gp.intersection(op).area)
+                if inter_a / g_area >= 0.35 or inter_a / max(1e-12, float(op.area)) >= 0.35:
+                    matched_idx = o_idx
+                    break
+            except Exception:
+                continue
+
+        if matched_idx is not None:
+            # Upgrade OSM building height if GURS has measured H1/H2 or STEVILO_ETAZ and OSM only had default height
+            if gb.get("has_measured_height") and not merged[matched_idx].get("has_measured_height"):
+                merged[matched_idx]["height_m"] = float(gb["height_m"])
+        else:
+            merged.append(gb)
+            added += 1
+
+    return merged, added
+
+
 def _rasterize_osm_buildings_5m(
     buildings: list[dict[str, Any]],
     sta_e: float,
@@ -2769,14 +3004,23 @@ def fetch_sentinel2_obstacle_mask(
     lidar_data: dict[str, Any] | None = None,
     lidar_dynamic_update: bool = True,
     use_ortho_ml: bool = True,
+    progress_cb: Callable[[float, str], None] | None = None,
 ) -> dict[str, Any]:
-    """Stream the clearest 10 m Sentinel-2 L2A scene + ESA WorldCover 10 m + optional 2 m GURS LiDAR.
+    """Stream the clearest 10 m Sentinel-2 L2A scene + ESA WorldCover 10 m + optional 2 m GURS LiDAR + GURS Kataster stavb.
 
     Computes the detailed Open-Sky obstruction model over ``±radius_m`` (default ``350 m``)
     and renders a wider ``±rgb_context_radius_m`` (default ``1400 m``) contrast-stretched
     Sentinel-2 / Landsat RGB Leaflet overlay so the full surrounding valley is visible.
     """
+    import concurrent.futures as _cf_s2
     import logging
+
+    def _s2_prog(frac: float, msg: str) -> None:
+        if progress_cb is not None:
+            try:
+                progress_cb(float(frac), str(msg))
+            except Exception:
+                pass
 
     logger = logging.getLogger(__name__)
     zeros = np.zeros(N_AZ_SECTORS, dtype=np.float64)
@@ -2821,6 +3065,9 @@ def fetch_sentinel2_obstacle_mask(
         "osm_trees_count": 0,
         "osm_tree_rows_count": 0,
         "osm_source": None,
+        "gurs_buildings_count": 0,
+        "gurs_buildings_added": 0,
+        "gurs_buildings_wgs84": [],
         "dist_to_building_m_exact": None,
         "station_e": sta_e,
         "station_n": sta_n,
@@ -2828,11 +3075,38 @@ def fetch_sentinel2_obstacle_mask(
         "error": None,
     }
     try:
-        osm_res = _fetch_osm_obstacles(
-            lat_deg,
-            lon_deg,
-            radius_m=max(380.0, float(radius_m) + 30.0),
-        )
+        _s2_prog(0.52, "3/4 Prenos stavb (OSM + GURS Kataster stavb) in iskanje Sentinel-2...")
+        bldg_r = max(380.0, float(radius_m) + 30.0)
+        with _cf_s2.ThreadPoolExecutor(max_workers=2) as _ex_b:
+            fut_osm = _ex_b.submit(_fetch_osm_obstacles, lat_deg, lon_deg, bldg_r)
+            fut_gurs = _ex_b.submit(fetch_gurs_kataster_stavb, lat_deg, lon_deg, bldg_r)
+            osm_res = fut_osm.result()
+            gurs_res = fut_gurs.result()
+
+        gurs_bldgs = list(gurs_res.get("buildings") or []) if isinstance(gurs_res, dict) and gurs_res.get("ok") else []
+        gurs_buildings_wgs84: list[list[list[float]]] = [
+            [[float(pt[1]), float(pt[0])] for pt in (gb.get("coords_4326") or [])]
+            for gb in gurs_bldgs[:500]
+            if len(gb.get("coords_4326") or []) >= 3
+        ]
+        gurs_added_cnt = 0
+        if gurs_bldgs:
+            osm_list_in = list((osm_res.get("buildings") or [])) if isinstance(osm_res, dict) else []
+            merged_bldgs, gurs_added_cnt = _merge_osm_and_gurs_buildings(osm_list_in, gurs_bldgs)
+            if not isinstance(osm_res, dict):
+                osm_res = {"ok": True, "buildings": merged_bldgs, "trees": [], "tree_rows": [], "roads": [], "source": "GURS Kataster stavb"}
+            else:
+                osm_res = dict(osm_res)
+                osm_res["ok"] = True
+                osm_res["buildings"] = merged_bldgs
+                if gurs_added_cnt > 0 or not osm_list_in:
+                    base_src = str(osm_res.get("source") or "").strip()
+                    osm_res["source"] = (
+                        f"{base_src} + GURS Kataster stavb (+{gurs_added_cnt})"
+                        if (base_src and base_src != "unavailable")
+                        else f"GURS Kataster stavb ({len(merged_bldgs)})"
+                    )
+
         bbox_4326, _ = bbox_from_point_wgs84(lat_deg, lon_deg, float(radius_m))
         wide_r = max(float(rgb_context_radius_m), float(radius_m) * 4.0)
         wide_bbox_4326, _ = bbox_from_point_wgs84(lat_deg, lon_deg, wide_r)
@@ -2863,6 +3137,7 @@ def fetch_sentinel2_obstacle_mask(
                     break
             except Exception as tier_exc:
                 logger.warning("GNSS optical tier (%s, %dd, <%d%%) failed: %s", cand_sensor, lookback_d, int(max_cc), tier_exc)
+        _s2_prog(0.60, "3/4 Nalaganje posnetka Sentinel-2 / WorldCover in višine krošenj...")
 
         if not items or df.empty:
             fallback["error"] = "No cloud-free Sentinel-2 or Landsat 8/9 scenes found in the last 12 months."
@@ -3357,11 +3632,14 @@ def fetch_sentinel2_obstacle_mask(
                         meta_canopy_h_arr=meta_canopy_eff,
                         cleared_canopy_mask=cleared_canopy_mask,
                     )
+                    if gurs_bldgs and "GURS Kataster" not in str(lc_source):
+                        lc_source = f"{lc_source} + GURS Kataster stavb ({len(gurs_bldgs)})"
                     if ortho_ml_info.get("ok"):
                         _o_tag = "Ortofoto ML (0,25 m)" if "GURS" in str(ortho_ml_info.get("ortho_source", "")) else "Ortofoto ML (Esri)"
                         lc_source = f"{lc_source} + {_o_tag} + Sentinel-2 spremembe"
                     if meta_canopy_eff is None and "Meta/WRI" not in str(lc_source):
                         lc_source = f"{lc_source} (Meta/WRI GEE nedostopen)"
+                    _s2_prog(0.72, "3/4 Izračun 360° maske ovir (stavbe, gozd in relief)...")
                     obs_mask, obs_cls = compute_obstacle_mask_from_s2_indices(
                         ndvi_eff,
                         ndbi_eff,
@@ -3436,6 +3714,9 @@ def fetch_sentinel2_obstacle_mask(
                     "osm_trees_count": len(osm_trees_list),
                     "osm_tree_rows_count": len(osm_tree_rows_list),
                     "osm_source": osm_res.get("source") if osm_ok else None,
+                    "gurs_buildings_count": len(gurs_bldgs),
+                    "gurs_buildings_added": gurs_added_cnt,
+                    "gurs_buildings_wgs84": gurs_buildings_wgs84,
                     "dist_to_building_m_exact": exact_bldg_dist,
                     "station_e": sta_e,
                     "station_n": sta_n,
@@ -3803,7 +4084,15 @@ def run_gnss_mission_plan(
 
     import concurrent.futures as _cf_hb
 
-    def _run_with_heartbeat(fn, *, start_frac: float, end_frac: float, expected_s: float, msg_box: list[str]):
+    def _run_with_heartbeat(
+        fn,
+        *,
+        start_frac: float,
+        end_frac: float,
+        expected_s: float,
+        msg_box: list[str],
+        frac_box: list[float] | None = None,
+    ):
         """Run a blocking network/compute step in a worker thread while ticking _prog every 0.5 s."""
         t0_hb = time.perf_counter()
         with _cf_hb.ThreadPoolExecutor(max_workers=1) as _ex_hb:
@@ -3815,6 +4104,8 @@ def run_gnss_mission_plan(
                 dt_hb = max(0.0, time.perf_counter() - t0_hb)
                 # Asymptotic approach toward end_frac so progress ticks smoothly without stalling or overshooting
                 frac_now = start_frac + (end_frac - start_frac) * (1.0 - math.exp(-dt_hb / max(2.0, expected_s)))
+                if frac_box is not None and frac_box:
+                    frac_now = max(frac_now, min(end_frac, float(frac_box[0])))
                 _prog(frac_now, msg_box[0])
 
     if not is_photo_only and lidar_data is None and auto_fetch_lidar:
@@ -3931,10 +4222,20 @@ def run_gnss_mission_plan(
     )
     if (use_s2_obstacles or has_valid_lidar) and not is_photo_only:
         _s2_msg_box = [
-            "Združujem GURS LiDAR (2 m nDSM) z ažurnim OSM in Sentinel-2..."
+            "3/4 Združujem GURS LiDAR (2 m nDSM) z ažurnim OSM, GURS stavbami in Sentinel-2..."
             if has_valid_lidar
-            else "Analiziram zadnji Sentinel-2 (10 m) za gozd in stavbe (350 m okolica)..."
+            else "3/4 Prenos stavb (OSM + GURS Kataster stavb) in Sentinel-2 (350 m okolica)..."
         ]
+        _s2_frac_box = [0.50]
+
+        def _s2_sub_cb(f_sub: float, m_sub: str) -> None:
+            try:
+                _s2_frac_box[0] = max(_s2_frac_box[0], min(0.74, float(f_sub)))
+            except Exception:
+                pass
+            if m_sub:
+                _s2_msg_box[0] = str(m_sub)
+
         _prog(0.50, _s2_msg_box[0])
         s2_info = _run_with_heartbeat(
             lambda: fetch_sentinel2_obstacle_mask(
@@ -3948,11 +4249,13 @@ def run_gnss_mission_plan(
                 lidar_data=lidar_data if has_valid_lidar else None,
                 lidar_dynamic_update=bool(lidar_dynamic_update),
                 use_ortho_ml=bool(use_ortho_ml),
+                progress_cb=_s2_sub_cb,
             ),
             start_frac=0.50,
             end_frac=0.74,
             expected_s=10.0,
             msg_box=_s2_msg_box,
+            frac_box=_s2_frac_box,
         )
         # If Sentinel-2 STAC failed but GURS LiDAR is available, run LiDAR + OSM fusion directly!
         if not s2_info.get("ok") and has_valid_lidar and lidar_data is not None:
@@ -4132,38 +4435,46 @@ def run_gnss_mission_plan(
     open_sky_info: dict[str, Any] | None = None
     if s2_info.get("ok") and s2_info.get("ndvi_arr") is not None and s2_info.get("ndbi_arr") is not None:
         try:
-            open_sky_info = compute_open_sky_suitability_grid(
-                ndvi_arr=s2_info["ndvi_arr"],
-                ndbi_arr=s2_info["ndbi_arr"],
-                x_coords=s2_info["x_coords"],
-                y_coords=s2_info["y_coords"],
-                station_e=float(s2_info["station_e"]),
-                station_n=float(s2_info["station_n"]),
-                worldcover_arr=s2_info.get("worldcover_arr"),
-                green_refl=s2_info.get("green_refl"),
-                swir1_refl=s2_info.get("swir1_refl"),
-                terrain_mask_deg=terrain_mask,
-                cutoff_deg=float(cutoff_deg),
-                ant_height_m=float(ant_height_m),
-                canopy_h_m=float(canopy_h_m),
-                building_h_m=float(building_h_m),
-                target_epsg=str(s2_info.get("target_epsg") or target_epsg),
-                rgb_u8=s2_info.get("rgb_u8"),
-                s2_rgb_overlay_uri=s2_info.get("s2_rgb_overlay_uri"),
-                s2_rgb_bounds_4326=s2_info.get("s2_rgb_bounds_4326"),
-                worldcover_overlay_uri=s2_info.get("worldcover_overlay_uri"),
-                worldcover_bounds_4326=s2_info.get("worldcover_bounds_4326"),
-                ndvi_overlay_uri=s2_info.get("ndvi_overlay_uri"),
-                ndvi_bounds_4326=s2_info.get("ndvi_bounds_4326"),
-                station_svf_override=svf_pct,
-                osm_bldg_h_arr=s2_info.get("osm_bldg_h_arr"),
-                osm_available=bool(s2_info.get("osm_available", False)),
-                osm_tree_h_arr=s2_info.get("osm_tree_h_arr"),
-                meta_canopy_h_arr=s2_info.get("meta_canopy_h_arr"),
-                cleared_canopy_mask=s2_info.get("cleared_canopy_mask"),
-                prebuilt_obs_h=s2_info.get("prebuilt_obs_h"),
-                prebuilt_obs_cls=s2_info.get("obs_cls") if s2_info.get("prebuilt_obs_h") is not None else None,
-                prebuilt_lc_source=s2_info.get("landcover_source") if s2_info.get("prebuilt_obs_h") is not None else None,
+            _svf_msg_box = ["3/4 Izračun 360° karte odprtega neba (SVF ±350 m)..."]
+            _prog(0.75, _svf_msg_box[0])
+            open_sky_info = _run_with_heartbeat(
+                lambda: compute_open_sky_suitability_grid(
+                    ndvi_arr=s2_info["ndvi_arr"],
+                    ndbi_arr=s2_info["ndbi_arr"],
+                    x_coords=s2_info["x_coords"],
+                    y_coords=s2_info["y_coords"],
+                    station_e=float(s2_info["station_e"]),
+                    station_n=float(s2_info["station_n"]),
+                    worldcover_arr=s2_info.get("worldcover_arr"),
+                    green_refl=s2_info.get("green_refl"),
+                    swir1_refl=s2_info.get("swir1_refl"),
+                    terrain_mask_deg=terrain_mask,
+                    cutoff_deg=float(cutoff_deg),
+                    ant_height_m=float(ant_height_m),
+                    canopy_h_m=float(canopy_h_m),
+                    building_h_m=float(building_h_m),
+                    target_epsg=str(s2_info.get("target_epsg") or target_epsg),
+                    rgb_u8=s2_info.get("rgb_u8"),
+                    s2_rgb_overlay_uri=s2_info.get("s2_rgb_overlay_uri"),
+                    s2_rgb_bounds_4326=s2_info.get("s2_rgb_bounds_4326"),
+                    worldcover_overlay_uri=s2_info.get("worldcover_overlay_uri"),
+                    worldcover_bounds_4326=s2_info.get("worldcover_bounds_4326"),
+                    ndvi_overlay_uri=s2_info.get("ndvi_overlay_uri"),
+                    ndvi_bounds_4326=s2_info.get("ndvi_bounds_4326"),
+                    station_svf_override=svf_pct,
+                    osm_bldg_h_arr=s2_info.get("osm_bldg_h_arr"),
+                    osm_available=bool(s2_info.get("osm_available", False)),
+                    osm_tree_h_arr=s2_info.get("osm_tree_h_arr"),
+                    meta_canopy_h_arr=s2_info.get("meta_canopy_h_arr"),
+                    cleared_canopy_mask=s2_info.get("cleared_canopy_mask"),
+                    prebuilt_obs_h=s2_info.get("prebuilt_obs_h"),
+                    prebuilt_obs_cls=s2_info.get("obs_cls") if s2_info.get("prebuilt_obs_h") is not None else None,
+                    prebuilt_lc_source=s2_info.get("landcover_source") if s2_info.get("prebuilt_obs_h") is not None else None,
+                ),
+                start_frac=0.75,
+                end_frac=0.82,
+                expected_s=3.0,
+                msg_box=_svf_msg_box,
             )
         except Exception:
             open_sky_info = None
@@ -4180,7 +4491,7 @@ def run_gnss_mission_plan(
         open_sky_info.update(dem_ov_info)
 
     # 2. Fetch CelesTrak GP TLEs (with provenance) & propagate 24h SGP4 orbits
-    _prog(0.65, "Računam 24-urne SGP4 orbite GNSS satelitov (GPS, GLONASS, Galileo, BeiDou)...")
+    _prog(0.83, "4/4 Prenos satelitskih efemerid (CelesTrak SGP4)...")
     try:
         tz = timezone.utc if tz_name == "UTC" else ZoneInfo(tz_name)
     except Exception:
@@ -4203,6 +4514,7 @@ def run_gnss_mission_plan(
     epochs_utc = [dt.astimezone(timezone.utc) for dt in epochs_local]
     time_labels = [dt.strftime("%H:%M") for dt in epochs_local]
 
+    _prog(0.87, "4/4 Računam 24-urne SGP4 orbite GNSS satelitov (GPS, GLONASS, Galileo, BeiDou)...")
     epochs_sats, orbit_source = propagate_gnss_constellations(
         sel_const,
         lat_deg=lat_deg,
@@ -4214,7 +4526,7 @@ def run_gnss_mission_plan(
     )
 
     # 3. Evaluate Real Obstructed Sky vs. Open Sky & Exact ENU DOP for every epoch
-    _prog(0.86, "Računam matriko zasnove ENU in vrednosti GDOP / PDOP / HDOP / VDOP / TDOP...")
+    _prog(0.91, "4/4 Računam matriko zasnove ENU in vrednosti GDOP / PDOP / HDOP / VDOP / TDOP...")
     rows: list[dict[str, Any]] = []
     epoch_sat_states: list[list[dict[str, Any]]] = []
 
@@ -4308,6 +4620,7 @@ def run_gnss_mission_plan(
         )
         epoch_sat_states.append(sat_states)
 
+    _prog(0.96, "4/4 Zaključujem optimalna okna, NOAA Kp in oceno stojišča...")
     timeline_df = pd.DataFrame(rows)
     optimal_windows = find_optimal_windows(
         timeline_df, max_pdop=2.5, min_sats=6, step_minutes=step_minutes
@@ -4511,6 +4824,9 @@ def run_gnss_mission_plan(
         "ortho_ml_info": s2_info.get("ortho_ml_info"),
         "ortho_ml_overlay_uri": s2_info.get("ortho_ml_overlay_uri"),
         "ortho_ml_bounds_4326": s2_info.get("ortho_ml_bounds_4326"),
+        "gurs_buildings_wgs84": s2_info.get("gurs_buildings_wgs84"),
+        "gurs_buildings_count": int(s2_info.get("gurs_buildings_count") or 0),
+        "gurs_buildings_added": int(s2_info.get("gurs_buildings_added") or 0),
         "meta_canopy_status": s2_info.get("meta_canopy_status"),
         "meta_canopy_overlay_uri": s2_info.get("meta_canopy_overlay_uri"),
         "meta_canopy_bounds_4326": s2_info.get("meta_canopy_bounds_4326"),
@@ -4668,13 +4984,13 @@ def compute_open_sky_suitability_grid(
     """Fuse terrain horizon + 2 m GURS LiDAR or 5 m OSM buildings/trees + Meta/WRI 1 m Canopy + ESA WorldCover into Open-Sky grid.
 
     Uses a fast vectorized 16-direction local horizon SVF out to 60 m so open ground 10–40 m from
-    real buildings or forest edges naturally forms a realistic Yellow (45–75%) transition belt,
+    real buildings or forest edges naturally forms a realistic Yellow (50–75%) transition belt,
     while stadiums, athletic tracks, roads, and plazas remain unobstructed Cyan (SVF >= 75%).
 
     Suitability classes (``suitability_cls``) — High-contrast colorblind-friendly palette:
     - ``1`` = Cyan ``#00D4FF`` Open Sky (``SVF >= 75%``)
-    - ``2`` = Yellow ``#FACC15`` Marginal / Multipath risk (``45% <= SVF < 75%``)
-    - ``3`` = Crimson ``#E11D48`` Obstructed (``SVF < 45%``)
+    - ``2`` = Yellow ``#FACC15`` Marginal / Multipath risk (``50% <= SVF < 75%``)
+    - ``3`` = Crimson ``#E11D48`` Obstructed (``SVF < 50%``)
     """
     ndvi = np.asarray(ndvi_arr, dtype=np.float32)
     ndbi = np.asarray(ndbi_arr, dtype=np.float32)
@@ -4789,13 +5105,13 @@ def compute_open_sky_suitability_grid(
     if svf_grid.size and station_svf_override is not None:
         svf_grid[iy0, ix0] = np.float32(sta_svf)
     sta_obs = round(100.0 - sta_svf, 1)
-    sta_cls = 1 if sta_svf >= 75.0 else (2 if sta_svf >= 45.0 else 3)
+    sta_cls = 1 if sta_svf >= 75.0 else (2 if sta_svf >= 50.0 else 3)
 
-    # Full square ±350 m 3-class SVF partition (100% contiguous: >= 75%, 45–75%, < 45%)
+    # Full square ±350 m 3-class SVF partition (100% contiguous: >= 75%, 50–75%, < 50%)
     suit_cls = np.zeros(ndvi.shape, dtype=np.uint8)
     suit_cls[valid & (svf_grid >= 75.0)] = 1
-    suit_cls[valid & (svf_grid >= 45.0) & (svf_grid < 75.0)] = 2
-    suit_cls[valid & (svf_grid < 45.0)] = 3
+    suit_cls[valid & (svf_grid >= 50.0) & (svf_grid < 75.0)] = 2
+    suit_cls[valid & (svf_grid < 50.0)] = 3
 
     xx, yy = np.meshgrid(xv, yv)
     de = xx - float(station_e)
@@ -4887,8 +5203,8 @@ def compute_open_sky_suitability_grid(
     # Build clean full-square ±350 m RGBA suitability PNG (Cyan / Yellow / Crimson — no blocky grey roof boxes)
     rgba = np.zeros((*suit_cls.shape, 4), dtype=np.uint8)
     rgba[suit_cls == 1] = [0, 212, 255, 220]     # Cyan #00D4FF — Open Sky (SVF >= 75%)
-    rgba[suit_cls == 2] = [250, 204, 21, 220]    # Yellow #FACC15 — Marginal (45% <= SVF < 75%)
-    rgba[suit_cls == 3] = [225, 29, 72, 225]     # Crimson #E11D48 — Obstructed (SVF < 45%)
+    rgba[suit_cls == 2] = [250, 204, 21, 220]    # Yellow #FACC15 — Marginal (50% <= SVF < 75%)
+    rgba[suit_cls == 3] = [225, 29, 72, 225]     # Crimson #E11D48 — Obstructed (SVF < 50%)
 
     # Ensure north-up orientation for Leaflet ImageOverlay
     if yv.size > 1 and yv[0] < yv[-1]:
@@ -4928,6 +5244,9 @@ def compute_open_sky_suitability_grid(
     final_ndvi_bounds = ndvi_bounds_4326 or (final_s2_rgb_bounds if ndvi_overlay_uri else open_sky_bounds_4326)
 
     n_valid = max(1, int(np.count_nonzero(suit_cls > 0)))
+    open_pct_v = round(100.0 * float(np.count_nonzero(suit_cls == 1)) / n_valid, 1)
+    partial_pct_v = round(100.0 * float(np.count_nonzero(suit_cls == 2)) / n_valid, 1)
+    obstructed_pct_v = round(100.0 * float(np.count_nonzero(suit_cls == 3)) / n_valid, 1)
     return {
         "svf_pct_grid": svf_grid,
         "suitability_cls": suit_cls,
@@ -4936,9 +5255,10 @@ def compute_open_sky_suitability_grid(
         "station_obstruction_pct": sta_obs,
         "station_cls": sta_cls,
         "landcover_source": landcover_source,
-        "open_pct": round(100.0 * float(np.count_nonzero(suit_cls == 1)) / n_valid, 1),
-        "marginal_pct": round(100.0 * float(np.count_nonzero(suit_cls == 2)) / n_valid, 1),
-        "obstructed_pct": round(100.0 * float(np.count_nonzero(suit_cls == 3)) / n_valid, 1),
+        "open_pct": open_pct_v,
+        "marginal_pct": partial_pct_v,
+        "partial_pct": partial_pct_v,
+        "obstructed_pct": obstructed_pct_v,
         "nearest_open_point": nearest_open,
         "open_sky_overlay_uri": open_sky_uri,
         "s2_rgb_overlay_uri": final_s2_rgb_uri,
@@ -4967,7 +5287,7 @@ def _build_fallback_open_sky_info(
     n_px = 35
     svf_v = max(0.0, min(100.0, round(float(svf_pct), 1)))
     obs_v = round(100.0 - svf_v, 1)
-    sta_cls = 1 if svf_v >= 75.0 else (2 if svf_v >= 45.0 else 3)
+    sta_cls = 1 if svf_v >= 75.0 else (2 if svf_v >= 50.0 else 3)
 
     svf_grid = np.full((n_px, n_px), np.float32(svf_v), dtype=np.float32)
     suit_cls = np.full((n_px, n_px), np.uint8(sta_cls), dtype=np.uint8)
@@ -5002,6 +5322,7 @@ def _build_fallback_open_sky_info(
         "landcover_source": lc_src,
         "open_pct": 100.0 if sta_cls == 1 else 0.0,
         "marginal_pct": 100.0 if sta_cls == 2 else 0.0,
+        "partial_pct": 100.0 if sta_cls == 2 else 0.0,
         "obstructed_pct": 100.0 if sta_cls == 3 else 0.0,
         "nearest_open_point": None,
         "open_sky_overlay_uri": open_sky_uri,

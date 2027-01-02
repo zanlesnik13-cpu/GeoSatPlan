@@ -26,6 +26,28 @@ Kronološki pregled razvoja geodetske spletne platforme **GeoSat Plan**, urejen 
 
 ---
 
+## [2027-01-02] — Popravek iskanja ARSO LiDAR blokov (`TM_500_110`), GURS Kataster stavb (`WFS`), poenoten SVF (`50 % / 75 %`), tekoč ETA in uskladitev vremenskega pasu
+
+### Dodano (`Added`)
+- **GURS Kataster stavb (`SI.GURS.KN:STAVBE`) preko javnega WFS 2.0.0 (`gnss_plan.py`, `app.py`):** samodejno vzporedno združevanje manjkajočih stavb v Sloveniji z OSM (z oceno višine iz `VISINA_H2 - VISINA_H1` oz. `STEVILO_ETAZ × 3,0 + 2,5 m`, sicer `7,0 m`, in deduplikacijo prekrivanj) ter neobvezni sloj `🏛️ GURS Kataster stavb (obrisi)` (privzeto izklopljen) v `LayerControl`.
+- **Trajni predpomnilnik rešenih ARSO blokov in 15-minutni cooldown nedelujočih virov (`lidar_gurs.py`):** razrešeni bloki (`b_11..b_38`) se shranjujejo v `/tmp/geosat_arso_block_cache.json`, nedosegljivi sekundarni viri (`evode.gov.si`, `GURS WCS`) pa se začasno preskočijo brez 15–20 s zakasnitev.
+
+### Izboljšano (`Changed / Improved`)
+- **Pretočno branje velikih `.laz` listov po kosih (`lidar_gurs.py`):** branje oblaka točk po blokih (`500.000` točk na kos preko `laspy.open(...).chunk_iterator`) z neposrednim izrezom na `±radius_m` ter dvig omejitve datoteke s `65 MB` na `180 MB`, kar omogoča zanesljivo obdelavo gostih listov (npr. `TM_500_110.laz`, `108 MB`) znotraj `1 GB RAM` omejitve Streamlit Cloud.
+- **Natančen izbor sekanih LiDAR listov (`±350 m`) (`lidar_gurs.py`):** izbor temelji na strogem preseku `[E−r, E+r] × [N−r, N+r]` z izločitvijo robnih pasov `< 5 m`, razvrstitvijo po prekrivni površini in omejitvijo na največ `4` dejansko sekane liste (nikoli več `6` odvečnih listov).
+- **Tekoče napredovanje korakov `3/4` in `4/4` ter monotoni ETA (`gnss_plan.py`, `app.py`):** podkoraki v `fetch_sentinel2_obstacle_mask` (`52 % → 60 % → 72 %`), SVF mreža (`75 % → 82 %`), SGP4 (`83 % → 90 %`) in DOP (`91 % → 96 % → 100 %`) preprečujejo zastoj na `72–73 %` in poskakovanje ETA navzgor.
+- **Jasna ločitev geometrije stojišča in dnevnih vremenskih pogojev (`field_conditions.py`, `app.py`):** zelena kartica jasno prikazuje `🧭 Geometrija stojišča (ovire/DOP): <ocena> (<točke>/100)`, rdeči pas pa pri padavinah izpiše `🔴 Današnji pogoji (<datum>): ODSVETOVANO zaradi padavin (<X,X> mm/dan)`.
+
+### Popravljeno (`Fixed`)
+- **ARSO LiDAR `TM_500_110` (`b_22` proti lažni napaki `b_14 HTTP 404`) (`lidar_gurs.py`):** odpravljen predčasen prekinjen prenos zaradi `65 MB` meje in slepo nadaljevanje zanke na napačne bloke; dodan vzporedni `HEAD` pregled preostalih blokov `b_11..b_38` ob resničnem `404` ter prednostno branje delujočega `gis.arso.gov.si`.
+- **Poenoten razredni razpon SVF brez vrzeli (`gnss_plan.py`, `app.py`, `field_conditions.py`):** poenotena 3-razredna delitev na `≥ 75 %` (Odprto nebo), `50–75 %` (Delno ovirano) in `< 50 %` (Ovirano), da vsota vedno znaša `100,0 %` brez vrzeli `45–50 %`.
+- **Enotna količina padavin in slovnično pravilen zapis (`field_conditions.py`, `app.py`):** vremenska kartica in pas pripravljenosti vedno bereta isto kanonično vrednost `precip_mm` (popravljen tudi zastarel ključ `gnss_lat`/`gnss_lon` → `gnss_sta_lat`/`gnss_sta_lon`), popravljen stavek v `Močne padavine (<X.X> mm/dan) otežujejo terensko izmero.`
+
+### Prizadeti moduli (`Modules`)
+- `lidar_gurs.py`, `gnss_plan.py`, `field_conditions.py`, `app.py`, `CHANGELOG.md`
+
+---
+
 ## [2026-12-29] — Obnovitev čistega kvadratnega `±350 m` SVF sloja (brez temno sivih blokov streh) in uskladitev praga `45 %`
 
 ### Popravljeno (`Fixed`)

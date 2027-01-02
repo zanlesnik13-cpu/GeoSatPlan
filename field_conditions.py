@@ -344,6 +344,10 @@ def fetch_field_weather(
             }
         )
 
+    if precip is None and hourly:
+        valid_p = [h["precip_mm"] for h in hourly if h["precip_mm"] is not None]
+        if valid_p:
+            precip = round(sum(valid_p), 1)
     if cloud_mean is None and hourly:
         valid_c = [h["cloud_pct"] for h in hourly if h["cloud_pct"] is not None]
         if valid_c:
@@ -371,10 +375,27 @@ def compute_geodetic_readiness(
     precip_mm: float | None = None,
     wind_kmh: float | None = None,
     in_slovenia_coverage: bool = True,
+    target_date: str | date | datetime | None = None,
 ) -> dict[str, Any]:
     """Compute transparent *a priori* GNSS planning accuracy estimates and Go/No-Go readiness."""
     d_km = float(nearest_signal_km) if (nearest_signal_km is not None and math.isfinite(nearest_signal_km)) else 15.0
     d_km = max(0.0, d_km)
+
+    dt_iso: str | None = None
+    if target_date is not None:
+        try:
+            dt_iso = _coerce_date(target_date).isoformat()
+        except Exception:
+            dt_iso = str(target_date).strip()[:10] or None
+
+    canon_precip: float | None = None
+    if precip_mm is not None:
+        try:
+            _p_f = float(precip_mm)
+            if math.isfinite(_p_f):
+                canon_precip = round(_p_f, 1)
+        except (TypeError, ValueError):
+            canon_precip = None
 
     # DOP scaling factor (nominal PDOP = 2.0 -> 1.0x)
     if mean_pdop is not None and math.isfinite(mean_pdop) and mean_pdop > 0:
@@ -403,7 +424,7 @@ def compute_geodetic_readiness(
         svf_factor = 1.0
     elif svf_pct >= 60.0:
         svf_factor = 1.3
-    elif svf_pct >= 45.0:
+    elif svf_pct >= 50.0:
         svf_factor = 1.7
     else:
         svf_factor = 2.3
@@ -425,10 +446,14 @@ def compute_geodetic_readiness(
     reasons_en: list[str] = []
     nogo_flags = 0
     caution_flags = 0
+    kp_nogo = False
+    geom_nogo = False
+    weather_nogo = False
 
     if kp_index is not None and math.isfinite(kp_index):
         if kp_index >= 6.0:
             nogo_flags += 1
+            kp_nogo = True
             reasons_sl.append(f"Močna geomagnetna nevihta (Kp = {kp_index:.1f} ≥ 6): močne ionosferske motnje za RTK/GNSS.")
             reasons_en.append(f"Strong geomagnetic storm (Kp = {kp_index:.1f} ≥ 6): severe ionospheric disturbance for RTK/GNSS.")
         elif kp_index >= 5.0:
@@ -443,10 +468,11 @@ def compute_geodetic_readiness(
             reasons_en.append(f"Unsettled ionosphere (Kp = {kp_index:.1f}): monitor RTK residuals in the field.")
 
     if svf_pct is not None and math.isfinite(svf_pct):
-        if svf_pct < 45.0:
+        if svf_pct < 50.0:
             nogo_flags += 1
-            reasons_sl.append(f"Zelo močno zastiranje neba (SVF = {svf_pct:.1f} % < 45 %): priporočen tahimetrični ekscenter.")
-            reasons_en.append(f"Severe sky obstruction (SVF = {svf_pct:.1f}% < 45%): eccentric total-station tie-in recommended.")
+            geom_nogo = True
+            reasons_sl.append(f"Zelo močno zastiranje neba (SVF = {svf_pct:.1f} % < 50 %): priporočen tahimetrični ekscenter.")
+            reasons_en.append(f"Severe sky obstruction (SVF = {svf_pct:.1f}% < 50%): eccentric total-station tie-in recommended.")
         elif svf_pct < 70.0:
             caution_flags += 1
             reasons_sl.append(f"Zmerno zastiranje neba (SVF = {svf_pct:.1f} %): daljša inicializacija RTK ali statična seja.")
@@ -455,6 +481,7 @@ def compute_geodetic_readiness(
     if mean_pdop is not None and math.isfinite(mean_pdop):
         if mean_pdop > 6.0:
             nogo_flags += 1
+            geom_nogo = True
             reasons_sl.append(f"Slaba satelitska geometrija (PDOP = {mean_pdop:.2f} > 6,0).")
             reasons_en.append(f"Poor satellite geometry (PDOP = {mean_pdop:.2f} > 6.0).")
         elif mean_pdop > 3.5:
@@ -462,15 +489,16 @@ def compute_geodetic_readiness(
             reasons_sl.append(f"Povišan povprečni PDOP ({mean_pdop:.2f} > 3,5): izberite optimalno časovno okno.")
             reasons_en.append(f"Elevated mean PDOP ({mean_pdop:.2f} > 3.5): choose an optimal observation window.")
 
-    if precip_mm is not None and math.isfinite(precip_mm):
-        if precip_mm > 15.0:
+    if canon_precip is not None:
+        if canon_precip > 15.0:
             nogo_flags += 1
-            reasons_sl.append(f"Močne padavine ({precip_mm:.1f} mm/dan): otežena terenska izmera.")
-            reasons_en.append(f"Heavy precipitation ({precip_mm:.1f} mm/day): adverse field conditions.")
-        elif precip_mm > 5.0:
+            weather_nogo = True
+            reasons_sl.append(f"Močne padavine ({canon_precip:.1f} mm/dan) otežujejo terensko izmero.")
+            reasons_en.append(f"Heavy precipitation ({canon_precip:.1f} mm/day) impedes field surveying.")
+        elif canon_precip > 5.0:
             caution_flags += 1
-            reasons_sl.append(f"Napovedane padavine ({precip_mm:.1f} mm/dan): zaščitite opremo.")
-            reasons_en.append(f"Forecast rain ({precip_mm:.1f} mm/day): protect field equipment.")
+            reasons_sl.append(f"Napovedane padavine ({canon_precip:.1f} mm/dan): zaščitite opremo.")
+            reasons_en.append(f"Forecast rain ({canon_precip:.1f} mm/day): protect field equipment.")
 
     if wind_kmh is not None and math.isfinite(wind_kmh) and wind_kmh > 35.0:
         caution_flags += 1
@@ -482,18 +510,33 @@ def compute_geodetic_readiness(
         reasons_sl.append(f"Lokacija je izven neposrednega pokritja mreže SIGNAL ({d_km:.1f} km > 80 km).")
         reasons_en.append(f"Location is outside direct Slovenian SIGNAL coverage ({d_km:.1f} km > 80 km).")
 
+    today_iso = date.today().isoformat()
+    if dt_iso:
+        pref_sl = f"Današnji pogoji ({dt_iso})" if dt_iso == today_iso else f"Pogoji za {dt_iso}"
+        pref_en = f"Today's conditions ({dt_iso})" if dt_iso == today_iso else f"Conditions for {dt_iso}"
+    else:
+        pref_sl = "Terenski pogoji"
+        pref_en = "Field conditions"
+
     if nogo_flags > 0 or (kp_index is not None and kp_index >= 5.0 and caution_flags >= 2):
         status = "NO_GO"
-        banner_sl = "🔴 ODSVETOVANO (visoko tveganje za GNSS izmero)"
-        banner_en = "🔴 NOT RECOMMENDED (high GNSS survey risk)"
+        if weather_nogo and not geom_nogo and not kp_nogo and canon_precip is not None:
+            banner_sl = f"🔴 {pref_sl}: ODSVETOVANO zaradi padavin ({canon_precip:.1f} mm/dan)"
+            banner_en = f"🔴 {pref_en}: NOT RECOMMENDED due to heavy rain ({canon_precip:.1f} mm/day)"
+        elif kp_nogo and not geom_nogo and kp_index is not None:
+            banner_sl = f"🔴 {pref_sl}: ODSVETOVANO zaradi geomagnetne nevihte (Kp = {kp_index:.1f})"
+            banner_en = f"🔴 {pref_en}: NOT RECOMMENDED due to geomagnetic storm (Kp = {kp_index:.1f})"
+        else:
+            banner_sl = f"🔴 {pref_sl}: ODSVETOVANO (visoko tveganje za GNSS izmero)"
+            banner_en = f"🔴 {pref_en}: NOT RECOMMENDED (high GNSS survey risk)"
     elif caution_flags > 0:
         status = "CAUTION"
-        banner_sl = "🟡 POGOJNI POGOJI (potrebna previdnost)"
-        banner_en = "🟡 CAUTION (conditional survey quality)"
+        banner_sl = f"🟡 {pref_sl}: POGOJNI POGOJI (potrebna previdnost)"
+        banner_en = f"🟡 {pref_en}: CAUTION (conditional survey quality)"
     else:
         status = "GO"
-        banner_sl = "🟢 OPTIMALNI POGOJI ZA IZMERO"
-        banner_en = "🟢 OPTIMAL SURVEY CONDITIONS"
+        banner_sl = f"🟢 {pref_sl}: OPTIMALNI POGOJI ZA IZMERO"
+        banner_en = f"🟢 {pref_en}: OPTIMAL SURVEY CONDITIONS"
         reasons_sl.append("Ionosfera, geometrija in lokalni pogoji so ugodni za zanesljivo RTK/VRS ali statično GNSS izmero.")
         reasons_en.append("Ionosphere, geometry, and local conditions are favorable for reliable RTK/VRS or static GNSS surveying.")
 
@@ -513,6 +556,8 @@ def compute_geodetic_readiness(
         "dop_factor": round(dop_factor, 2),
         "kp_factor": round(kp_factor, 2),
         "svf_factor": round(svf_factor, 2),
+        "precip_mm": canon_precip,
+        "target_date": dt_iso,
         "is_a_priori_estimate": True,
     }
 
@@ -546,6 +591,7 @@ def build_field_conditions_bundle(
     kp_val = noaa_info.get("current_kp") if noaa_info.get("ok") else None
     precip_val = weather_info.get("precip_mm") if weather_info.get("ok") else None
     wind_val = weather_info.get("wind_max_kmh") if weather_info.get("ok") else None
+    eff_date = weather_info.get("target_date") or target_date
 
     readiness = compute_geodetic_readiness(
         nearest_signal_km=signal_info["nearest_km"],
@@ -555,6 +601,7 @@ def build_field_conditions_bundle(
         precip_mm=precip_val,
         wind_kmh=wind_val,
         in_slovenia_coverage=signal_info["in_slovenia_coverage"],
+        target_date=eff_date,
     )
     return {
         "signal": signal_info,

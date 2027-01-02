@@ -13920,9 +13920,10 @@ def _render_gnss_field_conditions_panel(
                     else "—"
                 )
                 w1.metric("Temperatura" if lang == "sl" else "Temperature", t_rng)
+                _wx_prec = rd.get("precip_mm") if rd.get("precip_mm") is not None else wx.get("precip_mm")
                 w2.metric(
                     "Padavine" if lang == "sl" else "Precipitation",
-                    f"{wx['precip_mm']:.1f} mm" if wx.get("precip_mm") is not None else "—",
+                    f"{float(_wx_prec):.1f} mm" if _wx_prec is not None else "—",
                 )
                 w3, w4 = st.columns(2)
                 w3.metric(
@@ -13996,7 +13997,7 @@ def _render_gnss_strategy_card(gnss_res: dict[str, Any], *, lang: str = "sl") ->
     if not isinstance(strat, dict):
         kp_i = gnss_res.get("kp_info") or fetch_noaa_kp_index()
         svf_v = float(g_sum.get("svf_pct", 100.0 - float(g_sum.get("obstacle_blocked_pct", 0.0))))
-        mp_v = "Visoko" if svf_v < 45.0 else ("Zmerno" if svf_v < 75.0 else "Nizko")
+        mp_v = "Visoko" if svf_v < 50.0 else ("Zmerno" if svf_v < 75.0 else "Nizko")
         mean_p = g_sum.get("mean_pdop_real", 2.0)
         strat = recommend_gnss_survey_strategy(
             svf_pct=svf_v,
@@ -14022,11 +14023,16 @@ def _render_gnss_strategy_card(gnss_res: dict[str, Any], *, lang: str = "sl") ->
     )
     bg_c = "#F0FDF4" if col_hex == "#16A34A" else ("#FFFBEB" if col_hex == "#D97706" else "#FEF2F2")
     bd_c = "#BBF7D0" if col_hex == "#16A34A" else ("#FDE68A" if col_hex == "#D97706" else "#FECACA")
+    geom_hdr = (
+        f"🧭 Geometrija stojišča (ovire/DOP): {rating_txt} ({score}/100)"
+        if lang == "sl"
+        else f"🧭 Station Geometry (Obstacles/DOP): {rating_txt} ({score}/100)"
+    )
     st.markdown(
         f'<div style="background:{bg_c};border:1px solid {bd_c};border-left:4px solid {col_hex};'
         f'border-radius:10px;padding:10px 14px;margin:8px 0 10px 0;color:#0F172A;font-size:12.8px;line-height:1.48;">'
         f'<div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;">'
-        f'<span style="font-weight:700;font-size:13.5px;">{html.escape(t("gnss_strategy_title"))} — {html.escape(rating_txt)}</span>'
+        f'<span style="font-weight:700;font-size:13.5px;">{html.escape(geom_hdr)}</span>'
         f'<span style="background:{col_hex};color:#FFFFFF;font-weight:700;padding:2px 10px;border-radius:999px;font-size:12px;">'
         f'{"Ocena stojišča" if lang == "sl" else "Site Score"}: {score}/100</span>'
         f'</div>'
@@ -14260,6 +14266,24 @@ def _build_gnss_open_sky_folium_map(
             show=False,
             name="🧠 ML zaznane stavbe (ortofoto) & S2 spremembe" if lang == "sl" else "🧠 ML Detected Buildings (Orthophoto) & S2 Changes",
         ).add_to(m_sky)
+
+    gurs_rings = gnss_res.get("gurs_buildings_wgs84") or (s2_inf.get("gurs_buildings_wgs84") if isinstance(s2_inf, dict) else None)
+    if isinstance(gurs_rings, list) and gurs_rings:
+        fg_gurs_kn = folium.FeatureGroup(
+            name="🏛️ GURS Kataster stavb (obrisi)" if lang == "sl" else "🏛️ GURS Building Cadastre (outlines)",
+            show=False,
+        )
+        for _g_ring in gurs_rings[:500]:
+            if isinstance(_g_ring, list) and len(_g_ring) >= 3:
+                folium.Polygon(
+                    locations=_g_ring,
+                    color="#0F172A",
+                    weight=1.3,
+                    opacity=0.85,
+                    fill=False,
+                    interactive=False,
+                ).add_to(fg_gurs_kn)
+        fg_gurs_kn.add_to(m_sky)
 
     # Distance rings around station (100 m, 200 m, 280 m)
     for r_m, dash_a in ((100, "4 4"), (200, "4 4"), (280, "2 6")):
@@ -14954,9 +14978,9 @@ def _render_gnss_open_sky_map_fragment(
             f'<span style="{dot_style}background:#00D4FF;"></span>'
             f'{"Odprto nebo (SVF ≥ 75%)" if lang == "sl" else "Open Sky (SVF ≥ 75%)"}: <b>{float(os_inf.get("open_pct", 0.0)):.1f} %</b> · '
             f'<span style="{dot_style}background:#FACC15;"></span>'
-            f'{"Delno ovirano (45–75%)" if lang == "sl" else "Marginal (45–75%)"}: <b>{float(os_inf.get("marginal_pct", 0.0)):.1f} %</b> · '
+            f'{"Delno ovirano (50–75%)" if lang == "sl" else "Marginal (50–75%)"}: <b>{float(os_inf.get("marginal_pct", 0.0)):.1f} %</b> · '
             f'<span style="{dot_style}background:#E11D48;"></span>'
-            f'{"Ovirano (< 45%)" if lang == "sl" else "Obstructed (< 45%)"}: <b>{float(os_inf.get("obstructed_pct", 0.0)):.1f} %</b>'
+            f'{"Ovirano (< 50%)" if lang == "sl" else "Obstructed (< 50%)"}: <b>{float(os_inf.get("obstructed_pct", 0.0)):.1f} %</b>'
             f'{lc_badge} · 🔵 GPS · 🔴 GLONASS · 🟡 Galileo · 🟢 BeiDou</div>',
             unsafe_allow_html=True,
         )
@@ -28653,6 +28677,7 @@ def main() -> None:
                 _prog_meta_slot = st.empty()
                 _prog_detail_slot = st.empty()
                 _last_frac = [0.05]
+                _last_eta_s: list[float | None] = [None]
 
                 def _render_live_prog(frac: float, detail_msg: str) -> None:
                     f_clamped = max(_last_frac[0], min(0.99, float(frac)))
@@ -28665,17 +28690,22 @@ def main() -> None:
                         if f_clamped >= 0.25 and elapsed >= 3.0:
                             est_rem_rate = max(1.0, elapsed * (1.0 - f_clamped) / max(0.10, f_clamped))
                             w_rate = min(0.85, max(0.0, (f_clamped - 0.25) / 0.55))
-                            eta_s = (1.0 - w_rate) * est_rem_prior + w_rate * est_rem_rate
+                            raw_eta = (1.0 - w_rate) * est_rem_prior + w_rate * est_rem_rate
                         else:
-                            eta_s = est_rem_prior
+                            raw_eta = est_rem_prior
+                        if _last_eta_s[0] is not None and f_clamped >= 0.20:
+                            eta_s = max(1.0, min(float(_last_eta_s[0]), float(raw_eta)))
+                        else:
+                            eta_s = max(1.0, float(raw_eta))
+                    _last_eta_s[0] = eta_s
 
-                    if f_clamped < 0.24:
+                    if f_clamped < 0.20:
                         step_txt = (
-                            "1/4 Satelitske orbite (GPS, GLONASS, Galileo, BeiDou)"
+                            "1/4 Priprava koordinat in efemerid"
                             if lang == "sl"
-                            else "1/4 Satellite orbits (GPS, GLONASS, Galileo, BeiDou)"
+                            else "1/4 Preparing coordinates & ephemerides"
                         )
-                    elif f_clamped < 0.55:
+                    elif f_clamped < 0.50:
                         if _photo_sky_res_run is not None and _photo_analysis_mode_run == "photo_only":
                             step_txt = (
                                 "2/4 Maska ovir iz terenske fotografije neba"
@@ -28695,17 +28725,17 @@ def main() -> None:
                                 if lang == "sl"
                                 else "2/4 Terrain (Copernicus DEM) & base elevation"
                             )
-                    elif f_clamped < 0.78:
+                    elif f_clamped < 0.83:
                         step_txt = (
-                            "3/4 3D ovire, OSM / Sentinel-2 in SVF"
+                            "3/4 3D ovire (OSM + GURS stavbe + Sentinel-2) in SVF"
                             if lang == "sl"
-                            else "3/4 3D obstacles, OSM / Sentinel-2 & SVF"
+                            else "3/4 3D obstacles (OSM + GURS Cadastre + Sentinel-2) & SVF"
                         )
                     else:
                         step_txt = (
-                            "4/4 24h DOP, Skyplot in optimalni termini"
+                            "4/4 24h orbite, DOP, Skyplot in optimalni termini"
                             if lang == "sl"
-                            else "4/4 24h DOP, Skyplot & optimal windows"
+                            else "4/4 24h orbits, DOP, Skyplot & optimal windows"
                         )
 
                     pct_i = int(round(f_clamped * 100))
@@ -28791,7 +28821,7 @@ def main() -> None:
                         use_ortho_ml=bool(gnss_use_ortho_ml),
                         progress_cb=_on_gnss_prog,
                     )
-                    _render_live_prog(0.96, "Zaključujem 24h DOP in optimalne termine..." if lang == "sl" else "Finalizing 24h DOP & optimal windows...")
+                    _render_live_prog(0.99, "Zaključujem 24h DOP in optimalne termine..." if lang == "sl" else "Finalizing 24h DOP & optimal windows...")
                     # Cache TLE catalog & live NOAA Kp for instant status strip on subsequent renders
                     if isinstance(gnss_out.get("tle_catalog"), dict):
                         st.session_state["ws5_tle_catalog_cache"] = gnss_out["tle_catalog"]
@@ -28939,8 +28969,8 @@ def main() -> None:
                 st.session_state["pending_workspace"] = "ws_ai"
                 st.rerun()
 
-        _fc_lat = float(gnss_res["lat"]) if (has_gnss_sim and gnss_res.get("lat") is not None) else float(st.session_state.get("gnss_lat", 46.0569))
-        _fc_lon = float(gnss_res["lon"]) if (has_gnss_sim and gnss_res.get("lon") is not None) else float(st.session_state.get("gnss_lon", 14.5058))
+        _fc_lat = float(gnss_res["lat"]) if (has_gnss_sim and gnss_res.get("lat") is not None) else float(st.session_state.get("gnss_sta_lat", 46.0569))
+        _fc_lon = float(gnss_res["lon"]) if (has_gnss_sim and gnss_res.get("lon") is not None) else float(st.session_state.get("gnss_sta_lon", 14.5058))
         _fc_dt = (gnss_res.get("plan_date") if has_gnss_sim else None) or st.session_state.get("ws5_plan_date") or date.today()
         _render_gnss_field_conditions_panel(
             lat=_fc_lat,
